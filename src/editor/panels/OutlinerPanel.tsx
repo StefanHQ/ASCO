@@ -2,7 +2,7 @@ import { Fragment } from 'react';
 import type { NodeDoc, SceneDoc } from '../../project/model';
 import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { Color } from '../../project/color';
-import { flickerOn, scene, useEditor, type Selection } from '../store';
+import { scene, settingsSel, useEditor, type Selection } from '../store';
 
 const sameSel = (a: Selection, b: Selection) =>
   a.kind === b.kind && (a.kind !== 'node' || (b.kind === 'node' && a.id === b.id));
@@ -33,7 +33,7 @@ function ItemRow({ depth, id, label, glyph, sel }: { depth: number; id: string; 
 /** Properties are shown in their own colour, so they never read as child nodes. */
 function PropRows({ s, n, depth, frame }: { s: SceneDoc; n: NodeDoc; depth: number; frame: number }) {
   const cur = useEditor((s) => s.sel);
-  const fl = useEditor(flickerOn);
+  const fl = useEditor(settingsSel);
   return (
     <>
       {nodeType(n).props.map((p) => {

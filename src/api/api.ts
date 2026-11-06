@@ -75,6 +75,13 @@ export class HardwareAPI {
   alloc(name: string, bytes: number) {
     return this.m.alloc(name, bytes);
   }
+  /** Run fn without charging the budget: e.g. re-applying a register that on real hardware just keeps its value. */
+  uncharged(fn: () => void) {
+    const c = this.charging;
+    this.charging = false;
+    try { fn(); } finally { this.charging = c; }
+  }
+
   /** Charge CPU work that has no register side effect (maths, table lookups). In 68000 cycles. */
   cpu(cycles: number) {
     if (this.charging) this.m.st.cpu += cycles;

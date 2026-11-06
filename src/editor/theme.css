@@ -225,3 +225,7 @@ span.tree-name { cursor: default; }
 .ctxmenu .ck { color: var(--key); text-align: center; font-size: 11px; }
 .ctxmenu .ar { color: var(--muted); text-align: right; min-width: 14px; padding-left: 18px; font-size: 11.5px; }
 .ctxsep { height: 1px; background: var(--line); margin: 4px 2px; }
+
+/* update-rate tag (timeline rows) */
+.rate { font-family: var(--mono); font-size: 10px; line-height: 1; padding: 2px 4px; border-radius: 3px; border: 1px solid var(--line); color: var(--muted); }
+.rate.own { border-color: var(--prop); color: var(--prop); }

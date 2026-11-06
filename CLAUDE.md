@@ -34,7 +34,7 @@ src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise.
 - Node types (`src/project/nodes.ts`) drive their own hardware: static properties in init, animated ones per frame (charged).
 - Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
 - Desktop-app feel: no browser right-click menu (only text fields keep theirs); use `openMenu()` from `src/editor/ContextMenu.tsx`. UI text is not selectable; only edit widgets are.
-- Keys carry ease (linear / in / out / in-out / hold, cubic curves) and interpolation (normal / flicker = temporal dithering). Right-click a key: Edit (cut/copy/paste/delete), Interpolation, Easing. Scenes have an update rate (`updateEvery` VBLs: 50/25/16.7/12.5 fps); work is charged only on update frames. Flicker needs 50 fps: project setting `flickerBelow50fps` = warn (default) or off.
+- Keys carry ease (linear / in / out / in-out / hold, cubic curves) and interpolation (normal / flicker = temporal dithering). Right-click a key: Edit (cut/copy/paste/delete), Interpolation, Easing. Update rates are **asynchronous**, like a real Amiga: ticks (VBLs per update) inherit scene `updateEvery` → node `ticks` → track `trackTicks[prop]` (Full 50 / Half 25 / Quarter 12.5). Each track is charged only on its own tick frames. Flicker needs Full ticks on its track: project setting `flickerBelow50fps` = warn (default) or off.
 - The framebuffer is 12-bit Amiga colour (`Uint16Array`); converting to RGBA is the presenter's job.
 
 ## Simulator fidelity

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { hex, R_ } from '../../core/regs';
 import { Color } from '../../project/color';
-import { findNode, FPS, propPath, settingsOf, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
+import { findNode, FPS, fpsLabel, propPath, settingsOf, TICK_OPTIONS, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
+import { effectiveTicks, isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { PropDef } from '../../project/props';
-import { flickerOn, scene, useEditor, useFrame } from '../store';
+import { scene, settingsSel, useEditor, useFrame } from '../store';
 
 const EASES: [Ease, string][] = [['linear', 'Linear'], ['in', 'In'], ['out', 'Out'], ['inout', 'In-out'], ['hold', 'Hold']];
 
@@ -101,8 +101,9 @@ function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef
   const { select, toggleKey } = useEditor.getState();
   const path = propPath(n.id, d.key);
   const animated = isAnimated(n, d.key);
+  const tk = effectiveTicks(s, n, d.key);
   const onKey = !!keyAt(n.tracks[d.key], frame);
-  const c = valueOnScreen<Color>(s, n, d.key, frame, useEditor(flickerOn));
+  const c = valueOnScreen<Color>(s, n, d.key, frame, useEditor(settingsSel));
   return (
     <>
       <div className={`prop-row${open ? ' open' : ''}`}>
@@ -122,7 +123,9 @@ function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef
           <ColorEditor path={path} c={c} />
           <p className="hint" style={{ margin: '0 0 10px 24px' }}>
             {d.hw} · {hex(0xdff180 + (+d.key.slice(3)) * 2, 6)} ·{' '}
-            {animated ? 'animated: the CPU writes it every frame (move.w, 12 cycles). Edits write a key at the playhead.' : 'static: set once at start-up, free per frame. Click ◆ to animate.'}
+            {animated
+              ? `animated at ${fpsLabel(tk.ticks)} fps (${tk.from === 'track' ? 'set on this track' : `inherited from ${tk.from}`}): the CPU writes it on each tick (move.w, 12 cycles). Edits write a key at the playhead. Right-click its track for Ticks.`
+              : 'static: set once at start-up, free per frame. Click ◆ to animate.'}
           </p>
         </>
       )}
@@ -145,6 +148,14 @@ function NodeInspector({ n, prop, frame }: { n: NodeDoc; prop?: string; frame: n
     <>
       <Section title={T.label} note="Globals · node">
         <NameField id="in-nname" value={n.name} onChange={(v) => setNodeName(n.id, v)} />
+        <div className="prow">
+          <span />
+          <label className="plab" htmlFor="in-nticks" title="How often this node updates, in vertical blanks. Tracks can override it.">Ticks</label>
+          <select id="in-nticks" className="sel" value={n.ticks ?? 0} onChange={(e) => useEditor.getState().setNodeTicks(n.id, +e.target.value || null)}>
+            <option value={0}>Inherit ({fpsLabel(Math.max(1, s.updateEvery || 1))} fps)</option>
+            {TICK_OPTIONS.map(([t, l]) => <option key={t} value={t}>{l} ({fpsLabel(t)} fps)</option>)}
+          </select>
+        </div>
       </Section>
       <Section title="Properties" note={`at frame ${frame}`}>
         <div className="props">

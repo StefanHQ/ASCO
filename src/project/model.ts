@@ -30,14 +30,25 @@ export interface NodeDoc {
   props: Record<string, Json>;
   /** Keyframes per property. A property with keys is animated. */
   tracks: Record<string, Key[]>;
+  /** Ticks: update every N vertical blanks (1 = 50 Hz, 2 = 25, 4 = 12.5). Omitted = inherit from the scene. */
+  ticks?: number;
+  /** Ticks per property track. Omitted = inherit from the node. */
+  trackTicks?: Record<string, number>;
 }
+
+/** Ticks options for nodes and tracks (VBLs per update). The scene rate also allows 3 (16.7 fps). */
+export const TICK_OPTIONS: [number, string][] = [[1, 'Full'], [2, 'Half'], [4, 'Quarter']];
+const FPS_LABELS: Record<number, string> = { 1: '50', 2: '25', 3: '16.7', 4: '12.5' };
+/** "25" for 2 ticks. */
+export const fpsLabel = (ticks: number) => FPS_LABELS[ticks] ?? (50 / ticks).toFixed(1);
 
 export interface SceneDoc {
   id: string;
   name: string;
   /** Length in frames (50 per second). */
   length: number;
-  /** Update rate: the scene updates every Nth vertical blank (1 = 50 fps, 2 = 25 fps, 3 = 16.7, 4 = 12.5). */
+  /** Scene rate (the main loop): every Nth vertical blank (1 = 50 fps, 2 = 25, 3 = 16.7, 4 = 12.5).
+   *  The default ticks for everything in the scene; nodes and tracks can override it. */
   updateEvery: number;
   /** Scene-level hardware resources shared by everything on screen (e.g. the palette). */
   globals: NodeDoc[];
@@ -58,8 +69,6 @@ export interface ProjectDoc {
 
 export const settingsOf = (p: ProjectDoc): ProjectSettings => ({ ...DEFAULT_SETTINGS, ...p.settings });
 
-/** Is flicker active in this scene? Always at 50 fps; below that only if the project allows it. */
-export const flickerActive = (p: ProjectDoc, s: SceneDoc) => (s.updateEvery || 1) === 1 || settingsOf(p).flickerBelow50fps !== 'off';
 
 /** Address of a property, the same as in the API: "palette.col00". */
 export type PropPath = string;

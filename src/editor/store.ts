@@ -2,11 +2,11 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { findNode, flickerActive, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
+import { DEFAULT_SETTINGS, findNode, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
 import type { Json } from '../project/props';
 import { PROP_TYPES } from '../project/props';
 import { keyAt, moveKey, removeKey, setEase, setInterp, upsertKey } from '../project/keys';
-import { createTestProject, isAnimated, propDef, valueOnScreen } from '../project/nodes';
+import { createTestProject, isAnimated, propDef, propValue } from '../project/nodes';
 import { sceneProgram } from '../project/program';
 import { engine } from './engine';
 
@@ -68,6 +68,10 @@ interface EditorState {
   pasteKey(path: PropPath, f: number): boolean;
   canPaste(path: PropPath): boolean;
   setFlickerBelow50(v: ProjectSettings['flickerBelow50fps']): void;
+  /** Node ticks (VBLs per update); null = inherit from the scene. */
+  setNodeTicks(id: string, ticks: number | null): void;
+  /** Track ticks; null = inherit from the node. */
+  setTrackTicks(path: PropPath, ticks: number | null): void;
 }
 
 export const scene = (s: { project: ProjectDoc }): SceneDoc => s.project.scenes[0];
@@ -82,13 +86,13 @@ function nodeOf(s: SceneDoc, path: PropPath) {
 /** JSON value of a property at frame f. */
 const typeOf = (s: SceneDoc, path: PropPath) => { const { n, prop } = nodeOf(s, path); return propDef(n, prop).type; };
 
-/** Is flicker shown right now (project setting + scene rate)? */
-export const flickerOn = (st: { project: ProjectDoc }) => flickerActive(st.project, scene(st));
+/** Project settings (stable reference, safe as a zustand selector). */
+export const settingsSel = (st: { project: ProjectDoc }): ProjectSettings => st.project.settings ?? DEFAULT_SETTINGS;
 
 function jsonAt(s: SceneDoc, path: PropPath, f: number): Json {
   const { n, prop } = nodeOf(s, path);
   const T = PROP_TYPES[propDef(n, prop).type];
-  return T.serialize(valueOnScreen(s, n, prop, f, false) as never);
+  return T.serialize(propValue(n, prop, f, f, false) as never);
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -221,6 +225,17 @@ export const useEditor = create<EditorState>((set, get) => {
       });
       get().selectKey({ path, f });
       return true;
+    },
+    setNodeTicks(id, ticks) {
+      edit((s) => { const n = findNode(s, id); if (!n) return; if (ticks) n.ticks = ticks; else delete n.ticks; });
+    },
+    setTrackTicks(path, ticks) {
+      edit((s) => {
+        const { n, prop } = nodeOf(s, path);
+        const tt = { ...(n.trackTicks ?? {}) };
+        if (ticks) tt[prop] = ticks; else delete tt[prop];
+        if (Object.keys(tt).length) n.trackTicks = tt; else delete n.trackTicks;
+      });
     },
     setFlickerBelow50(v) { edit((_, p) => { p.settings = { ...p.settings, flickerBelow50fps: v } as ProjectSettings; }); },
   };

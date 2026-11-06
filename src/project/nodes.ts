@@ -4,16 +4,18 @@ import type { HardwareAPI } from '../api/api';
 import type { Color } from './color';
 import { PROP_TYPES, type PropDef } from './props';
 import { sample } from './keys';
-import type { NodeDoc, ProjectDoc, SceneDoc } from './model';
+import type { NodeDoc, ProjectDoc, ProjectSettings, SceneDoc } from './model';
 import { DEFAULT_SETTINGS } from './model';
 
-/** What a node type sees while it runs: its properties evaluated at frame t. */
+/** What a node type sees while it runs at beam frame f. Every property has its own ticks. */
 export interface NodeContext {
   node: NodeDoc;
-  /** Frame the values are taken from (rounded down to the scene's update rate). */
-  t: number;
+  f: number;
+  /** Value the screen shows for this property now (its own update rate applied). */
   get<T = unknown>(prop: string): T;
   animated(prop: string): boolean;
+  /** Does this property update on this frame? If not, its hardware writes are free (registers keep their value). */
+  ticks(prop: string): boolean;
 }
 
 export interface NodeType {
@@ -51,7 +53,10 @@ export const PaletteNode: NodeType = {
   frame(api, n) {
     for (let i = 0; i < 32; i++) {
       const p = `col${pad2(i)}`;
-      if (n.animated(p)) api.w(0x180 + i * 2, n.get<Color>(p).value); // move.w #$RGB,COLORnn
+      if (!n.animated(p)) continue;
+      const write = () => api.w(0x180 + i * 2, n.get<Color>(p).value); // move.w #$RGB,COLORnn
+      if (n.ticks(p)) write();
+      else api.uncharged(write);
     }
   },
 };
@@ -72,6 +77,26 @@ export function propDef(n: NodeDoc, prop: string): PropDef {
 
 export const isAnimated = (n: NodeDoc, prop: string) => (n.tracks[prop]?.length ?? 0) > 0;
 
+// ---------- ticks (update rates) ----------
+
+/** Effective ticks of a property: track setting, else node, else scene. And where it comes from. */
+export function effectiveTicks(s: SceneDoc, n: NodeDoc, prop: string): { ticks: number; from: 'track' | 'node' | 'scene' } {
+  const tr = n.trackTicks?.[prop];
+  if (tr) return { ticks: tr, from: 'track' };
+  if (n.ticks) return { ticks: n.ticks, from: 'node' };
+  return { ticks: Math.max(1, s.updateEvery || 1), from: 'scene' };
+}
+
+/** Effective ticks of a node (node setting, else scene). */
+export const nodeTicks = (s: SceneDoc, n: NodeDoc) => n.ticks || Math.max(1, s.updateEvery || 1);
+
+/** For something that updates every `ticks` VBLs: the frame its value comes from, its update number, and whether it updates now. */
+export function tickTime(ticks: number, f: number) {
+  const step = Math.max(1, ticks);
+  const tu = f - (((f % step) + step) % step);
+  return { tu, tick: tu / step, update: tu === f };
+}
+
 /** Typed value of a property at frame f (keys if animated, else the static value). tick = update number (flicker). */
 export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f, flicker = true): T {
   const d = propDef(n, prop);
@@ -80,28 +105,33 @@ export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick
   return sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number, d?: number) => typeof fallback, tick, flicker) as T;
 }
 
-/** Scene time at beam frame f: the frame values come from, the update number, and whether the scene updates now. */
-export function sceneTime(s: SceneDoc, f: number) {
-  const step = Math.max(1, s.updateEvery || 1);
-  const tu = f - (((f % step) + step) % step);
-  return { tu, tick: tu / step, update: tu === f };
+/** Is flicker active on this property? Always at 50 Hz; slower only if the project allows it. */
+export function flickerOn(s: SceneDoc, n: NodeDoc, prop: string, settings: ProjectSettings = DEFAULT_SETTINGS) {
+  return effectiveTicks(s, n, prop).ticks === 1 || settings.flickerBelow50fps !== 'off';
 }
 
-/** What the screen shows for a property at frame f, with the scene's update rate applied.
- *  flicker = false when the project turns flicker off below 50 fps (see flickerActive). */
-export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number, flicker = true): T {
-  const { tu, tick } = sceneTime(s, f);
-  return propValue<T>(n, prop, tu, tick, flicker);
+/** What the screen shows for a property at frame f, with its own update rate applied. */
+export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number, settings: ProjectSettings = DEFAULT_SETTINGS): T {
+  const { tu, tick } = tickTime(effectiveTicks(s, n, prop).ticks, f);
+  return propValue<T>(n, prop, tu, tick, flickerOn(s, n, prop, settings));
 }
 
-export function nodeContext(n: NodeDoc, t: number, tick = t, flicker = true): NodeContext {
-  return { node: n, t, get: (p) => propValue(n, p, t, tick, flicker), animated: (p) => isAnimated(n, p) };
+export function nodeContext(s: SceneDoc, n: NodeDoc, f: number, settings: ProjectSettings = DEFAULT_SETTINGS): NodeContext {
+  return {
+    node: n,
+    f,
+    get: (p) => valueOnScreen(s, n, p, f, settings),
+    animated: (p) => isAnimated(n, p),
+    ticks: (p) => tickTime(effectiveTicks(s, n, p).ticks, f).update,
+  };
 }
 
-/** Properties in a scene that have at least one flicker key, as "node.prop" paths. */
-export function flickerPaths(s: SceneDoc): string[] {
-  const out: string[] = [];
-  for (const n of s.globals) for (const [p, keys] of Object.entries(n.tracks)) if (keys.some((k) => k.i === 'flicker' && k.e !== 'hold')) out.push(`${n.id}.${p}`);
+/** Animated properties with at least one flicker segment, with their effective ticks. */
+export function flickerTracks(s: SceneDoc): { path: string; ticks: number }[] {
+  const out: { path: string; ticks: number }[] = [];
+  for (const n of s.globals)
+    for (const [p, keys] of Object.entries(n.tracks))
+      if (keys.some((k) => k.i === 'flicker' && k.e !== 'hold')) out.push({ path: `${n.id}.${p}`, ticks: effectiveTicks(s, n, p).ticks });
   return out;
 }
 

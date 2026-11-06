@@ -1,15 +1,31 @@
 /* Timeline: React for the toolbar and the row names, canvas for the ruler and the tracks. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { findNode, FPS, propPath, type NodeDoc, type SceneDoc } from '../../project/model';
+import { findNode, FPS, fpsLabel, propPath, TICK_OPTIONS, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
+import { effectiveTicks, isAnimated, nodeTicks, nodeType, valueOnScreen } from '../../project/nodes';
 import { openMenu, shortcut, type MenuItem } from '../ContextMenu';
 import type { Color } from '../../project/color';
-import { flickerOn, scene, useEditor, type KeyRef, type Selection } from '../store';
+import { scene, settingsSel, useEditor, type KeyRef, type Selection } from '../store';
 import type { Ease } from '../../project/model';
 
 const EASE_MENU: [Ease, string][] = [['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['inout', 'Ease in-out']];
+
+/** Ticks submenu for a property track: Inherit (from the node) or its own rate. */
+export function ticksMenu(s: SceneDoc, nodeId: string, prop: string): MenuItem {
+  const st = useEditor.getState();
+  const n = findNode(s, nodeId)!;
+  const own = n.trackTicks?.[prop];
+  const path = propPath(nodeId, prop);
+  return {
+    label: 'Ticks',
+    submenu: [
+      { label: `Inherit (${fpsLabel(nodeTicks(s, n))} fps)`, checked: !own, onSelect: () => st.setTrackTicks(path, null) },
+      { label: '', separator: true },
+      ...TICK_OPTIONS.map(([t, l]): MenuItem => ({ label: `${l} (${fpsLabel(t)} fps)`, checked: own === t, onSelect: () => st.setTrackTicks(path, t) })),
+    ],
+  };
+}
 
 const ROW = 22, RUL = 26, X0 = 14, NAMEW = 190, KEY_HIT = 6;
 /** A node row, or one of its properties as a track row. */
@@ -73,7 +89,7 @@ export function TimelinePanel() {
   const frame = useEditor((s) => s.frame);
   const ppf = useEditor((s) => s.ppf);
   const s = scene({ project });
-  const fl = flickerOn({ project });
+  const fl = settingsSel({ project });
   const rows = useMemo(() => buildRows(s, sel), [s, sel]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -245,7 +261,7 @@ export function TimelinePanel() {
       // Empty part of a track: paste at the frame under the cursor.
       const f = toFrame(x);
       st.select({ kind: 'node', id: row.nodeId, prop: row.prop });
-      openMenu(e.clientX, e.clientY, [{ label: 'Edit', submenu: [paste(f)] }]);
+      openMenu(e.clientX, e.clientY, [{ label: 'Edit', submenu: [paste(f)] }, ticksMenu(s, row.nodeId, row.prop!)]);
       return;
     }
 
@@ -278,6 +294,8 @@ export function TimelinePanel() {
           { label: 'Hold', checked: ease === 'hold', onSelect: () => st.setEase(k.path, k.f, 'hold') },
         ],
       },
+      { label: '', separator: true },
+      ticksMenu(s, row.nodeId, row.prop!),
     ]);
   };
   const onRulerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -324,14 +342,20 @@ function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; se
     return (
       <div className={`trow node${active ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id })}>
         <span className="glyph">{nodeType(n).glyph}</span><span className="tname">{r.label}</span>
+        <RateBadge ticks={nodeTicks(s, n)} own={!!n.ticks} />
       </div>
     );
   }
-  const v = valueOnScreen<Color>(s, n, r.prop!, frame, flickerOn(useEditor.getState()));
+  const v = valueOnScreen<Color>(s, n, r.prop!, frame, settingsSel(useEditor.getState()));
   const animated = isAnimated(n, r.prop!);
   const onKey = !!keyAt(n.tracks[r.prop!], frame);
+  const tk = effectiveTicks(s, n, r.prop!);
   return (
-    <div className={`trow prop${isFocused(r, sel) ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id, prop: r.prop })}>
+    <div
+      className={`trow prop${isFocused(r, sel) ? ' sel' : ''}`}
+      onClick={() => st.select({ kind: 'node', id: n.id, prop: r.prop })}
+      onContextMenu={(e) => { e.preventDefault(); st.select({ kind: 'node', id: n.id, prop: r.prop }); openMenu(e.clientX, e.clientY, [ticksMenu(s, n.id, r.prop!)]); }}
+    >
       <button
         className={`kbtn${animated ? ' track' : ''}${onKey ? ' on' : ''}`}
         onClick={(e) => { e.stopPropagation(); st.toggleKey(r.path!); }}
@@ -340,7 +364,14 @@ function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; se
       />
       <i className="chip" style={{ background: v.css }} />
       <span className="tname pname">{r.label}</span>
+      <RateBadge ticks={tk.ticks} own={tk.from === 'track'} />
       <span className="nv">{v.hex}</span>
     </div>
   );
+}
+
+/** Update rate tag: shown when not 50 Hz, or when set here rather than inherited. */
+function RateBadge({ ticks, own }: { ticks: number; own: boolean }) {
+  if (ticks === 1 && !own) return null;
+  return <span className={`rate${own ? ' own' : ''}`} title={own ? 'Set here' : 'Inherited'}>{fpsLabel(ticks)}</span>;
 }
