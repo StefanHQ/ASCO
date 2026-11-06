@@ -51,14 +51,14 @@ export function showcase(): ProjectDoc {
   };
 
   const roto = obj('roto', 'roto', 'Rotozoomer', {
-    visible: false, x: 80, y: 48, w: 160, h: 112, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
+    visible: false, x: 88, y: 52, w: 144, h: 104, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
   }, { ticks: 2 }); // 25 fps: on an A500 the rotozoomer runs at half rate while the scroller stays at 50
   roto.tracks.visible = hold([0, false], [400, true]);
   roto.tracks.angle = [key(400, 0, 'inout'), key(599, 360)];
   roto.behaviours = { zoom: [{ ...createBehaviour('oscillator', 'zoom-pulse'), amplitude: 0.6, frequency: 0.4 }] };
 
   const stars = obj('stars', 'stars', 'Starfield', { count: 90, speed: 50, layers: 3, colStart: 12, mode: 'horizontal' });
-  stars.tracks.visible = hold([0, true], [200, false], [400, true]);
+  stars.tracks.visible = hold([0, true], [200, false]); // part C: the wobble takes the stars' budget
 
   const bars = obj('bars', 'bars', 'Raster bars', { count: 6, y: 110, spread: 70, height: 12, speed: 140, spacing: 28, colorA: '$F40', colorB: '$4AF' });
   bars.tracks.visible = hold([0, true], [200, false]);

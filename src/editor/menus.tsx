@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { findNode, fpsLabel, isGlobal, propPath, TICK_OPTIONS, type NodeDoc, type SceneDoc } from '../project/model';
+import { componentsOf, findNode, fpsLabel, groupOf, isGlobal, propPath, TICK_OPTIONS, type Group, type NodeDoc, type SceneDoc } from '../project/model';
 import { keyAt } from '../project/keys';
 import { nodeTicks } from '../project/nodes';
-import { objectTypes } from '../project/registry';
+import { componentTypesFor, typesOfKind } from '../project/registry';
+import type { NodeType } from '../project/types';
 import type { PropDef } from '../project/props';
 import { EXAMPLE_LABELS } from '../project/examples';
 import { shortcut, type MenuItem } from './ContextMenu';
@@ -52,23 +53,41 @@ export function propMenu(s: SceneDoc, n: NodeDoc, d: PropDef): MenuItem[] {
 /** Right-click on a node (outliner, timeline node row). */
 export function nodeMenu(s: SceneDoc, n: NodeDoc): MenuItem[] {
   const st = useEditor.getState();
-  if (isGlobal(s, n.id)) return [{ label: `${n.name} is part of every scene`, disabled: true }];
-  const i = s.objects.findIndex((o) => o.id === n.id);
+  const g = groupOf(s, n.id);
+  const comps = componentTypesFor(n.type);
+  const addComp: MenuItem[] = comps.length
+    ? [{ label: 'Add component', submenu: comps.map((t) => ({ label: `${t.glyph}  ${t.label}`, onSelect: () => st.addObject(t.type, n.id) })) }, SEP]
+    : [];
+  if (!g || g === 'globals') return [...addComp, { label: `${n.name} is part of every scene`, disabled: true }];
+  const list = g === 'components' ? componentsOf(s, n.parent ?? '') : s[g];
+  const i = list.findIndex((o) => o.id === n.id);
+  const up = g === 'controllers' ? 'Move up the stack' : g === 'components' ? 'Run later (on top)' : 'Move towards front';
+  const down = g === 'controllers' ? 'Move down the stack' : g === 'components' ? 'Run earlier' : 'Move towards back';
   return [
+    ...addComp,
     { label: 'Duplicate', shortcut: shortcut('D'), onSelect: () => st.duplicateNode(n.id) },
     { label: 'Delete', shortcut: 'Del', onSelect: () => st.deleteNode(n.id) },
     SEP,
-    { label: 'Move towards front', disabled: i <= 0, onSelect: () => st.moveNode(n.id, -1) },
-    { label: 'Move towards back', disabled: i >= s.objects.length - 1, onSelect: () => st.moveNode(n.id, 1) },
+    { label: up, disabled: i <= 0, onSelect: () => st.moveNode(n.id, -1) },
+    { label: down, disabled: i >= list.length - 1, onSelect: () => st.moveNode(n.id, 1) },
   ];
 }
 
-/** Moving objects first (sprites, bobs), then the effects. */
-const MOVERS = ['sprite', 'bob'];
+const item = (t: NodeType, parent?: string): MenuItem => ({ label: `${t.glyph}  ${t.label}`, onSelect: () => useEditor.getState().addObject(t.type, parent) });
+/** The Add menu: objects, then controllers, then Display components (effects). */
 export function addMenu(): MenuItem[] {
-  const item = (t: ReturnType<typeof objectTypes>[number]): MenuItem => ({ label: `${t.glyph}  ${t.label}`, onSelect: () => useEditor.getState().addObject(t.type) });
-  const all = objectTypes();
-  return [...all.filter((t) => MOVERS.includes(t.type)).map(item), { label: '', separator: true }, ...all.filter((t) => !MOVERS.includes(t.type)).map(item)];
+  return [
+    ...typesOfKind('object').map((t) => item(t)),
+    SEP,
+    ...typesOfKind('controller').map((t) => item(t)),
+    SEP,
+    { label: 'Display component', submenu: componentTypesFor('display').map((t) => item(t, 'display')) },
+  ];
+}
+/** Add menu for one group (the + buttons in the outliner). */
+export function addMenuFor(group: Group, parent?: string): MenuItem[] {
+  if (group === 'components') return componentTypesFor(parent ? (findNode(scene(useEditor.getState()), parent)?.type ?? '') : 'display').map((t) => item(t, parent));
+  return typesOfKind(group === 'controllers' ? 'controller' : 'object').map((t) => item(t));
 }
 
 // ---------------------------------------------------------------- menu bar

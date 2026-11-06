@@ -26,8 +26,11 @@ Autonomous "go wild" run on branch `framework-v2` (2026-11-06). Each step is tes
 - **Bob cost** = cookie-cut (A mask, B image, C background → D, 4 cc/word) + erase (D only) per bob, interleaved planes. 16×16 at 4 planes ≈ 1.1 % of a frame each.
 - **Copper base = what the CPU wrote.** The API keeps a CPU-side copy of the registers; colours reset to it every frame, so every frame renders the same in any scrub order.
 
-## Open question for the product owner
-- **Name of the group.** You said a scene holds *objects* like sprites and bobs, and a starfield is a *system*, not an object. Right now everything (effects too) sits in one **Objects** layer stack. Suggestion: rename the group to **Layers** (AE / Cavalry word, everything composites front to back), or split into *Objects* (sprite, bob) and *Effects* (copper / chunky systems). Your call.
+## Pass 3 (branch `unity-nodes`): Unity / Cavalry structure
+- **Globals** = registers (Palette, Display). **Controllers** = global objects that drive registers per line (Gradient, Raster bars, Sine deformer), a stack with blend modes (replace / add / subtract); the sum of all controllers on a register is compiled into the copper list. **Objects** = Sprite and Bobs only. **Components** attach to a node (Unity style): Script (JS, every tick), and the playfield drawers (plasma, roto, scroller, stars) attached to Display.
+- **Script API:** `t, f, get(prop), set(prop, v)` (overrides keys and behaviours), `reg(name, line, value, blend?, to?)` (→ copper), `cpu(cycles)`, `H`. Errors show as warnings.
+- **Sprite:** channel = colour group (pairs), priority in front of / behind the playfield (OCS has one PF2P number: warned when pairs don't line up). **Bob:** blit minterm (copy 2 / OR, XOR 3 / cookie-cut 4 channels) and which bitplanes it goes into (all / 1–2 / 3–4), both priced.
+- Showcase: sun glow gradient ADDed on the sky, a BPLCON1 sine wobble in part C, a bounce script on the coin.
 
 ## Next / ideas parked
 - **Sprite multiplexing:** reuse a channel lower on the screen (copper repositions it): more than 8 sprites, still real hardware.

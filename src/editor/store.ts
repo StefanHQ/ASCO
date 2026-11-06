@@ -2,7 +2,7 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { DEFAULT_SETTINGS, findNode, isGlobal, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
+import { DEFAULT_SETTINGS, findNode, groupOf, type Group, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
 import type { Json } from '../project/props';
 import { PROP_TYPES } from '../project/props';
 import { keyAt, moveKey, removeKey, setEase, setInterp, upsertKey } from '../project/keys';
@@ -12,7 +12,7 @@ import { sceneProgram } from '../project/program';
 import { EXAMPLES } from '../project/examples';
 import { engine } from './engine';
 
-const AUTOSAVE_KEY = 'asco.project.v2';
+const AUTOSAVE_KEY = 'asco.project.v3';
 const HISTORY_MAX = 200;
 /** Edits with the same key within this time merge into one undo step (slider drags, typing). */
 const COALESCE_MS = 800;
@@ -82,7 +82,7 @@ interface EditorState {
 
   // ---- objects (layer stack) ----
   /** Add an effect object in front of everything; returns its id. */
-  addObject(type: string): string;
+  addObject(type: string, parent?: string): string;
   deleteNode(id: string): void;
   duplicateNode(id: string): void;
   /** Move an object in the layer stack: -1 = towards the front, +1 = towards the back. */
@@ -310,44 +310,60 @@ export const useEditor = create<EditorState>((set, get) => {
     setFlickerBelow50(v) { edit((_, p) => { p.settings = { ...p.settings, flickerBelow50fps: v } as ProjectSettings; }); },
 
     // ---- objects ----
-    addObject(type) {
+    addObject(type, parent) {
       const T = NODE_TYPES[type];
+      if (!T || T.kind === 'global') return '';
       const id = newNodeId(scene(get()), type);
+      const group: Group = T.kind === 'controller' ? 'controllers' : T.kind === 'component' ? 'components' : 'objects';
       edit((s) => {
-        s.objects.unshift(createNode(type, id, T.label));
+        const n = createNode(type, id, T.label);
+        if (T.kind === 'component') n.parent = parent ?? (T.attachTo?.[0] === 'display' ? s.globals.find((g) => g.type === 'display')?.id : undefined) ?? 'display';
+        s[group].unshift(n);
         // Playfield effects need bitplanes: switch the display on if it is copper-only.
         const needsPlanes = ['roto', 'scroller', 'stars', 'bob'].includes(type);
-        const d = s.globals.find((n) => n.type === 'display');
+        const d = s.globals.find((g) => g.type === 'display');
         if (needsPlanes && d && !hasKeys(d, 'planes') && Number(d.props.planes) === 0) d.props.planes = 4;
       });
-      set((st) => ({ sel: { kind: 'node', id }, selKey: null, expanded: { ...st.expanded, objects: true } }));
+      set((st) => ({ sel: { kind: 'node', id }, selKey: null, expanded: { ...st.expanded, [group]: true, ...(parent ? { [parent]: true } : {}) } }));
       return id;
     },
     deleteNode(id) {
-      if (isGlobal(scene(get()), id)) return; // palette and display are part of every scene
-      edit((s) => { s.objects = s.objects.filter((n) => n.id !== id); });
+      const g = groupOf(scene(get()), id);
+      if (!g || g === 'globals') return; // palette and display are part of every scene
+      edit((s) => {
+        s[g] = s[g].filter((n) => n.id !== id);
+        s.components = s.components.filter((c) => c.parent !== id); // components go with their node
+      });
       set({ sel: { kind: 'scene' }, selKey: null });
     },
     duplicateNode(id) {
       const s0 = scene(get());
-      if (isGlobal(s0, id)) return;
+      const g = groupOf(s0, id);
+      if (!g || g === 'globals') return;
       const src = findNode(s0, id);
       if (!src) return;
       const nid = newNodeId(s0, src.type);
       edit((s) => {
-        const i = s.objects.findIndex((n) => n.id === id);
-        const copy = structuredClone(s.objects[i]);
+        const i = s[g].findIndex((n) => n.id === id);
+        const copy = structuredClone(s[g][i]);
         copy.id = nid;
         copy.name = `${src.name} copy`;
-        s.objects.splice(i, 0, copy);
+        s[g].splice(i, 0, copy);
       });
       set({ sel: { kind: 'node', id: nid }, selKey: null });
     },
     moveNode(id, dir) {
       edit((s) => {
-        const i = s.objects.findIndex((n) => n.id === id), j = i + dir;
-        if (i < 0 || j < 0 || j >= s.objects.length) return;
-        [s.objects[i], s.objects[j]] = [s.objects[j], s.objects[i]];
+        const g = groupOf(s, id);
+        if (!g || g === 'globals') return;
+        const list = s[g];
+        const i = list.findIndex((n) => n.id === id);
+        // Components: move within the siblings of the same parent.
+        const sib = g === 'components' ? list.filter((n) => n.parent === list[i].parent) : list;
+        const si = sib.indexOf(list[i]), sj = si + dir;
+        if (si < 0 || sj < 0 || sj >= sib.length) return;
+        const a = list.indexOf(sib[si]), b = list.indexOf(sib[sj]);
+        [list[a], list[b]] = [list[b], list[a]];
       });
     },
 
@@ -416,7 +432,7 @@ export const useEditor = create<EditorState>((set, get) => {
       try { p = JSON.parse(text); } catch { throw new Error('This is not valid JSON.'); }
       if (!p || !Array.isArray(p.scenes) || !p.scenes.length || !Array.isArray(p.scenes[0].globals))
         throw new Error('This JSON is not an ASCO project (it needs "scenes" with "globals").');
-      for (const s of p.scenes) for (const n of [...s.globals, ...(s.objects ?? [])])
+      for (const s of p.scenes) for (const n of [...s.globals, ...(s.controllers ?? []), ...(s.objects ?? []), ...(s.components ?? [])])
         if (!NODE_TYPES[n.type]) throw new Error(`Unknown node type "${n.type}" in "${n.name}".`);
       get().loadProject(p);
     },

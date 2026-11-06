@@ -291,3 +291,9 @@ span.tree-name { cursor: default; }
 .modal-card .hint.bad { color: var(--bad); }
 .btn.primary { background: var(--copper); border-color: var(--copper); color: #1a0f06; }
 .btn:disabled { opacity: .4; cursor: default; }
+
+/* v3: groups and components */
+.tree-row.comp .tree-name { color: #9ad; }
+.tree-row.comp .glyph { color: #9ad; }
+.field.code { font-family: var(--mono); font-size: 11px; line-height: 1.45; width: 100%; resize: vertical; white-space: pre; tab-size: 2; grid-column: 1 / -1; }
+.prop-row:has(.field.code) .pctl { grid-column: 2 / -1; }
