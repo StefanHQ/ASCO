@@ -1,5 +1,7 @@
 import { FPS } from '../project/model';
 import { scene, useEditor } from './store';
+import { openMenu } from './ContextMenu';
+import { menuBar } from './menus';
 
 const pad = (n: number, l: number) => String(n).padStart(l, '0');
 const SPEEDS: [number, string][] = [[1, '1× real'], [4, '4×'], [0, 'Instant']];
@@ -18,6 +20,13 @@ export function TopBar({ onResetLayout }: { onResetLayout: () => void }) {
   return (
     <header className="top">
       <div className="logo">ASCO <small>Amiga Creator Studio</small></div>
+      <nav className="menubar" aria-label="Main menu">
+        {menuBar(onResetLayout).map(([label, items]) => (
+          <button key={label} className="menubtn" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 2, items()); }}>
+            {label}
+          </button>
+        ))}
+      </nav>
       <div className="group">
         <button className="btn icon" onClick={() => seek(0)} title="Go to start (Home)" aria-label="Go to start">
           <svg viewBox="0 0 16 16"><path d="M3 2h2v12H3zM14 2v12L6 8z" /></svg>

@@ -2,9 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { Runner } from '../src/api/runner';
 import { Color } from '../src/project/color';
-import { setInterp } from '../src/project/keys';
+import { EASE, setInterp } from '../src/project/keys';
 import { createTestProject, propValue, valueOnScreen } from '../src/project/nodes';
 import { sceneProgram } from '../src/project/program';
+import type { SceneDoc as SceneDocT } from '../src/project/model';
+
+const prog = (s: SceneDocT) => sceneProgram(() => ({ name: 't', scenes: [s] }), s.id);
 
 function scene333to444(flicker: boolean) {
   const s = createTestProject().scenes[0];
@@ -48,7 +51,7 @@ describe('flicker interpolation', () => {
   it('costs the same as a normal animated colour (one move.w per frame)', () => {
     const { s } = scene333to444(true);
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     r.render(5);
     expect(r.m.st.cpu).toBe(12);
   });
@@ -64,7 +67,7 @@ describe('scene update rate', () => {
     expect(valueOnScreen<Color>(s, pal, 'col00', 4).hex).not.toBe(valueOnScreen<Color>(s, pal, 'col00', 3).hex);
 
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     r.render(4);
     expect(r.m.st.cpu).toBe(12);
     const at4 = r.fb[0];
@@ -78,8 +81,66 @@ describe('scene update rate', () => {
     s.updateEvery = 2;
     s.globals[0].tracks.col00 = [{ f: 0, v: '$000', e: 'linear' }, { f: 10, v: '$F00', e: 'linear' }];
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     r.render(7);
     expect(r.fb[0]).toBe(valueOnScreen<Color>(s, s.globals[0], 'col00', 6).value);
+  });
+});
+
+describe('flicker below 50 fps', () => {
+  const at25 = (setting?: 'warn' | 'off') => {
+    const { s } = scene333to444(true);
+    s.updateEvery = 2;
+    const p = { name: 't', settings: setting ? { flickerBelow50fps: setting } : undefined, scenes: [s] };
+    const r = new Runner();
+    r.load(sceneProgram(() => p, s.id));
+    return { r, s };
+  };
+
+  it('default: keeps flickering and warns', () => {
+    const { r } = at25();
+    const res = r.render(8);
+    expect(res.warnings.map((w) => w.code)).toContain('flicker-below-50');
+    expect(res.warnings.find((w) => w.code === 'flicker-below-50')!.text).toContain('palette.col00');
+  });
+
+  it('project setting "off": flicker keys play as normal fades, with an info note', () => {
+    const { r, s } = at25('off');
+    const seq: number[] = [];
+    for (let f = 0; f <= 14; f++) { r.render(f); seq.push((r.fb[0] >> 8) & 15); }
+    // same as a normal fade at 25 fps: changes only on even frames, one step, never back
+    expect(seq).toEqual(seq.slice().sort((a, b) => a - b));
+    expect(r.last!.warnings.map((w) => w.code)).toEqual(['flicker-off']);
+    expect(s.updateEvery).toBe(2);
+  });
+
+  it('no warning at 50 fps', () => {
+    const { s } = scene333to444(true);
+    const r = new Runner();
+    r.load(prog(s));
+    expect(r.render(3).warnings).toEqual([]);
+  });
+});
+
+describe('easing', () => {
+  it('standard curves: same ends, different middles', () => {
+    for (const e of Object.values(EASE)) { expect(e(0)).toBe(0); expect(e(1)).toBe(1); }
+    expect(EASE.linear(0.25)).toBe(0.25);
+    expect(EASE.in(0.25)).toBeLessThan(0.25);
+    expect(EASE.out(0.25)).toBeGreaterThan(0.25);
+    expect(EASE.inout(0.5)).toBe(0.5);
+    expect(EASE.inout(0.25)).toBeLessThan(0.25);
+  });
+
+  it('ease in starts slow, ease out starts fast (on screen)', () => {
+    const s = createTestProject().scenes[0];
+    const pal = s.globals[0];
+    const run = (e: 'in' | 'out' | 'linear') => {
+      pal.tracks.col00 = [{ f: 0, v: '$000', e }, { f: 30, v: '$F00', e: 'linear' }];
+      return propValue<Color>(pal, 'col00', 10).r;
+    };
+    expect(run('linear')).toBe(5);
+    expect(run('in')).toBeLessThan(5);
+    expect(run('out')).toBeGreaterThan(5);
   });
 });

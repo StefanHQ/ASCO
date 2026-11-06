@@ -11,6 +11,8 @@ import { RegistersPanel } from './panels/RegistersPanel';
 import { MemoryPanel } from './panels/MemoryPanel';
 import { scene, useEditor } from './store';
 import { ContextMenuHost, useMenu } from './ContextMenu';
+import { ProjectModal, useUi } from './menus';
+import { isGlobal } from '../project/model';
 
 const theme: DockviewTheme = { name: 'asco', className: 'dockview-theme-asco', gap: 6 };
 
@@ -25,7 +27,7 @@ const components: Record<string, React.FunctionComponent<IDockviewPanelProps>> =
   memory: MemoryPanel,
 };
 
-const LAYOUT_KEY = 'asco.layout.v2';
+const LAYOUT_KEY = 'asco.layout.v3';
 
 function defaultLayout(api: DockviewApi) {
   api.clear();
@@ -62,15 +64,25 @@ export function App() {
   // Keyboard: Space play/pause · ←/→ one frame (Shift = 10) · Home/End · Delete removes the selected key.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, select, textarea') || useMenu.getState().menu) return;
+      if ((e.target as HTMLElement).closest('input, select, textarea') || useMenu.getState().menu || useUi.getState().modal) return;
       const st = useEditor.getState();
       const n = e.shiftKey ? 10 : 1;
+      const mod = e.metaKey || e.ctrlKey;
+      const selObj = st.sel.kind === 'node' && !isGlobal(scene(st), st.sel.id) ? st.sel.id : null;
+      if (mod && e.code === 'KeyZ') { if (e.shiftKey) st.redo(); else st.undo(); e.preventDefault(); return; }
+      if (mod && e.code === 'KeyY') { st.redo(); e.preventDefault(); return; }
+      if (mod && e.code === 'KeyD' && selObj) { st.duplicateNode(selObj); e.preventDefault(); return; }
+      if ((e.code === 'Delete' || e.code === 'Backspace') && !st.selKey && selObj && !(st.sel.kind === 'node' && st.sel.prop)) { st.deleteNode(selObj); e.preventDefault(); return; }
       if (e.code === 'Space') st.togglePlay();
       else if (e.code === 'ArrowRight') st.stepFrames(n);
       else if (e.code === 'ArrowLeft') st.stepFrames(-n);
       else if (e.code === 'Home') st.seek(0);
       else if (e.code === 'End') st.seek(scene(st).length - 1);
       else if ((e.code === 'Delete' || e.code === 'Backspace') && st.selKey) st.deleteKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyC' && st.selKey) st.copyKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyX' && st.selKey) st.cutKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && st.sel.kind === 'node' && st.sel.prop)
+        st.pasteKey(`${st.sel.id}.${st.sel.prop}`, st.frame); // paste at the playhead on the focused property
       else return;
       e.preventDefault();
     };
@@ -85,6 +97,7 @@ export function App() {
         <DockviewReact components={components} onReady={onReady} theme={theme} />
       </div>
       <ContextMenuHost />
+      <ProjectModal />
     </div>
   );
 }

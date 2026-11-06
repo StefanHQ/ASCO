@@ -1,11 +1,13 @@
 /* Project data: what the user builds. Plain JSON, so it can be saved, diffed and edited by an AGENT.
- * Hierarchy: Project › Scene › Globals › Palette (node) › col00…col31 (properties) */
+ * Hierarchy: Project › Scene › Globals (Palette, Display) + Objects (effects, layer stack) › properties */
 
 import type { Json } from './props';
+import type { BehaviourDoc } from './behaviours';
 
 export const FPS = 50; // PAL
 
-export type Ease = 'linear' | 'hold';
+/** Timing of the segment to the next key. hold = jump at the next key. */
+export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold';
 
 /** How in-between values are made. flicker = temporal dithering between the two nearest hardware values. */
 export type Interp = 'normal' | 'flicker';
@@ -29,23 +31,49 @@ export interface NodeDoc {
   props: Record<string, Json>;
   /** Keyframes per property. A property with keys is animated. */
   tracks: Record<string, Key[]>;
+  /** Ticks: update every N vertical blanks (1 = 50 Hz, 2 = 25, 4 = 12.5). Omitted = inherit from the scene. */
+  ticks?: number;
+  /** Ticks per property track. Omitted = inherit from the node. */
+  trackTicks?: Record<string, number>;
+  /** Behaviours (Cavalry style) per property, applied after keys. */
+  behaviours?: Record<string, BehaviourDoc[]>;
 }
+
+/** Ticks options for nodes and tracks (VBLs per update). The scene rate also allows 3 (16.7 fps). */
+export const TICK_OPTIONS: [number, string][] = [[1, 'Full'], [2, 'Half'], [4, 'Quarter']];
+const FPS_LABELS: Record<number, string> = { 1: '50', 2: '25', 3: '16.7', 4: '12.5' };
+/** "25" for 2 ticks. */
+export const fpsLabel = (ticks: number) => FPS_LABELS[ticks] ?? (50 / ticks).toFixed(1);
 
 export interface SceneDoc {
   id: string;
   name: string;
   /** Length in frames (50 per second). */
   length: number;
-  /** Update rate: the scene updates every Nth vertical blank (1 = 50 fps, 2 = 25 fps, 3 = 16.7, 4 = 12.5). */
+  /** Scene rate (the main loop): every Nth vertical blank (1 = 50 fps, 2 = 25, 3 = 16.7, 4 = 12.5).
+   *  The default ticks for everything in the scene; nodes and tracks can override it. */
   updateEvery: number;
-  /** Scene-level hardware resources shared by everything on screen (e.g. the palette). */
+  /** Scene-level hardware resources shared by everything on screen (palette, display). */
   globals: NodeDoc[];
+  /** Effects and objects, a layer stack: index 0 is the front (drawn last), like After Effects. */
+  objects: NodeDoc[];
 }
+
+export interface ProjectSettings {
+  /** Flicker (optical blending) needs 50 fps. Below that: keep it and warn, or play it as normal interpolation. */
+  flickerBelow50fps: 'warn' | 'off';
+}
+
+export const DEFAULT_SETTINGS: ProjectSettings = { flickerBelow50fps: 'warn' };
 
 export interface ProjectDoc {
   name: string;
+  settings?: ProjectSettings;
   scenes: SceneDoc[];
 }
+
+export const settingsOf = (p: ProjectDoc): ProjectSettings => ({ ...DEFAULT_SETTINGS, ...p.settings });
+
 
 /** Address of a property, the same as in the API: "palette.col00". */
 export type PropPath = string;
@@ -55,4 +83,6 @@ export function splitPath(p: PropPath): [string, string] {
   return [p.slice(0, i), p.slice(i + 1)];
 }
 
-export const findNode = (s: SceneDoc, id: string) => s.globals.find((n) => n.id === id);
+export const allNodes = (s: SceneDoc): NodeDoc[] => [...s.globals, ...(s.objects ?? [])];
+export const findNode = (s: SceneDoc, id: string) => allNodes(s).find((n) => n.id === id);
+export const isGlobal = (s: SceneDoc, id: string) => s.globals.some((n) => n.id === id);

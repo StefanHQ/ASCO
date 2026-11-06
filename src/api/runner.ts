@@ -4,12 +4,16 @@ import { FB_H, FB_W } from '../core/constants';
 import { OCS, newStats } from '../core/ocs';
 import { budget, warnings, type Budget, type Warning } from '../core/budget';
 import { HardwareAPI } from './api';
-import type { Program } from './program';
+import type { CostLine, Program } from './program';
+
+/** COLOR00 as a word index into the register file. */
+const COLOR_FIRST = 0x180 >> 1;
 
 export interface FrameResult {
   frame: number;
   budget: Budget;
   warnings: Warning[];
+  breakdown: CostLine[];
 }
 
 export class Runner {
@@ -27,6 +31,7 @@ export class Runner {
   /** Reset the machine and run the program's init(). */
   load(p: Program) {
     this.m.reset();
+    this.api.cpuR.set(this.m.R);
     this.program = p;
     this.api.charging = false;
     p.init(this.api);
@@ -38,12 +43,20 @@ export class Runner {
     const m = this.m;
     m.st = newStats();
     m.frame = t;
+    // Colours start as the CPU set them: copper changes from another frame never leak in,
+    // so every frame renders the same whatever order you scrub in.
+    m.R.set(this.api.cpuR.subarray(COLOR_FIRST, COLOR_FIRST + 32), COLOR_FIRST);
     this.api.charging = true;
     this.program?.frame(this.api, t);
     this.regs.set(m.R);
     m.render(this.fb, this.layers);
     const b = budget(m.st);
-    this.last = { frame: t, budget: b, warnings: warnings(m, b) };
+    this.last = {
+      frame: t,
+      budget: b,
+      warnings: [...warnings(m, b), ...(this.program?.warnings?.(t) ?? [])],
+      breakdown: this.program?.breakdown?.() ?? [],
+    };
     return this.last;
   }
 }
