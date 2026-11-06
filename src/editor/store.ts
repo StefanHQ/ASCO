@@ -2,19 +2,22 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { colorPath, createTestProject, type Ease, type ProjectDoc, type PropPath, type SceneDoc } from '../project/model';
+import { findNode, propPath, splitPath, type Ease, type ProjectDoc, type PropPath, type SceneDoc } from '../project/model';
+import type { Json } from '../project/props';
+import { PROP_TYPES } from '../project/props';
 import { keyAt, moveKey, removeKey, setEase, upsertKey } from '../project/keys';
-import { colorAt, isColorAnimated, sceneProgram } from '../project/program';
+import { createTestProject, isAnimated, propDef, propValue } from '../project/nodes';
+import { sceneProgram } from '../project/program';
 import { engine } from './engine';
 
 export type Selection =
   | { kind: 'project' }
   | { kind: 'scene' }
-  | { kind: 'palette' }
-  | { kind: 'color'; index: number };
+  /** A node, optionally with one of its properties focused. */
+  | { kind: 'node'; id: string; prop?: string };
 
 export interface KeyRef {
-  path: PropPath;
+  path: PropPath; // "palette.col00"
   f: number;
 }
 
@@ -44,9 +47,10 @@ interface EditorState {
 
   setProjectName(name: string): void;
   setSceneName(name: string): void;
+  setNodeName(id: string, name: string): void;
   setLength(frames: number): void;
-  /** Set a palette colour. If the colour is animated, this writes a key at the playhead. */
-  setColor(index: number, value: number): void;
+  /** Set a property (JSON form, e.g. "$F00"). If it is animated, this writes a key at the playhead. */
+  setProp(path: PropPath, value: Json): void;
   /** Add a key at the playhead, or remove the one that is there. */
   toggleKey(path: PropPath): void;
   addKey(path: PropPath, f: number): void;
@@ -57,11 +61,18 @@ interface EditorState {
 
 export const scene = (s: { project: ProjectDoc }): SceneDoc => s.project.scenes[0];
 
-/** Current value of a property at frame f (only palette colours exist so far). */
-function valueOf(s: SceneDoc, path: PropPath, f: number): number {
-  const m = /^palette\/(\d+)\/value$/.exec(path);
-  if (!m) throw new Error(`Unknown property "${path}"`);
-  return colorAt(s, +m[1], f);
+function nodeOf(s: SceneDoc, path: PropPath) {
+  const [id, prop] = splitPath(path);
+  const n = findNode(s, id);
+  if (!n) throw new Error(`No node "${id}"`);
+  return { n, prop };
+}
+
+/** JSON value of a property at frame f. */
+function jsonAt(s: SceneDoc, path: PropPath, f: number): Json {
+  const { n, prop } = nodeOf(s, path);
+  const T = PROP_TYPES[propDef(n, prop).type];
+  return T.serialize(propValue(n, prop, f) as never);
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -76,7 +87,7 @@ export const useEditor = create<EditorState>((set, get) => {
 
   return {
     project: createTestProject(),
-    sel: { kind: 'color', index: 0 },
+    sel: { kind: 'node', id: 'palette', prop: 'col00' },
     selKey: null,
     expanded: { project: true, scene: true, globals: true, palette: true },
     frame: 0,
@@ -88,8 +99,10 @@ export const useEditor = create<EditorState>((set, get) => {
     select(sel) { set({ sel, selKey: null }); },
     selectKey(k) {
       set({ selKey: k });
-      const m = k && /^palette\/(\d+)\/value$/.exec(k.path);
-      if (m) set({ sel: { kind: 'color', index: +m[1] } });
+      if (k) {
+        const [id, prop] = splitPath(k.path);
+        set({ sel: { kind: 'node', id, prop } });
+      }
     },
     toggleExpand(id) { set((s) => ({ expanded: { ...s.expanded, [id]: !s.expanded[id] } })); },
 
@@ -112,57 +125,61 @@ export const useEditor = create<EditorState>((set, get) => {
 
     setProjectName(name) { edit((_, p) => { p.name = name; }); },
     setSceneName(name) { edit((s) => { s.name = name; }); },
+    setNodeName(id, name) { edit((s) => { const n = findNode(s, id); if (n) n.name = name; }); },
     setLength(frames) {
       edit((s) => { s.length = Math.max(10, Math.min(15000, Math.round(frames))); });
       if (engine.frame >= engine.length) engine.seek(engine.length - 1);
     },
-    setColor(index, value) {
+    setProp(path, value) {
       const f = get().frame;
       edit((s) => {
-        const path = colorPath(index);
-        if (isColorAnimated(s, index)) s.tracks[path] = upsertKey(s.tracks[path], f, value & 0xfff);
-        else s.globals.palette.colors[index] = value & 0xfff;
+        const { n, prop } = nodeOf(s, path);
+        if (isAnimated(n, prop)) n.tracks[prop] = upsertKey(n.tracks[prop], f, value);
+        else n.props[prop] = value;
       });
     },
     toggleKey(path) {
-      const f = get().frame, s0 = scene(get());
-      if (keyAt(s0.tracks[path], f)) {
-        get().deleteKey(path, f);
-        return;
-      }
-      get().addKey(path, f);
+      const f = get().frame;
+      const { n, prop } = nodeOf(scene(get()), path);
+      if (keyAt(n.tracks[prop], f)) get().deleteKey(path, f);
+      else get().addKey(path, f);
     },
     addKey(path, f) {
-      const v = valueOf(scene(get()), path, f);
-      edit((s) => { s.tracks[path] = upsertKey(s.tracks[path], f, v); });
+      const v = jsonAt(scene(get()), path, f);
+      edit((s) => { const { n, prop } = nodeOf(s, path); n.tracks[prop] = upsertKey(n.tracks[prop], f, v); });
       get().selectKey({ path, f });
     },
     moveKey(path, from, to) {
-      const next = moveKey(scene(get()).tracks[path], from, to);
+      const { n, prop } = nodeOf(scene(get()), path);
+      const next = moveKey(n.tracks[prop], from, to);
       if (!next) return false;
-      edit((s) => { s.tracks[path] = next; });
+      edit((s) => { nodeOf(s, path).n.tracks[prop] = next; });
       const k = get().selKey;
       if (k && k.path === path && k.f === from) set({ selKey: { path, f: to } });
       return true;
     },
     deleteKey(path, f) {
       edit((s) => {
-        const next = removeKey(s.tracks[path], f);
-        if (next.length) s.tracks[path] = next;
+        const { n, prop } = nodeOf(s, path);
+        const next = removeKey(n.tracks[prop], f);
+        if (next.length) n.tracks[prop] = next;
         else {
-          // Last key gone: keep its value as the static colour.
-          const m = /^palette\/(\d+)\/value$/.exec(path);
-          const last = s.tracks[path]?.find((k) => k.f === f);
-          if (m && last) s.globals.palette.colors[+m[1]] = last.v;
-          delete s.tracks[path];
+          // Last key gone: its value becomes the static value.
+          const last = keyAt(n.tracks[prop], f);
+          if (last) n.props[prop] = last.v;
+          delete n.tracks[prop];
         }
       });
       const k = get().selKey;
       if (k && k.path === path && k.f === f) set({ selKey: null });
     },
-    setEase(path, f, e) { edit((s) => { s.tracks[path] = setEase(s.tracks[path], f, e); }); },
+    setEase(path, f, e) {
+      edit((s) => { const { n, prop } = nodeOf(s, path); n.tracks[prop] = setEase(n.tracks[prop], f, e); });
+    },
   };
 });
+
+export { propPath };
 
 // Wire the engine to the store.
 engine.onFrame = (f) =>

@@ -1,11 +1,12 @@
-import { css12 } from '../../core/color';
+import { useEffect, useState } from 'react';
 import { hex, R_ } from '../../core/regs';
-import { colorPath, FPS, type Ease, type SceneDoc } from '../../project/model';
+import { Color } from '../../project/color';
+import { findNode, FPS, propPath, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { colorAt, isColorAnimated } from '../../project/program';
+import { isAnimated, nodeType, propValue } from '../../project/nodes';
+import type { PropDef } from '../../project/props';
 import { scene, useEditor, useFrame } from '../store';
 
-const pad2 = (i: number) => String(i).padStart(2, '0');
 const EASES: [Ease, string][] = [['linear', 'Linear'], ['hold', 'Hold']];
 
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
@@ -17,15 +18,21 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
+function NameField({ id, value, onChange }: { id: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="prow">
+      <span />
+      <label className="plab" htmlFor={id}>Name</label>
+      <input id={id} className="field ui" value={value} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  );
+}
+
 function ProjectInspector() {
   const name = useEditor((s) => s.project.name);
   return (
     <Section title="Project" note="PAL · 50 fps">
-      <div className="prow">
-        <span />
-        <label className="plab" htmlFor="in-pname">Name</label>
-        <input id="in-pname" className="field ui" value={name} onChange={(e) => useEditor.getState().setProjectName(e.target.value)} />
-      </div>
+      <NameField id="in-pname" value={name} onChange={(v) => useEditor.getState().setProjectName(v)} />
     </Section>
   );
 }
@@ -34,99 +41,125 @@ function SceneInspector({ s }: { s: SceneDoc }) {
   const { setSceneName, setLength } = useEditor.getState();
   return (
     <Section title="Scene" note={s.name}>
-      <div className="prow">
-        <span />
-        <label className="plab" htmlFor="in-sname">Name</label>
-        <input id="in-sname" className="field ui" value={s.name} onChange={(e) => setSceneName(e.target.value)} />
-      </div>
+      <NameField id="in-sname" value={s.name} onChange={setSceneName} />
       <div className="prow">
         <span />
         <label className="plab" htmlFor="in-slen">Length</label>
         <input id="in-slen" className="field" type="number" min={10} value={s.length} onChange={(e) => { const v = parseInt(e.target.value); if (!isNaN(v)) setLength(v); }} />
       </div>
-      <p className="hint" style={{ marginLeft: 102 }}>{(s.length / FPS).toFixed(2)} s at 50 Hz</p>
+      <p className="hint" style={{ marginLeft: 108 }}>{s.length} frames = {(s.length / FPS).toFixed(2)} s at 50 Hz</p>
     </Section>
   );
 }
 
-function PaletteInspector({ s, frame }: { s: SceneDoc; frame: number }) {
-  const select = useEditor((st) => st.select);
+/** Editor for one colour property: hex field, R/G/B sliders, HSV readout. */
+function ColorEditor({ path, c }: { path: string; c: Color }) {
+  const setProp = useEditor((s) => s.setProp);
+  const [text, setText] = useState(c.hex);
+  const [bad, setBad] = useState(false);
+  useEffect(() => { setText(c.hex); setBad(false); }, [c.hex]);
+  const commit = (t: string) => {
+    try { setProp(path, Color.hex(t).hex); setBad(false); } catch { setBad(true); }
+  };
+  const hsv = c.hsv;
   return (
-    <Section title="Palette" note="Globals · 32 colour registers">
-      <p className="hint">COLOR00–COLOR31 ($DFF180–$DFF1BE). Scene-level: shared by everything on screen. Click a colour to edit or animate it.</p>
-      <div className="pal8">
-        {s.globals.palette.colors.map((_, i) => {
-          const c = colorAt(s, i, frame);
-          return (
-            <button key={i} style={{ background: css12(c) }} title={`Color ${pad2(i)} ${hex(c, 3)}`} onClick={() => select({ kind: 'color', index: i })}>
-              <span>{i}</span>
-              {isColorAnimated(s, i) && <b>◆</b>}
-            </button>
-          );
-        })}
+    <div className="peditor">
+      <div className="prow">
+        <span />
+        <label className="plab" htmlFor="in-hex">Hex</label>
+        <input id="in-hex" className={`field${bad ? ' bad' : ''}`} value={text} spellCheck={false}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={(e) => commit(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') commit((e.target as HTMLInputElement).value); }} />
       </div>
-    </Section>
+      {bad && <p className="hint bad-text">Use $RGB, #RGB or #RRGGBB.</p>}
+      {(['r', 'g', 'b'] as const).map((ch) => (
+        <div className="rgb" key={ch}>
+          <label htmlFor={`in-c-${ch}`}>{ch.toUpperCase()}</label>
+          <input id={`in-c-${ch}`} type="range" min={0} max={15} value={c[ch]} onChange={(e) => setProp(path, c.with({ [ch]: +e.target.value }).hex)} />
+          <span className="mono">{c[ch].toString(16).toUpperCase()}</span>
+        </div>
+      ))}
+      <p className="hint mono" style={{ marginTop: 8 }}>
+        hsv {Math.round(hsv.h)}° {Math.round(hsv.s * 100)}% {Math.round(hsv.v * 100)}% · vs black {c.contrast('$000').toFixed(1)}:1
+      </p>
+    </div>
   );
 }
 
-function ColorInspector({ s, index, frame }: { s: SceneDoc; index: number; frame: number }) {
-  const selKey = useEditor((st) => st.selKey);
-  const { setColor, toggleKey, setEase, deleteKey, moveKey } = useEditor.getState();
-  const path = colorPath(index);
-  const keys = s.tracks[path];
-  const animated = isColorAnimated(s, index);
-  const v = colorAt(s, index, frame);
-  const onKey = !!keyAt(keys, frame);
-  const sk = selKey && selKey.path === path ? keyAt(keys, selKey.f) : undefined;
-
+function PropRow({ n, d, frame, open }: { n: NodeDoc; d: PropDef; frame: number; open: boolean }) {
+  const { select, toggleKey } = useEditor.getState();
+  const path = propPath(n.id, d.key);
+  const animated = isAnimated(n, d.key);
+  const onKey = !!keyAt(n.tracks[d.key], frame);
+  const c = propValue<Color>(n, d.key, frame);
   return (
     <>
-      <Section title={`Color ${pad2(index)}`} note={`COLOR${pad2(index)} · ${hex(0xdff180 + index * 2, 6)}`}>
-        <div className="prow">
-          <button
-            className={`kbtn${animated ? ' track' : ''}${onKey ? ' on' : ''}`}
-            onClick={() => toggleKey(path)}
-            title={onKey ? 'Remove the key at the playhead' : 'Add a key at the playhead'}
-            aria-label={`Toggle key for Color ${pad2(index)} value`}
-          />
-          <span className="plab">Value</span>
-          <span className="swatch"><i style={{ background: css12(v) }} />{hex(v, 3)}</span>
-        </div>
-        {(['R', 'G', 'B'] as const).map((n, k) => {
-          const sh = 8 - k * 4, cv = (v >> sh) & 15;
-          return (
-            <div className="rgb" key={n}>
-              <label htmlFor={`in-c-${n}`}>{n}</label>
-              <input id={`in-c-${n}`} type="range" min={0} max={15} value={cv} onChange={(e) => setColor(index, (v & ~(15 << sh)) | (+e.target.value << sh))} />
-              <span className="mono">{cv.toString(16).toUpperCase()}</span>
-            </div>
-          );
-        })}
-        <p className="hint" style={{ marginTop: 10 }}>
-          {animated
-            ? 'Animated. Changing the value writes a key at the playhead. On the Amiga the CPU writes this register every frame (move.w, 12 cycles).'
-            : 'Static. Set once at start-up, free per frame. Click ◆ to add a key and animate it.'}
-        </p>
+      <div className={`prop-row${open ? ' open' : ''}`}>
+        <button
+          className={`kbtn${animated ? ' track' : ''}${onKey ? ' on' : ''}`}
+          onClick={() => toggleKey(path)}
+          title={onKey ? 'Remove the key at the playhead' : 'Add a key at the playhead'}
+          aria-label={`Toggle key for ${d.label}`}
+        />
+        <button className="prop-main" onClick={() => select({ kind: 'node', id: n.id, prop: open ? undefined : d.key })} aria-expanded={open}>
+          <span className="pname">{d.label}</span>
+          <span className="swatch"><i style={{ background: c.css }} />{c.hex}</span>
+        </button>
+      </div>
+      {open && (
+        <>
+          <ColorEditor path={path} c={c} />
+          <p className="hint" style={{ margin: '0 0 10px 24px' }}>
+            {d.hw} · {hex(0xdff180 + (+d.key.slice(3)) * 2, 6)} ·{' '}
+            {animated ? 'animated: the CPU writes it every frame (move.w, 12 cycles). Edits write a key at the playhead.' : 'static: set once at start-up, free per frame. Click ◆ to animate.'}
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
+function NodeInspector({ n, prop, frame }: { n: NodeDoc; prop?: string; frame: number }) {
+  const selKey = useEditor((s) => s.selKey);
+  const { setNodeName, setEase, deleteKey, moveKey } = useEditor.getState();
+  const T = nodeType(n);
+  const s = useEditor((st) => scene(st));
+  let keyInfo: { path: string; f: number; e: Ease; label: string } | null = null;
+  if (selKey) {
+    const [id, p] = selKey.path.split('.');
+    const k = id === n.id ? keyAt(n.tracks[p], selKey.f) : undefined;
+    if (k) keyInfo = { path: selKey.path, f: k.f, e: k.e, label: p };
+  }
+  return (
+    <>
+      <Section title={T.label} note="Globals · node">
+        <NameField id="in-nname" value={n.name} onChange={(v) => setNodeName(n.id, v)} />
       </Section>
-      {sk && (
-        <Section title="Selected key" note={`frame ${sk.f}`}>
+      <Section title="Properties" note={`at frame ${frame}`}>
+        <div className="props">
+          {T.props.map((d) => <PropRow key={d.key} n={n} d={d} frame={frame} open={prop === d.key} />)}
+        </div>
+      </Section>
+      {keyInfo && (
+        <Section title="Selected key" note={`${keyInfo.label} · frame ${keyInfo.f}`}>
           <div className="prow">
             <span />
             <label className="plab" htmlFor="in-kf">Frame</label>
-            <input id="in-kf" className="field" type="number" min={0} max={s.length - 1} value={sk.f}
-              onChange={(e) => { const f = parseInt(e.target.value); if (!isNaN(f)) moveKey(path, sk.f, Math.max(0, Math.min(s.length - 1, f))); }} />
+            <input id="in-kf" className="field" type="number" min={0} max={s.length - 1} value={keyInfo.f}
+              onChange={(e) => { const f = parseInt(e.target.value); if (!isNaN(f)) moveKey(keyInfo!.path, keyInfo!.f, Math.max(0, Math.min(s.length - 1, f))); }} />
           </div>
           <div className="prow">
             <span />
             <span className="plab">To next key</span>
             <div className="seg" role="group" aria-label="Ease to next key">
               {EASES.map(([e, l]) => (
-                <button key={e} aria-pressed={sk.e === e} onClick={() => setEase(path, sk.f, e)}>{l}</button>
+                <button key={e} aria-pressed={keyInfo!.e === e} onClick={() => setEase(keyInfo!.path, keyInfo!.f, e)}>{l}</button>
               ))}
             </div>
           </div>
           <div className="actions">
-            <button className="btn danger" onClick={() => deleteKey(path, sk.f)}>Delete key</button>
+            <button className="btn danger" onClick={() => deleteKey(keyInfo!.path, keyInfo!.f)}>Delete key</button>
           </div>
         </Section>
       )}
@@ -136,14 +169,13 @@ function ColorInspector({ s, index, frame }: { s: SceneDoc; index: number; frame
 
 function DisplayInfo() {
   const r = useFrame();
-  const R = r.regs, c0 = R[R_.BPLCON0], np = (c0 >> 12) & 7;
-  const dma = r.m.dmacon;
+  const c0 = r.regs[R_.BPLCON0], np = (c0 >> 12) & 7;
   return (
     <Section title="Display" note={np ? `${np} bitplanes` : 'No bitplanes'}>
       <dl className="kv">
         <dt>BPLCON0</dt><dd>{hex(c0)}</dd>
-        <dt>DMACON</dt><dd>{hex(dma)}</dd>
-        <dt>Shows</dt><dd>{np ? `${1 << np} colours` : 'COLOR00 only'}</dd>
+        <dt>DMACON</dt><dd>{hex(r.m.dmacon)}</dd>
+        <dt>Shows</dt><dd>{np ? `${1 << np} colours` : 'col00 only'}</dd>
       </dl>
     </Section>
   );
@@ -154,12 +186,12 @@ export function InspectorPanel() {
   const project = useEditor((s) => s.project);
   const frame = useEditor((s) => s.frame);
   const s = scene({ project });
+  const n = sel.kind === 'node' ? findNode(s, sel.id) : undefined;
   return (
     <div className="pnl">
       {sel.kind === 'project' && <ProjectInspector />}
       {sel.kind === 'scene' && <SceneInspector s={s} />}
-      {sel.kind === 'palette' && <PaletteInspector s={s} frame={frame} />}
-      {sel.kind === 'color' && <ColorInspector s={s} index={sel.index} frame={frame} />}
+      {n && <NodeInspector n={n} prop={sel.kind === 'node' ? sel.prop : undefined} frame={frame} />}
       <DisplayInfo />
     </div>
   );

@@ -1,41 +1,47 @@
 // First real test: animate one colour over time and see it in the simulator.
 import { describe, expect, it } from 'vitest';
 import { Runner } from '../src/api/runner';
-import { colorPath, createTestProject, type SceneDoc } from '../src/project/model';
-import { lerpColor, moveKey, upsertKey, valueAt } from '../src/project/keys';
+import { Color } from '../src/project/color';
+import { moveKey, upsertKey } from '../src/project/keys';
+import { createTestProject, isAnimated, propValue } from '../src/project/nodes';
 import { sceneProgram } from '../src/project/program';
+import type { NodeDoc, SceneDoc } from '../src/project/model';
 
-function sceneWithFade(): SceneDoc {
+function sceneWithFade(): { s: SceneDoc; pal: NodeDoc } {
   const s = createTestProject().scenes[0];
-  s.tracks[colorPath(0)] = [
-    { f: 0, v: 0x000, e: 'linear' },
-    { f: 50, v: 0xf00, e: 'linear' },
+  const pal = s.globals[0];
+  pal.tracks.col00 = [
+    { f: 0, v: '$000', e: 'linear' },
+    { f: 50, v: '$F00', e: 'linear' },
   ];
-  return s;
+  return { s, pal };
 }
 
-describe('keyframes', () => {
-  it('colour fades per channel, rounded to OCS 4-bit steps', () => {
-    expect(lerpColor(0x000, 0xf00, 0.5)).toBe(0x800);
-    expect(lerpColor(0x0f0, 0x00f, 0.5)).toBe(0x088);
+describe('palette node', () => {
+  it('is one node with properties col00–col31 of type Color', () => {
+    const pal = createTestProject().scenes[0].globals[0];
+    expect(pal.type).toBe('palette');
+    expect(Object.keys(pal.props)).toHaveLength(32);
+    expect(Object.keys(pal.props)[31]).toBe('col31');
+    expect(propValue<Color>(pal, 'col00', 0)).toBeInstanceOf(Color);
+    expect(propValue<Color>(pal, 'col00', 0).hex).toBe('$113');
   });
 
-  it('holds before the first and after the last key', () => {
-    const k = sceneWithFade().tracks[colorPath(0)];
-    expect(valueAt(k, -5, 0x123, lerpColor)).toBe(0x000);
-    expect(valueAt(k, 80, 0x123, lerpColor)).toBe(0xf00);
-    expect(valueAt(undefined, 10, 0x123, lerpColor)).toBe(0x123);
+  it('samples keys: fade, hold before/after, hold ease', () => {
+    const { pal } = sceneWithFade();
+    expect(isAnimated(pal, 'col00')).toBe(true);
+    expect(isAnimated(pal, 'col01')).toBe(false);
+    expect(propValue<Color>(pal, 'col00', 25).hex).toBe('$800');
+    expect(propValue<Color>(pal, 'col00', -5).hex).toBe('$000');
+    expect(propValue<Color>(pal, 'col00', 99).hex).toBe('$F00');
+    pal.tracks.col00[0].e = 'hold';
+    expect(propValue<Color>(pal, 'col00', 49).hex).toBe('$000');
   });
 
-  it('hold ease jumps at the next key', () => {
-    const k = sceneWithFade().tracks[colorPath(0)].map((x) => ({ ...x, e: 'hold' as const }));
-    expect(valueAt(k, 49, 0, lerpColor)).toBe(0x000);
-    expect(valueAt(k, 50, 0, lerpColor)).toBe(0xf00);
-  });
-
-  it('edits return new arrays and refuse collisions', () => {
-    const k = sceneWithFade().tracks[colorPath(0)];
-    const added = upsertKey(k, 25, 0x0f0);
+  it('key edits return new arrays and refuse collisions', () => {
+    const { pal } = sceneWithFade();
+    const k = pal.tracks.col00;
+    const added = upsertKey(k, 25, '$0F0');
     expect(added.map((x) => x.f)).toEqual([0, 25, 50]);
     expect(k.length).toBe(2);
     expect(moveKey(added, 25, 50)).toBeNull();
@@ -45,9 +51,9 @@ describe('keyframes', () => {
 
 describe('colour animation in the simulator', () => {
   it('$000 at frame 0 → $F00 at frame 50: frame 25 shows $800 on screen', () => {
-    const scene = sceneWithFade();
+    const { s } = sceneWithFade();
     const r = new Runner();
-    r.load(sceneProgram(() => scene));
+    r.load(sceneProgram(() => s));
     r.render(25);
     expect(r.fb.every((c) => c === 0x800)).toBe(true);
     r.render(0);
@@ -57,32 +63,32 @@ describe('colour animation in the simulator', () => {
   });
 
   it('frames can be rendered in any order (scrubbing)', () => {
-    const scene = sceneWithFade();
+    const { s } = sceneWithFade();
     const a = new Runner(), b = new Runner();
-    a.load(sceneProgram(() => scene));
-    b.load(sceneProgram(() => scene));
+    a.load(sceneProgram(() => s));
+    b.load(sceneProgram(() => s));
     for (let f = 0; f <= 30; f++) a.render(f);
     b.render(30);
     expect(a.fb).toEqual(b.fb);
   });
 
   it('only animated colours cost CPU each frame (one move.w = 12 cycles)', () => {
-    const scene = sceneWithFade();
+    const { s } = sceneWithFade();
     const r = new Runner();
-    r.load(sceneProgram(() => scene));
-    r.render(10);
-    expect(r.m.st.cpu).toBe(12);
+    r.load(sceneProgram(() => s));
     const res = r.render(10);
+    expect(r.m.st.cpu).toBe(12);
     expect(res.budget.verdict).toBe('ok');
     expect(res.warnings).toEqual([]);
   });
 
-  it('a static colour is set once at init and costs nothing per frame', () => {
-    const scene = createTestProject().scenes[0];
+  it('static colours are set once at init and cost nothing per frame', () => {
+    const s = createTestProject().scenes[0];
     const r = new Runner();
-    r.load(sceneProgram(() => scene));
+    r.load(sceneProgram(() => s));
     r.render(0);
-    expect(r.fb[0]).toBe(scene.globals.palette.colors[0]);
+    expect(r.fb[0]).toBe(0x113);
+    expect(r.regs[0xc0 + 5]).toBe(0xfff); // col05 → COLOR05
     expect(r.m.st.cpu).toBe(0);
   });
 });

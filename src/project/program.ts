@@ -1,27 +1,17 @@
-/* Turns a scene into a Program for the virtual Amiga.
- * Hardware mapping (what a real 68000 would do):
- *  - static colours: written once at startup (free per frame)
- *  - animated colours: move.w #value,COLORnn in the vertical blank, every frame (12 cycles each) */
+/* Turns a scene into a Program for the virtual Amiga: each node type drives its own hardware. */
 
 import type { Program } from '../api/program';
-import { colorPath, type SceneDoc } from './model';
-import { lerpColor, valueAt } from './keys';
-
-export const isColorAnimated = (s: SceneDoc, i: number) => (s.tracks[colorPath(i)]?.length ?? 0) > 0;
-
-export const colorAt = (s: SceneDoc, i: number, f: number) =>
-  valueAt(s.tracks[colorPath(i)], f, s.globals.palette.colors[i], lerpColor);
+import type { SceneDoc } from './model';
+import { nodeContext, nodeType } from './nodes';
 
 export function sceneProgram(getScene: () => SceneDoc): Program {
   return {
     init(api) {
-      api.w('DMACON', 0x7fff); // no bitplanes yet: the display shows COLOR00
-      const s = getScene();
-      for (let i = 0; i < 32; i++) if (!isColorAnimated(s, i)) api.w(0x180 + i * 2, s.globals.palette.colors[i]);
+      api.w('DMACON', 0x7fff); // no bitplanes yet: the display shows col00
+      for (const n of getScene().globals) nodeType(n).init(api, nodeContext(n, 0));
     },
     frame(api, t) {
-      const s = getScene();
-      for (let i = 0; i < 32; i++) if (isColorAnimated(s, i)) api.w(0x180 + i * 2, colorAt(s, i, t));
+      for (const n of getScene().globals) nodeType(n).frame(api, nodeContext(n, t));
     },
   };
 }
