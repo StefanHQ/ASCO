@@ -1,9 +1,8 @@
-/* Editor-side engine: owns the Runner, the 50 Hz loop and the canvases.
+/* Editor-side engine: owns the Runner, the playhead, the 50 Hz loop and the screen canvases.
  * Canvases are drawn here directly (not through React), like a custom-painted widget. */
 
 import { Runner } from '../api/runner';
-import type { ParamValue, Scene } from '../api/scene';
-import { SCENES } from '../scenes';
+import type { Program } from '../api/program';
 import { FB_H, FB_W, V0 } from '../core/constants';
 import { RGBA_LUT } from '../core/color';
 
@@ -11,39 +10,41 @@ const FRAME_MS = 20; // PAL 50 Hz
 
 class Engine {
   readonly runner = new Runner();
-  playing = true;
-  /** Called after frames so React panels can refresh (throttled). */
-  onInfo: () => void = () => {};
+  frame = 0;
+  length = 250;
+  playing = false;
+  /** Called after every rendered frame. */
+  onFrame: (frame: number) => void = () => {};
 
+  private program: Program | null = null;
   private screen: { ctx: CanvasRenderingContext2D; img: ImageData; px: Uint32Array } | null = null;
   private strip: { ctx: CanvasRenderingContext2D; img: ImageData; px: Uint32Array } | null = null;
   private acc = 0;
   private lastT = 0;
   private started = false;
 
-  get scene(): Scene | null {
-    return this.runner.scene;
+  setProgram(p: Program) {
+    this.program = p;
+    this.rebuild();
   }
 
-  load(index: number) {
-    this.runner.load(SCENES[index]);
-    this.step();
+  /** Re-run init (project data changed) and redraw the current frame. */
+  rebuild() {
+    if (!this.program) return;
+    this.runner.load(this.program);
+    this.renderNow();
   }
 
-  setParam(key: string, value: ParamValue) {
-    this.runner.setParam(key, value);
-    if (!this.playing) this.step();
+  seek(f: number) {
+    this.frame = Math.max(0, Math.min(this.length - 1, Math.round(f)));
+    this.renderNow();
   }
 
-  setCopSpeed(v: number) {
-    this.runner.m.opts.copSpeed = v;
-    if (!this.playing) this.step();
-  }
-
-  step() {
-    this.runner.step();
+  renderNow() {
+    if (!this.program) return;
+    this.runner.render(this.frame);
     this.draw();
-    if (!this.playing || this.runner.m.frame % 6 === 0) this.onInfo();
+    this.onFrame(this.frame);
   }
 
   attachScreen(c: HTMLCanvasElement | null) {
@@ -55,7 +56,7 @@ class Engine {
     this.draw();
   }
 
-  draw() {
+  private draw() {
     const r = this.runner;
     if (this.screen) {
       const { ctx, img, px } = this.screen;
@@ -77,10 +78,11 @@ class Engine {
       if (!this.lastT) this.lastT = t;
       this.acc = Math.min(this.acc + (t - this.lastT), 60);
       this.lastT = t;
-      if (this.playing && this.runner.scene && this.acc >= FRAME_MS) {
+      if (this.playing && this.acc >= FRAME_MS) {
         this.acc -= FRAME_MS;
-        this.step();
-      }
+        this.frame = (this.frame + 1) % this.length; // loop the scene
+        this.renderNow();
+      } else if (!this.playing) this.acc = 0;
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);

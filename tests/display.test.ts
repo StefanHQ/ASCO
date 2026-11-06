@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { SceneAPI } from '../src/api/api';
+import { HardwareAPI } from '../src/api/api';
 import { LAYER } from '../src/core/ocs';
 import { FB_W, H0, V0 } from '../src/core/constants';
 import { px, run } from './helpers';
 
 /** Standard 320×256 screen with `planes` bitplanes; first word of plane p = words[p]. */
-function screenWith(api: SceneAPI, con0: number, words: number[]) {
+function screenWith(api: HardwareAPI, con0: number, words: number[]) {
   const planes = words.length;
   const mem = api.alloc('planes', 40 * 256 * planes);
   words.forEach((w, p) => {
@@ -82,9 +82,9 @@ describe('bitplanes and display modes', () => {
 });
 
 describe('sprites', () => {
-  function oneSprite(api: SceneAPI, n: number, x: number, y: number) {
+  function oneSprite(api: HardwareAPI, n: number, x: number, y: number) {
     const s = api.alloc(`spr${n}`, 16);
-    const [pos, ctl] = SceneAPI.sprCtl(x, y, 1);
+    const [pos, ctl] = HardwareAPI.sprCtl(x, y, 1);
     api.m.wr(s, pos);
     api.m.wr(s + 2, ctl);
     api.m.wr(s + 4, 0x8000); // one pixel, colour 1

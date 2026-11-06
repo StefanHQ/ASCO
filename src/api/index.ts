@@ -1,3 +1,3 @@
 export * from './api';
-export * from './scene';
+export * from './program';
 export * from './runner';

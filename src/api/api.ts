@@ -44,7 +44,7 @@ export interface ScreenSetup {
   con2?: number;
 }
 
-export class SceneAPI {
+export class HardwareAPI {
   /** False while a scene runs init(): setup work is not charged to the frame budget. */
   charging = true;
 

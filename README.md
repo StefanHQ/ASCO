@@ -17,16 +17,22 @@ npm test         # headless chip-core tests
 | Folder | What |
 |---|---|
 | `src/core` | Chip core. Headless, no DOM. |
-| `src/api` | Scene API ("HAL") + `Runner`. Charges CPU cost per call. |
-| `src/scenes` | Example effects written against the API. |
+| `src/api` | Hardware API ("HAL"), `Program`, `Runner`. Charges CPU cost per call. |
+| `src/project` | Project data, keyframes, evaluator. |
 | `src/editor` | React + dockview editor shell. |
 | `tests` | Vitest, runs in Node. |
 
-## Smallest possible effect
+## First test: animate a colour
+1. Outliner: Testproject › Color anim › Globals › Palette › **Color 00** (selected at start).
+2. Inspector: click ◆ to add a key at frame 0, set R/G/B.
+3. Move the playhead (→, Shift+→ = 10 frames), change the colour: a new key is written.
+4. Space plays. The fade steps in 16 levels per channel, like a real OCS.
+
+## Smallest possible program
 ```ts
-const scene = {
+const program = {
   init(api) {},
-  frame(api) { api.w('COLOR00', 0x0f00); }, // move.w #$0F00,$DFF180
+  frame(api, t) { api.w('COLOR00', 0x0f00); }, // move.w #$0F00,$DFF180
 };
 ```
 

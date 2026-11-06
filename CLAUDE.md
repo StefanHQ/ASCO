@@ -6,6 +6,7 @@ copper, blitter, sprites, bitplanes) but has no hard limits. It measures every f
 against a real A500 and warns when something would not fit.
 
 Roadmap: V1 simulator core · V2 control (API + UI, timeline) · V3 export to vAmiga.
+Current first test: animate one palette colour with keyframes and see it in the simulator.
 
 ## Working rules (from the product owner)
 - **No code without an explicit "go".** Without it, only explore and propose.
@@ -15,16 +16,21 @@ Roadmap: V1 simulator core · V2 control (API + UI, timeline) · V3 export to vA
 - Short, scannable answers. When introducing a new term or file: one line each of what / why / how.
 - Performance is reported as **% of the A500 frame budget**, not ms.
 - Hardware-first, demoscene mindset: every feature should map to something a real 68000 + OCS can do.
+- **Always work through a pull request** (never push to `main`). Write the PR text; the product owner approves and merges, without code review. Open PRs as ready, not draft.
 
 ## Architecture (layers only talk downwards)
 ```
-src/editor   React UI (dockview panels). Canvas for the screen + timeline tracks.
-src/scenes   Example effects, written against src/api only.
-src/api      Scene API ("HAL"): register writes, blits, copper builder, alloc. Charges CPU cost.
+src/editor   React UI (dockview panels). Canvas for the screen, ruler and timeline tracks.
+src/project  Project data (JSON) + keyframes + evaluator → a Program for the machine.
+src/api      HardwareAPI ("HAL"): register writes, blits, copper builder, alloc. Charges CPU cost.
+             Program (init + frame(t)), Runner (renders any frame t).
 src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise. NO DOM, NO React.
 ```
-- `src/core` and `src/api` must stay **headless**: tests run in Node, so any DOM use breaks them.
-- Scenes never touch `OCS` internals directly except via the API object (`api.m` is an escape hatch for asset loading only).
+- `src/core`, `src/api` and `src/project` must stay **headless**: tests run in Node, so any DOM use breaks them.
+- Programs compute everything from the frame number t, so any frame can be rendered in any order (scrubbing).
+- Programs never touch `OCS` internals directly except via the API object (`api.m` is an escape hatch for asset loading only).
+- Hierarchy: Project › Scene › Globals › Palette › Color NN › value. Property paths look like `palette/0/value`.
+- Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
 - The framebuffer is 12-bit Amiga colour (`Uint16Array`); converting to RGBA is the presenter's job.
 
 ## Simulator fidelity
