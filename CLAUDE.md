@@ -29,9 +29,13 @@ src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise.
 - `src/core`, `src/api` and `src/project` must stay **headless**: tests run in Node, so any DOM use breaks them.
 - Programs compute everything from the frame number t, so any frame can be rendered in any order (scrubbing).
 - Programs never touch `OCS` internals directly except via the API object (`api.m` is an escape hatch for asset loading only).
-- Hierarchy: Project › Scene › Globals › nodes. A **node** is typed (e.g. Palette) and has **properties** (col00–col31), like a Transform has pos/rot/scale. Properties are not child nodes, and the UI shows them in their own colour.
+- Hierarchy: Project › Scene › Globals (Palette, Display) + Objects (layer stack, index 0 = front). A **node** is typed (e.g. Palette) and has **properties** (col00–col31), like a Transform has pos/rot/scale. Properties are not child nodes, and the UI shows them in their own colour.
 - Property paths match the API: `palette.col00`. Each property has a **type** (`src/project/props.ts`) that decides storage, UI and interpolation. `Color` (`src/project/color.ts`) is stored as `"$F00"`.
-- Node types (`src/project/nodes.ts`) drive their own hardware: static properties in init, animated ones per frame (charged).
+- Node types live in `src/project/fx/*` (registered in `fx/index.ts` → `registry.ts`); helpers in `nodes.ts`. They drive their own hardware: static work in init, animated work per frame, charged only on their ticks and only when something moves.
+- Copper effects add line values / rows to one **CopperComposer**; chunky effects draw into one shared **Playfield** (`frame.ts`), which becomes bitplanes at the end of the frame. Effects charge the real technique's cost from `costs.ts` (simulate the pixels, charge the real cost).
+- Copper base values come from `HardwareAPI.cpuR` (what the CPU wrote); colour registers reset to it every frame, so frames render the same in any order.
+- **Behaviours** (`behaviours.ts`, Cavalry style): oscillator / noise on number properties, add / multiply / replace.
+- Examples in `examples.ts` (Showcase = first-run project). Editor menus in `src/editor/menus.tsx`; undo / redo and autosave in the store.
 - Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
 - Desktop-app feel: no browser right-click menu (only text fields keep theirs); use `openMenu()` from `src/editor/ContextMenu.tsx`. UI text is not selectable; only edit widgets are.
 - Keys carry ease (linear / in / out / in-out / hold, cubic curves) and interpolation (normal / flicker = temporal dithering). Right-click a key: Edit (cut/copy/paste/delete), Interpolation, Easing. Update rates are **asynchronous**, like a real Amiga: ticks (VBLs per update) inherit scene `updateEvery` → node `ticks` → track `trackTicks[prop]` (Full 50 / Half 25 / Quarter 12.5). Each track is charged only on its own tick frames. Flicker needs Full ticks on its track: project setting `flickerBelow50fps` = warn (default) or off.

@@ -14,12 +14,14 @@ function obj(type: string, id: string, name: string, props: Record<string, Json>
   return Object.assign(n, extra);
 }
 
-/** A 12-second, three-part demo: copper (sky, bars, stars) → copper plasma → rotozoomer, with a sine scroller on top.
+/** A 12-second, three-part demo: copper (sky, bars, stars, bob snake) → copper plasma → rotozoomer,
+ *  with a sine scroller and a hardware sprite on top.
  *  Shows layers, keys with easing, Hold keys to sequence parts, behaviours, flicker and asynchronous ticks. */
 export function showcase(): ProjectDoc {
   const palette = createNode('palette', 'palette');
   const shades = ['$000', '$FC4', '$102', '$314', '$526', '$838', '$B4A', '$E66', '$F94', '$FD8', '$000', '$000', '$335', '$77A', '$CCF', '$FFF'];
   shades.forEach((c, i) => (palette.props[`col${String(i).padStart(2, '0')}`] = c));
+  Object.assign(palette.props, { col17: '$730', col18: '$DA2', col19: '$FF9' }); // sprites 0+1: gold
   // Scroller colour: a slow fade with flicker = smoother than 16 steps per channel.
   palette.tracks.col01 = [key(0, '$FC4', 'linear', true), key(300, '$4CF', 'linear', true), key(599, '$FC4')];
 
@@ -31,6 +33,22 @@ export function showcase(): ProjectDoc {
     y: 212, speed: 100, amplitude: 12, wavelength: 200, waveSpeed: 0.6, scale: 2, color: 1, column: '2',
   });
   scroller.behaviours = { amplitude: [{ ...createBehaviour('oscillator', 'amp-breathe'), amplitude: 6, frequency: 0.3 }] };
+
+  // A hardware sprite flies a Lissajous path the whole demo: position at 50 fps, animation at 12.5 (Quarter ticks).
+  const coin = obj('sprite', 'coin', 'Coin sprite', { x: 152, y: 96, image: 'coin', animSpeed: 12.5, channel: 0 });
+  coin.trackTicks = { frame: 4 };
+  coin.behaviours = {
+    x: [{ ...createBehaviour('oscillator', 'coin-x'), amplitude: 130, frequency: 0.23 }],
+    y: [{ ...createBehaviour('oscillator', 'coin-y'), amplitude: 60, frequency: 0.37, phase: 0.25 }],
+  };
+
+  // Part A: a snake of 8 blitter bobs, each 5 frames behind the one before.
+  const snake = obj('bob', 'snake', 'Bob snake', { x: 152, y: 44, image: 'ball', size: '16', animSpeed: 10, count: 8, delay: 5, colStart: 5 });
+  snake.tracks.visible = hold([0, true], [200, false]);
+  snake.behaviours = {
+    x: [{ ...createBehaviour('oscillator', 'snake-x'), amplitude: 120, frequency: 0.3 }],
+    y: [{ ...createBehaviour('oscillator', 'snake-y'), amplitude: 26, frequency: 0.6 }],
+  };
 
   const roto = obj('roto', 'roto', 'Rotozoomer', {
     visible: false, x: 80, y: 48, w: 160, h: 112, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
@@ -61,7 +79,7 @@ export function showcase(): ProjectDoc {
       id: 'showcase', name: 'Showcase', length: 600, updateEvery: 1,
       globals: [palette, display],
       // index 0 = front
-      objects: [scroller, roto, stars, bars, plasma, sky],
+      objects: [scroller, coin, snake, roto, stars, bars, plasma, sky],
     }],
   };
 }

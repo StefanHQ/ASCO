@@ -6,9 +6,12 @@ Autonomous "go wild" run on branch `framework-v2` (2026-11-06). Each step is tes
 1. ✅ Research → `docs/research.md`
 2. ✅ Engine: scene objects (layer stack), Display node, copper compositor, shared playfield, number/bool/enum/text property types, per-node cost breakdown
 3. ✅ Effect nodes: copper gradient, raster bars, plasma (copper chunky / chunky + C2P), rotozoomer, sine scroller, starfield
-4. ✅ Behaviours engine (Cavalry style): Oscillator (sine/triangle/square/saw), Noise; add/multiply/replace. ⏳ UI
-5. Editor: menu bar, add / delete / reorder objects, generic property editors, numeric curves, undo / redo, autosave, JSON import / export
-6. Showcase project built only from nodes; docs; preview
+4. ✅ Behaviours engine (Cavalry style): Oscillator (sine/triangle/square/saw), Noise; add/multiply/replace, with UI cards
+5. ✅ Editor: menu bar, add / delete / reorder objects, generic property editors, value curves, undo / redo, autosave, JSON import / export, per-node budget
+6. ✅ Showcase project built only from nodes (default on first run)
+7. ✅ Moving objects: **Sprite** (hardware sprite) and **Bobs** (blitter objects, snake via count + delay)
+8. ✅ Fixes from the browser check: copper colours no longer leak between frames; JSON dialog fills on open
+9. ✅ Docs, preview
 
 ## Decisions (judgment calls made without asking)
 - **Simulate the pixels, charge the real cost.** Effects compute pixels in JS and inject them into chip RAM (your "simulator assists the Amiga" idea); each effect charges what its real technique would cost (`src/project/costs.ts`). Numbers are estimates from 68000 timings, documented in one place so they can be tuned against vAmiga later.
@@ -17,6 +20,20 @@ Autonomous "go wild" run on branch `framework-v2` (2026-11-06). Each step is tes
 - **Display is a global node** (bitplanes 0–5). Chunky effects draw into one shared playfield; it becomes bitplanes at the end of the frame (conversion is free in the sim; effects already pay for their C2P).
 - **Static effects cost 0 per frame** (precalculated once); an object pays only on its own ticks and only if something moves (keys, behaviours, or speed ≠ 0).
 - **Scroller text starts on screen** at t = 0 and wraps in from the right.
+- **Showcase is the first-run project.** The Testproject (one colour) is still under File › Open example.
+- **Sprites and bobs are objects in the same layer stack.** Sprites are always in front of the playfield (that's the hardware); bobs draw into the playfield in layer order.
+- **Sprite animation follows the Frame track's ticks.** Put Frame on Quarter: it animates at 12.5 fps while X / Y move at 50 (the coin in the showcase does this).
+- **Bob cost** = cookie-cut (A mask, B image, C background → D, 4 cc/word) + erase (D only) per bob, interleaved planes. 16×16 at 4 planes ≈ 1.1 % of a frame each.
+- **Copper base = what the CPU wrote.** The API keeps a CPU-side copy of the registers; colours reset to it every frame, so every frame renders the same in any scrub order.
+
+## Open question for the product owner
+- **Name of the group.** You said a scene holds *objects* like sprites and bobs, and a starfield is a *system*, not an object. Right now everything (effects too) sits in one **Objects** layer stack. Suggestion: rename the group to **Layers** (AE / Cavalry word, everything composites front to back), or split into *Objects* (sprite, bob) and *Effects* (copper / chunky systems). Your call.
 
 ## Next / ideas parked
-- (filled in as the run goes)
+- **Sprite multiplexing:** reuse a channel lower on the screen (copper repositions it): more than 8 sprites, still real hardware.
+- **Duplicator + stagger** (Cavalry): one node, N copies, values staggered per copy. Bobs' count + delay is the first taste.
+- **Loop modes** on tracks (loop / ping-pong / hold) and per-object time offset.
+- **Copper vertical zoom / stretch** via BPLxMOD per line (seen in many 2015+ OCS demos).
+- **Music sync:** module position / E8 effect commands as a timeline track (Naphta-style).
+- **Calibrate costs.ts against vAmiga** (V3): run the same frame on both and compare.
+- **Bob images from files** (IFF / PNG, palette-reduced), sprite images too.

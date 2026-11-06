@@ -231,6 +231,7 @@ function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef
         <button className="pname-btn" onClick={() => select({ kind: 'node', id: n.id, prop: open ? undefined : d.key })} aria-expanded={open} title={d.help ?? d.label}>
           <span className="pname">{d.label}</span>
           {behaviours.length > 0 && <span className="bdot" title={`${behaviours.length} behaviour(s)`}>~</span>}
+          {tk.from === 'track' && <span className="rate own" title="This track has its own ticks (update rate)">{fpsLabel(tk.ticks)}</span>}
         </button>
         <div className="pctl"><PropControl n={n} d={d} path={path} frame={frame} shown={shown} /></div>
       </div>
@@ -251,7 +252,7 @@ function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef
             {d.hw ? `${d.hw} · ${hex(0xdff180 + (+d.key.slice(3)) * 2, 6)} · ` : ''}
             {animated
               ? `Animated at ${fpsLabel(tk.ticks)} fps (${tk.from === 'track' ? 'set on this track' : `inherited from ${tk.from}`}). ${keyed ? 'Edits write a key at the playhead.' : ''} Right-click for keys, behaviours and ticks.`
-              : d.animatable ? 'Static: set once at start-up, free per frame. Click ◆ to key it, or add a behaviour.' : 'Not animatable.'}
+              : d.animatable ? `Static: set once at start-up, free per frame. Click ◆ to key it, or add a behaviour.${tk.from === 'track' ? ` Track ticks: ${fpsLabel(tk.ticks)} fps.` : ''}` : 'Not animatable.'}
           </p>
         </div>
       )}
