@@ -2,11 +2,11 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { findNode, propPath, splitPath, type Ease, type ProjectDoc, type PropPath, type SceneDoc } from '../project/model';
+import { findNode, propPath, splitPath, type Ease, type Interp, type ProjectDoc, type PropPath, type SceneDoc } from '../project/model';
 import type { Json } from '../project/props';
 import { PROP_TYPES } from '../project/props';
-import { keyAt, moveKey, removeKey, setEase, upsertKey } from '../project/keys';
-import { createTestProject, isAnimated, propDef, propValue } from '../project/nodes';
+import { keyAt, moveKey, removeKey, setEase, setInterp, upsertKey } from '../project/keys';
+import { createTestProject, isAnimated, propDef, valueOnScreen } from '../project/nodes';
 import { sceneProgram } from '../project/program';
 import { engine } from './engine';
 
@@ -49,6 +49,8 @@ interface EditorState {
   setSceneName(name: string): void;
   setNodeName(id: string, name: string): void;
   setLength(frames: number): void;
+  /** Scene update rate in vertical blanks: 1 = 50 fps, 2 = 25, 3 = 16.7, 4 = 12.5. */
+  setUpdateEvery(n: number): void;
   /** Set a property (JSON form, e.g. "$F00"). If it is animated, this writes a key at the playhead. */
   setProp(path: PropPath, value: Json): void;
   /** Add a key at the playhead, or remove the one that is there. */
@@ -57,6 +59,7 @@ interface EditorState {
   moveKey(path: PropPath, from: number, to: number): boolean;
   deleteKey(path: PropPath, f: number): void;
   setEase(path: PropPath, f: number, e: Ease): void;
+  setInterp(path: PropPath, f: number, i: Interp): void;
 }
 
 export const scene = (s: { project: ProjectDoc }): SceneDoc => s.project.scenes[0];
@@ -72,7 +75,7 @@ function nodeOf(s: SceneDoc, path: PropPath) {
 function jsonAt(s: SceneDoc, path: PropPath, f: number): Json {
   const { n, prop } = nodeOf(s, path);
   const T = PROP_TYPES[propDef(n, prop).type];
-  return T.serialize(propValue(n, prop, f) as never);
+  return T.serialize(valueOnScreen(s, n, prop, f) as never);
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -130,6 +133,7 @@ export const useEditor = create<EditorState>((set, get) => {
       edit((s) => { s.length = Math.max(10, Math.min(15000, Math.round(frames))); });
       if (engine.frame >= engine.length) engine.seek(engine.length - 1);
     },
+    setUpdateEvery(n) { edit((s) => { s.updateEvery = Math.max(1, Math.min(4, Math.round(n))); }); },
     setProp(path, value) {
       const f = get().frame;
       edit((s) => {
@@ -175,6 +179,9 @@ export const useEditor = create<EditorState>((set, get) => {
     },
     setEase(path, f, e) {
       edit((s) => { const { n, prop } = nodeOf(s, path); n.tracks[prop] = setEase(n.tracks[prop], f, e); });
+    },
+    setInterp(path, f, i) {
+      edit((s) => { const { n, prop } = nodeOf(s, path); n.tracks[prop] = setInterp(n.tracks[prop], f, i); });
     },
   };
 });

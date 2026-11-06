@@ -33,6 +33,8 @@ src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise.
 - Property paths match the API: `palette.col00`. Each property has a **type** (`src/project/props.ts`) that decides storage, UI and interpolation. `Color` (`src/project/color.ts`) is stored as `"$F00"`.
 - Node types (`src/project/nodes.ts`) drive their own hardware: static properties in init, animated ones per frame (charged).
 - Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
+- Desktop-app feel: no browser right-click menu (only text fields keep theirs); use `openMenu()` from `src/editor/ContextMenu.tsx`. UI text is not selectable; only edit widgets are.
+- Keys carry ease (linear/hold) and interpolation (normal/flicker = temporal dithering). Scenes have an update rate (`updateEvery` VBLs: 50/25/16.7/12.5 fps); work is charged only on update frames.
 - The framebuffer is 12-bit Amiga colour (`Uint16Array`); converting to RGBA is the presenter's job.
 
 ## Simulator fidelity

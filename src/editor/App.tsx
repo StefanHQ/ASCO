@@ -10,6 +10,7 @@ import { CopperPanel } from './panels/CopperPanel';
 import { RegistersPanel } from './panels/RegistersPanel';
 import { MemoryPanel } from './panels/MemoryPanel';
 import { scene, useEditor } from './store';
+import { ContextMenuHost, useMenu } from './ContextMenu';
 
 const theme: DockviewTheme = { name: 'asco', className: 'dockview-theme-asco', gap: 6 };
 
@@ -61,7 +62,7 @@ export function App() {
   // Keyboard: Space play/pause · ←/→ one frame (Shift = 10) · Home/End · Delete removes the selected key.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest('input, select, textarea')) return;
+      if ((e.target as HTMLElement).closest('input, select, textarea') || useMenu.getState().menu) return;
       const st = useEditor.getState();
       const n = e.shiftKey ? 10 : 1;
       if (e.code === 'Space') st.togglePlay();
@@ -83,6 +84,7 @@ export function App() {
       <div className="dock">
         <DockviewReact components={components} onReady={onReady} theme={theme} />
       </div>
+      <ContextMenuHost />
     </div>
   );
 }

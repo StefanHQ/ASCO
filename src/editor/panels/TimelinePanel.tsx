@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findNode, FPS, propPath, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { isAnimated, nodeType, propValue } from '../../project/nodes';
+import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
+import { openMenu } from '../ContextMenu';
 import type { Color } from '../../project/color';
 import { scene, useEditor, type KeyRef, type Selection } from '../store';
 
@@ -160,7 +161,7 @@ export function TimelinePanel() {
         // colour strip: the value over time, frame by frame, as the Amiga will show it
         const stepF = Math.max(1, Math.ceil(1 / ppf));
         for (let f = 0; f < s.length; f += stepF) {
-          ctx.fillStyle = propValue<Color>(n, r.prop!, f).css;
+          ctx.fillStyle = valueOnScreen<Color>(s, n, r.prop!, f).css;
           ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 4, ppf * stepF + 0.6, 8);
         }
         ctx.strokeStyle = 'rgba(0,0,0,.6)';
@@ -191,6 +192,7 @@ export function TimelinePanel() {
   };
 
   const onTracksDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return; // right button: context menu
     const { x, y } = local(e);
     const row = rows[Math.floor(y / ROW)];
     const st = useEditor.getState();
@@ -226,7 +228,28 @@ export function TimelinePanel() {
     useEditor.getState().seek(f);
     useEditor.getState().addKey(row.path!, f);
   };
+  const onTracksMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const { x, y } = local(e);
+    const k = hitKey(rows[Math.floor(y / ROW)], x);
+    if (!k) return;
+    const st = useEditor.getState();
+    st.selectKey(k);
+    const [id, prop] = k.path.split('.');
+    const key = findNode(s, id)?.tracks[prop]?.find((q) => q.f === k.f);
+    const cur = key?.i ?? 'normal';
+    openMenu(e.clientX, e.clientY, [
+      {
+        label: 'Interpolation',
+        submenu: [
+          { label: 'Normal', checked: cur === 'normal', onSelect: () => st.setInterp(k.path, k.f, 'normal') },
+          { label: 'Flicker', checked: cur === 'flicker', onSelect: () => st.setInterp(k.path, k.f, 'flicker') },
+        ],
+      },
+    ]);
+  };
   const onRulerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { mode: 'scrub' };
     useEditor.getState().seek(toFrame(local(e).x));
@@ -254,7 +277,7 @@ export function TimelinePanel() {
           <div className="tl-names">
             {rows.map((r) => <NameRow key={r.id} r={r} s={s} frame={frame} sel={sel} />)}
           </div>
-          <canvas ref={tracksRef} onPointerDown={onTracksDown} onPointerMove={onTracksMove} onPointerUp={onUp} onPointerCancel={onUp} onDoubleClick={onTracksDbl} />
+          <canvas ref={tracksRef} onPointerDown={onTracksDown} onPointerMove={onTracksMove} onPointerUp={onUp} onPointerCancel={onUp} onDoubleClick={onTracksDbl} onContextMenu={onTracksMenu} />
         </div>
       </div>
     </div>
@@ -272,7 +295,7 @@ function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; se
       </div>
     );
   }
-  const v = propValue<Color>(n, r.prop!, frame);
+  const v = valueOnScreen<Color>(s, n, r.prop!, frame);
   const animated = isAnimated(n, r.prop!);
   const onKey = !!keyAt(n.tracks[r.prop!], frame);
   return (

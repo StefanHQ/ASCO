@@ -10,8 +10,8 @@ export interface PropType<T> {
   parse(v: Json): T;
   /** Value → JSON (what the project file and keyframes store). */
   serialize(v: T): Json;
-  /** Interpolate between two keys, t = 0–1. */
-  lerp(a: T, b: T, t: number): T;
+  /** Interpolate between two keys, t = 0–1. With a dither threshold (0–1), round by threshold instead (flicker). */
+  lerp(a: T, b: T, t: number, dither?: number): T;
   /** Short text for the UI. */
   format(v: T): string;
 }
@@ -20,7 +20,7 @@ export const ColorType: PropType<Color> = {
   name: 'color',
   parse: (v) => Color.hex(v as string | number),
   serialize: (c) => c.hex, // "$F00"
-  lerp: (a, b, t) => a.mix(b, t),
+  lerp: (a, b, t, dither) => a.mix(b, t, dither),
   format: (c) => c.hex,
 };
 

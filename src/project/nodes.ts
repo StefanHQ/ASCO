@@ -4,11 +4,12 @@ import type { HardwareAPI } from '../api/api';
 import type { Color } from './color';
 import { PROP_TYPES, type PropDef } from './props';
 import { sample } from './keys';
-import type { NodeDoc, ProjectDoc } from './model';
+import type { NodeDoc, ProjectDoc, SceneDoc } from './model';
 
 /** What a node type sees while it runs: its properties evaluated at frame t. */
 export interface NodeContext {
   node: NodeDoc;
+  /** Frame the values are taken from (rounded down to the scene's update rate). */
   t: number;
   get<T = unknown>(prop: string): T;
   animated(prop: string): boolean;
@@ -70,16 +71,29 @@ export function propDef(n: NodeDoc, prop: string): PropDef {
 
 export const isAnimated = (n: NodeDoc, prop: string) => (n.tracks[prop]?.length ?? 0) > 0;
 
-/** Typed value of a property at frame f (keys if animated, else the static value). */
-export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number): T {
+/** Typed value of a property at frame f (keys if animated, else the static value). tick = update number (flicker). */
+export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f): T {
   const d = propDef(n, prop);
   const T = PROP_TYPES[d.type];
   const fallback = T.parse(n.props[prop] ?? d.default);
-  return sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number) => typeof fallback) as T;
+  return sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number, d?: number) => typeof fallback, tick) as T;
 }
 
-export function nodeContext(n: NodeDoc, t: number): NodeContext {
-  return { node: n, t, get: (p) => propValue(n, p, t), animated: (p) => isAnimated(n, p) };
+/** Scene time at beam frame f: the frame values come from, the update number, and whether the scene updates now. */
+export function sceneTime(s: SceneDoc, f: number) {
+  const step = Math.max(1, s.updateEvery || 1);
+  const tu = f - (((f % step) + step) % step);
+  return { tu, tick: tu / step, update: tu === f };
+}
+
+/** What the screen shows for a property at frame f, with the scene's update rate applied. */
+export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number): T {
+  const { tu, tick } = sceneTime(s, f);
+  return propValue<T>(n, prop, tu, tick);
+}
+
+export function nodeContext(n: NodeDoc, t: number, tick = t): NodeContext {
+  return { node: n, t, get: (p) => propValue(n, p, t, tick), animated: (p) => isAnimated(n, p) };
 }
 
 export function createNode(type: string, id: string, name?: string): NodeDoc {
@@ -92,6 +106,6 @@ export function createNode(type: string, id: string, name?: string): NodeDoc {
 export function createTestProject(): ProjectDoc {
   return {
     name: 'Testproject',
-    scenes: [{ id: 'scene-1', name: 'Color anim', length: 250, globals: [createNode('palette', 'palette')] }],
+    scenes: [{ id: 'scene-1', name: 'Color anim', length: 250, updateEvery: 1, globals: [createNode('palette', 'palette')] }],
   };
 }
