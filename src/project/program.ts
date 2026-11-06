@@ -26,8 +26,11 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
     if (!s) throw new Error(`No scene "${sceneId}"`);
     return { p, s };
   };
-  let copBase = 0, bplBase = 0;
+  let copBase = 0, bplBase = 0, nullSprite = 0;
   const pf = new Playfield();
+  /** Per-node state (NodeContext.state), from init() through every frame. */
+  const states = new Map<string, Record<string, unknown>>();
+  const stateOf = (id: string) => { let v = states.get(id); if (!v) states.set(id, (v = {})); return v; };
   let lines: CostLine[] = [];
   let fxWarnings: Warning[] = [];
 
@@ -36,9 +39,12 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
       const { p, s } = get();
       copBase = api.alloc('copper list (all copper effects)', COPPER_CAPACITY * 4);
       bplBase = api.alloc('playfield (up to 5 bitplanes)', PLANE_BYTES * MAX_PLANES);
+      nullSprite = api.alloc('null sprite (unused channels)', 4);
+      api.poke(nullSprite, 0); api.poke(nullSprite + 2, 0); // POS/CTL 0 = end of sprite
       api.w('DMACON', 0x7fff); // start with all DMA off; frame() switches on what is used
       const settings = settingsOf(p);
-      for (const n of [...s.globals, ...s.objects]) nodeType(n).init?.(api, nodeContext(s, n, 0, settings));
+      states.clear();
+      for (const n of [...s.globals, ...s.objects]) nodeType(n).init?.(api, nodeContext(s, n, 0, settings, undefined, stateOf(n.id)));
     },
 
     frame(api, t) {
@@ -50,11 +56,11 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
       const copper = new CopperComposer((k) => api.cpu(k * COPPER_OP_CYCLES));
       const display = s.globals.find((n) => n.type === 'display');
       const planes = display ? Math.max(0, Math.min(MAX_PLANES, valueOnScreen<number>(s, display, 'planes', t, settings))) : 0;
-      const fx: FrameFx = { copper, pf, planes, warn: (code, text) => fxWarnings.push({ level: 'warn', code, text }) };
+      const fx: FrameFx = { copper, pf, planes, warn: (code, text) => { if (!fxWarnings.some((w) => w.code === code)) fxWarnings.push({ level: 'warn', code, text }); }, sprites: new Map() };
 
       const run = (n: NodeDoc) => {
         const T = nodeType(n);
-        const ctx = nodeContext(s, n, t, settings, fx);
+        const ctx = nodeContext(s, n, t, settings, fx, stateOf(n.id));
         const st = api.m.st, cpu0 = st.cpu, blit0 = st.blitCC, ops0 = copper.ops;
         const before = api.charging;
         // Globals manage their own charging per property (palette). Objects: only on their ticks, only if moving.
@@ -72,10 +78,10 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
 
       // End of frame: playfield → bitplanes, copper list → chip RAM. Setup only: not charged.
       api.uncharged(() => {
+        api.w('DIWSTRT', 0x2c81); api.w('DIWSTOP', 0x2cc1); // standard 320×256 window (sprites need it too)
         if (planes > 0) {
           api.planar(pf.buf, SCREEN_W, SCREEN_H, planes, bplBase);
           for (let i = 0; i < planes; i++) api.setPtr(0xe0 + i * 4, bplBase + i * PLANE_BYTES);
-          api.w('DIWSTRT', 0x2c81); api.w('DIWSTOP', 0x2cc1);
           api.w('DDFSTRT', 0x38); api.w('DDFSTOP', 0xd0);
           api.w('BPLCON1', 0); api.w('BPLCON2', 0x24); api.w('BPL1MOD', 0); api.w('BPL2MOD', 0);
           api.w('BPLCON0', (planes << 12) | 0x200);
@@ -84,9 +90,12 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
           api.w('BPLCON0', 0x200);
           api.w('DMACON', 0x0100);
         }
-        const res = copper.build(api, copBase, COPPER_CAPACITY, (reg) => api.m.R[reg >> 1]);
+        const res = copper.build(api, copBase, COPPER_CAPACITY, (reg) => api.cpuR[reg >> 1]);
         if (res.truncated) fx.warn('copper-list-full', `Copper list is full (${COPPER_CAPACITY} instructions). Some copper effects were cut off.`);
         api.setPtr('COP1LCH', copBase);
+        // Sprites: channels nobody claimed point at a null sprite (real channels) or are off (virtual).
+        for (let ch = 0; ch < 32; ch++) if (!fx.sprites.has(ch)) api.spritePtr(ch, ch < 8 ? nullSprite : 0);
+        api.w('DMACON', fx.sprites.size ? 0x8020 : 0x0020); // SPREN
         api.w('DMACON', 0x8280 | 0x40); // DMAEN | COPEN | BLTEN
       });
 

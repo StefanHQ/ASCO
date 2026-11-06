@@ -175,3 +175,25 @@ describe('behaviours (Cavalry style)', () => {
     expect(r.render(0).breakdown.find((l) => l.id === 'bars')!.cpu).toBeGreaterThan(0); // now dynamic
   });
 });
+
+describe('frames render the same in any order', () => {
+  it('the top border shows palette colour 0, not the last copper colour of the frame before', () => {
+    const { r } = project([obj('gradient', { top: '$F00', bottom: '$0F0', from: 10, to: 256, steps: 8 })]);
+    r.render(0);
+    r.render(0); // second pass: the copper ended the last frame on green
+    expect(r.fb[2 * FB_W + 40]).toBe(0x113); // border line above the display window
+    expect(px(r, 50, 5)).toBe(0x113);
+  });
+
+  it('a colour the copper changed in another frame does not leak into this one', () => {
+    const grad = obj('gradient', { reg: 3, top: '$F00', bottom: '$0F0', from: 0, to: 256, steps: 8 });
+    grad.tracks.visible = [{ f: 0, v: true, e: 'hold' }, { f: 10, v: false, e: 'hold' }];
+    const a = project([grad]);
+    a.r.render(5); // gradient on: copper leaves colour 3 green
+    a.r.render(15); // gradient off
+    const b = project([structuredClone(grad)]);
+    b.r.render(15); // fresh machine
+    expect(a.r.m.R[(0x180 + 3 * 2) >> 1]).toBe(b.r.m.R[(0x180 + 3 * 2) >> 1]);
+    expect(Array.from(a.r.fb)).toEqual(Array.from(b.r.fb));
+  });
+});

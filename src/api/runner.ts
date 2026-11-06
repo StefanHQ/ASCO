@@ -6,6 +6,9 @@ import { budget, warnings, type Budget, type Warning } from '../core/budget';
 import { HardwareAPI } from './api';
 import type { CostLine, Program } from './program';
 
+/** COLOR00 as a word index into the register file. */
+const COLOR_FIRST = 0x180 >> 1;
+
 export interface FrameResult {
   frame: number;
   budget: Budget;
@@ -28,6 +31,7 @@ export class Runner {
   /** Reset the machine and run the program's init(). */
   load(p: Program) {
     this.m.reset();
+    this.api.cpuR.set(this.m.R);
     this.program = p;
     this.api.charging = false;
     p.init(this.api);
@@ -39,6 +43,9 @@ export class Runner {
     const m = this.m;
     m.st = newStats();
     m.frame = t;
+    // Colours start as the CPU set them: copper changes from another frame never leak in,
+    // so every frame renders the same whatever order you scrub in.
+    m.R.set(this.api.cpuR.subarray(COLOR_FIRST, COLOR_FIRST + 32), COLOR_FIRST);
     this.api.charging = true;
     this.program?.frame(this.api, t);
     this.regs.set(m.R);

@@ -86,7 +86,7 @@ export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string
 
 const NO_FX = null as unknown as FrameFx;
 
-export function nodeContext(s: SceneDoc, n: NodeDoc, f: number, settings: ProjectSettings = DEFAULT_SETTINGS, fx: FrameFx = NO_FX): NodeContext {
+export function nodeContext(s: SceneDoc, n: NodeDoc, f: number, settings: ProjectSettings = DEFAULT_SETTINGS, fx: FrameFx = NO_FX, state: Record<string, unknown> = {}): NodeContext {
   const nt = tickTime(nodeTicks(s, n), f);
   return {
     node: n,
@@ -97,6 +97,9 @@ export function nodeContext(s: SceneDoc, n: NodeDoc, f: number, settings: Projec
     get: (p) => valueOnScreen(s, n, p, f, settings),
     animated: (p) => isAnimated(n, p),
     ticks: (p) => tickTime(effectiveTicks(s, n, p).ticks, f).update,
+    at: (p, f2) => valueOnScreen(s, n, p, f2, settings),
+    propTime: (p) => tickTime(effectiveTicks(s, n, p).ticks, f).tu / FPS,
+    state,
     fx,
   };
 }

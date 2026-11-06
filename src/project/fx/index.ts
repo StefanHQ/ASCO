@@ -6,8 +6,9 @@ import { DisplayNode } from './display';
 import { GradientNode, BarsNode } from './copperfx';
 import { PlasmaNode } from './plasma';
 import { RotozoomNode, ScrollerNode, StarsNode } from './chunkyfx';
+import { BobNode, SpriteNode } from './sprites';
 
-registerNodeTypes([PaletteNode, DisplayNode, GradientNode, BarsNode, PlasmaNode, RotozoomNode, ScrollerNode, StarsNode]);
+registerNodeTypes([PaletteNode, DisplayNode, SpriteNode, BobNode, GradientNode, BarsNode, PlasmaNode, RotozoomNode, ScrollerNode, StarsNode]);
 
-export { PaletteNode, DisplayNode, GradientNode, BarsNode, PlasmaNode, RotozoomNode, ScrollerNode, StarsNode };
+export { PaletteNode, DisplayNode, SpriteNode, BobNode, GradientNode, BarsNode, PlasmaNode, RotozoomNode, ScrollerNode, StarsNode };
 export { DEFAULT_PALETTE } from './palette';

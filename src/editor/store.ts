@@ -316,7 +316,7 @@ export const useEditor = create<EditorState>((set, get) => {
       edit((s) => {
         s.objects.unshift(createNode(type, id, T.label));
         // Playfield effects need bitplanes: switch the display on if it is copper-only.
-        const needsPlanes = ['roto', 'scroller', 'stars'].includes(type);
+        const needsPlanes = ['roto', 'scroller', 'stars', 'bob'].includes(type);
         const d = s.globals.find((n) => n.type === 'display');
         if (needsPlanes && d && !hasKeys(d, 'planes') && Number(d.props.planes) === 0) d.props.planes = 4;
       });

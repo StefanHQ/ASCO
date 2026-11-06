@@ -63,8 +63,12 @@ export function nodeMenu(s: SceneDoc, n: NodeDoc): MenuItem[] {
   ];
 }
 
+/** Moving objects first (sprites, bobs), then the effects. */
+const MOVERS = ['sprite', 'bob'];
 export function addMenu(): MenuItem[] {
-  return objectTypes().map((t) => ({ label: `${t.glyph}  ${t.label}`, onSelect: () => useEditor.getState().addObject(t.type) }));
+  const item = (t: ReturnType<typeof objectTypes>[number]): MenuItem => ({ label: `${t.glyph}  ${t.label}`, onSelect: () => useEditor.getState().addObject(t.type) });
+  const all = objectTypes();
+  return [...all.filter((t) => MOVERS.includes(t.type)).map(item), { label: '', separator: true }, ...all.filter((t) => !MOVERS.includes(t.type)).map(item)];
 }
 
 // ---------------------------------------------------------------- menu bar
@@ -105,20 +109,21 @@ export function menuBar(onResetLayout: () => void): [string, () => MenuItem[]][]
 
 export function ProjectModal() {
   const modal = useUi((s) => s.modal);
-  const close = () => useUi.getState().openModal(null);
-  const [text, setText] = useState('');
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (modal === 'json') { setText(useEditor.getState().exportJson()); setMsg(null); }
-  }, [modal]);
   useEffect(() => {
     if (!modal) return;
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') useUi.getState().openModal(null); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [modal]);
-  if (modal !== 'json') return null;
+  return modal === 'json' ? <JsonModal /> : null;
+}
+
+/** Mounted fresh each time it opens, so the text is the project as it is right now. */
+function JsonModal() {
+  const close = () => useUi.getState().openModal(null);
+  const [text, setText] = useState(() => useEditor.getState().exportJson());
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const load = (t: string) => {
     try { useEditor.getState().importJson(t); setMsg({ ok: true, text: 'Project loaded.' }); close(); }
     catch (e) { setMsg({ ok: false, text: (e as Error).message }); }

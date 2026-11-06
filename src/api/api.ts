@@ -47,13 +47,18 @@ export interface ScreenSetup {
 export class HardwareAPI {
   /** False while a scene runs init(): setup work is not charged to the frame budget. */
   charging = true;
+  /** Registers as the CPU last wrote them (the copper's changes are not in here).
+   *  The copper list starts from these, and colours are reset to them every frame. */
+  readonly cpuR = new Uint16Array(256);
 
   constructor(readonly m: OCS) {}
 
   // ---------- registers ----------
   w(reg: RegRef, val: number) {
     if (this.charging) this.m.st.cpu += CPU_COST.moveW;
-    this.m.w(regOff(reg), val);
+    const off = regOff(reg);
+    this.m.w(off, val);
+    this.cpuR[off >> 1] = this.m.R[off >> 1];
   }
   setPtr(reg: RegRef, addr: number) {
     if (this.charging) this.m.st.cpu += CPU_COST.moveL;

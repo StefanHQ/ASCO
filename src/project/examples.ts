@@ -18,7 +18,7 @@ function obj(type: string, id: string, name: string, props: Record<string, Json>
  *  Shows layers, keys with easing, Hold keys to sequence parts, behaviours, flicker and asynchronous ticks. */
 export function showcase(): ProjectDoc {
   const palette = createNode('palette', 'palette');
-  const shades = ['$000', '$FC4', '$012', '$024', '$137', '$25A', '$38C', '$5BE', '$8DF', '$CFF', '$000', '$000', '$335', '$77A', '$CCF', '$FFF'];
+  const shades = ['$000', '$FC4', '$102', '$314', '$526', '$838', '$B4A', '$E66', '$F94', '$FD8', '$000', '$000', '$335', '$77A', '$CCF', '$FFF'];
   shades.forEach((c, i) => (palette.props[`col${String(i).padStart(2, '0')}`] = c));
   // Scroller colour: a slow fade with flicker = smoother than 16 steps per channel.
   palette.tracks.col01 = [key(0, '$FC4', 'linear', true), key(300, '$4CF', 'linear', true), key(599, '$FC4')];
@@ -33,7 +33,7 @@ export function showcase(): ProjectDoc {
   scroller.behaviours = { amplitude: [{ ...createBehaviour('oscillator', 'amp-breathe'), amplitude: 6, frequency: 0.3 }] };
 
   const roto = obj('roto', 'roto', 'Rotozoomer', {
-    visible: false, x: 80, y: 48, w: 160, h: 112, block: '4', spin: 0, zoom: 1.2, texture: 'checker', colStart: 2, colCount: 8,
+    visible: false, x: 80, y: 48, w: 160, h: 112, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
   }, { ticks: 2 }); // 25 fps: on an A500 the rotozoomer runs at half rate while the scroller stays at 50
   roto.tracks.visible = hold([0, false], [400, true]);
   roto.tracks.angle = [key(400, 0, 'inout'), key(599, 360)];

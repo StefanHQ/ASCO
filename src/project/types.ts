@@ -15,6 +15,8 @@ export interface FrameFx {
   planes: number;
   /** Report a problem the hardware can't see (shown in the Budget panel). */
   warn(code: string, text: string): void;
+  /** Hardware sprite channels claimed this frame → name of the node using it. */
+  sprites: Map<number, string>;
 }
 
 /** What a node type sees while it runs at beam frame f. */
@@ -33,6 +35,12 @@ export interface NodeContext {
   animated(prop: string): boolean;
   /** Does this property tick on this frame? */
   ticks(prop: string): boolean;
+  /** Value of a property at another frame (for trails / stagger). */
+  at<T = unknown>(prop: string, f: number): T;
+  /** Time in seconds, rounded down to this property's own ticks (e.g. sprite animation at Quarter). */
+  propTime(prop: string): number;
+  /** Per-node scratch data kept from init() through every frame (chip addresses, tables). Reset on reload. */
+  state: Record<string, unknown>;
   fx: FrameFx;
 }
 
