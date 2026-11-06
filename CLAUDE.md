@@ -29,7 +29,9 @@ src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise.
 - `src/core`, `src/api` and `src/project` must stay **headless**: tests run in Node, so any DOM use breaks them.
 - Programs compute everything from the frame number t, so any frame can be rendered in any order (scrubbing).
 - Programs never touch `OCS` internals directly except via the API object (`api.m` is an escape hatch for asset loading only).
-- Hierarchy: Project › Scene › Globals › Palette › Color NN › value. Property paths look like `palette/0/value`.
+- Hierarchy: Project › Scene › Globals › nodes. A **node** is typed (e.g. Palette) and has **properties** (col00–col31), like a Transform has pos/rot/scale. Properties are not child nodes, and the UI shows them in their own colour.
+- Property paths match the API: `palette.col00`. Each property has a **type** (`src/project/props.ts`) that decides storage, UI and interpolation. `Color` (`src/project/color.ts`) is stored as `"$F00"`.
+- Node types (`src/project/nodes.ts`) drive their own hardware: static properties in init, animated ones per frame (charged).
 - Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
 - The framebuffer is 12-bit Amiga colour (`Uint16Array`); converting to RGBA is the presenter's job.
 

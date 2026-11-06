@@ -23,8 +23,8 @@ npm test         # headless chip-core tests
 | `tests` | Vitest, runs in Node. |
 
 ## First test: animate a colour
-1. Outliner: Testproject › Color anim › Globals › Palette › **Color 00** (selected at start).
-2. Inspector: click ◆ to add a key at frame 0, set R/G/B.
+1. Outliner: Testproject › Color anim › Globals › **Palette** (a node). Its properties col00–col31 are listed under it in their own colour; **col00** is selected at start.
+2. Inspector: click ◆ next to col00 to add a key at frame 0, set R/G/B or type a hex value.
 3. Move the playhead (→, Shift+→ = 10 frames), change the colour: a new key is written.
 4. Space plays. The fade steps in 16 levels per channel, like a real OCS.
 

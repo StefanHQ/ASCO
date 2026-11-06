@@ -1,31 +1,38 @@
 /* Timeline: React for the toolbar and the row names, canvas for the ruler and the tracks. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { css12 } from '../../core/color';
-import { colorPath, FPS, type SceneDoc } from '../../project/model';
+import { findNode, FPS, propPath, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { colorAt, isColorAnimated } from '../../project/program';
+import { isAnimated, nodeType, propValue } from '../../project/nodes';
+import type { Color } from '../../project/color';
 import { scene, useEditor, type KeyRef, type Selection } from '../store';
-import { hex } from '../../core/regs';
 
 const ROW = 22, RUL = 26, X0 = 14, NAMEW = 190, KEY_HIT = 6;
-const pad2 = (i: number) => String(i).padStart(2, '0');
-
+/** A node row, or one of its properties as a track row. */
 interface TRow {
   id: string;
-  kind: 'group' | 'track';
+  kind: 'node' | 'track';
   label: string;
+  nodeId: string;
+  prop?: string;
   path?: string;
-  index?: number;
 }
 
+/** Each node, then its animated properties, plus the property being edited. */
 function buildRows(s: SceneDoc, sel: Selection): TRow[] {
-  const rows: TRow[] = [{ id: 'palette', kind: 'group', label: 'Palette' }];
-  for (let i = 0; i < 32; i++)
-    if (isColorAnimated(s, i) || (sel.kind === 'color' && sel.index === i))
-      rows.push({ id: `c${i}`, kind: 'track', label: `Color ${pad2(i)}`, path: colorPath(i), index: i });
+  const rows: TRow[] = [];
+  for (const n of s.globals) {
+    rows.push({ id: n.id, kind: 'node', label: n.name, nodeId: n.id });
+    for (const d of nodeType(n).props) {
+      const focused = sel.kind === 'node' && sel.id === n.id && sel.prop === d.key;
+      if (isAnimated(n, d.key) || focused)
+        rows.push({ id: `${n.id}.${d.key}`, kind: 'track', label: d.label, nodeId: n.id, prop: d.key, path: propPath(n.id, d.key) });
+    }
+  }
   return rows;
 }
+
+const isFocused = (r: TRow, sel: Selection) => r.kind === 'track' && sel.kind === 'node' && sel.id === r.nodeId && sel.prop === r.prop;
 
 let C: Record<string, string> | null = null;
 function colors() {
@@ -121,7 +128,7 @@ export function TimelinePanel() {
     ctx.fillRect(0, 0, width, height);
     rows.forEach((r, i) => {
       const y = i * ROW;
-      const selected = r.kind === 'track' && sel.kind === 'color' && sel.index === r.index;
+      const selected = isFocused(r, sel);
       ctx.fillStyle = selected ? '#22324a' : i % 2 ? '#171a21' : c.panel;
       ctx.fillRect(0, y, width, ROW);
       ctx.fillStyle = '#1d2029';
@@ -142,16 +149,18 @@ export function TimelinePanel() {
 
     rows.forEach((r, i) => {
       const y = i * ROW, cy = y + ROW / 2;
-      if (r.kind === 'group') {
-        for (let k = 0; k < 32; k++) for (const key of s.tracks[colorPath(k)] ?? []) diamond(fx(key.f), cy, 3.5, c.dim);
+      const n = findNode(s, r.nodeId)!;
+      if (r.kind === 'node') {
+        // summary: every key of every property of this node
+        for (const keys of Object.values(n.tracks)) for (const key of keys) diamond(fx(key.f), cy, 3.5, c.dim);
         return;
       }
-      const keys = s.tracks[r.path!];
+      const keys = n.tracks[r.prop!];
       if (keys?.length) {
         // colour strip: the value over time, frame by frame, as the Amiga will show it
         const stepF = Math.max(1, Math.ceil(1 / ppf));
         for (let f = 0; f < s.length; f += stepF) {
-          ctx.fillStyle = css12(colorAt(s, r.index!, f));
+          ctx.fillStyle = propValue<Color>(n, r.prop!, f).css;
           ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 4, ppf * stepF + 0.6, 8);
         }
         ctx.strokeStyle = 'rgba(0,0,0,.6)';
@@ -177,7 +186,7 @@ export function TimelinePanel() {
   };
   const hitKey = (row: TRow | undefined, x: number): KeyRef | null => {
     if (!row || row.kind !== 'track') return null;
-    const k = s.tracks[row.path!]?.find((key) => Math.abs(fx(key.f) - x) <= KEY_HIT);
+    const k = findNode(s, row.nodeId)?.tracks[row.prop!]?.find((key) => Math.abs(fx(key.f) - x) <= KEY_HIT);
     return k ? { path: row.path!, f: k.f } : null;
   };
 
@@ -192,7 +201,7 @@ export function TimelinePanel() {
       drag.current = { mode: 'key', path: k.path, cur: k.f };
       return;
     }
-    if (row?.kind === 'track') st.select({ kind: 'color', index: row.index! });
+    if (row?.kind === 'track') st.select({ kind: 'node', id: row.nodeId, prop: row.prop });
     st.seek(toFrame(x));
     drag.current = { mode: 'scrub' };
   };
@@ -240,7 +249,7 @@ export function TimelinePanel() {
       </div>
       <div className="tl-scroll" ref={scrollRef}>
         <div className="tl-grid" style={{ gridTemplateColumns: `${NAMEW}px max-content` }}>
-          <div className="tl-corner" style={{ height: RUL }}>Property</div>
+          <div className="tl-corner" style={{ height: RUL }}>Node / property</div>
           <canvas ref={rulerRef} className="tl-ruler" onPointerDown={onRulerDown} onPointerMove={onRulerMove} onPointerUp={onUp} onPointerCancel={onUp} />
           <div className="tl-names">
             {rows.map((r) => <NameRow key={r.id} r={r} s={s} frame={frame} sel={sel} />)}
@@ -254,28 +263,29 @@ export function TimelinePanel() {
 
 function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; sel: Selection }) {
   const st = useEditor.getState();
-  if (r.kind === 'group') {
+  const n: NodeDoc = findNode(s, r.nodeId)!;
+  if (r.kind === 'node') {
+    const active = sel.kind === 'node' && sel.id === n.id && !sel.prop;
     return (
-      <div className="trow group" onClick={() => st.select({ kind: 'palette' })}>
-        <span className="glyph">▦</span><span className="tname">Palette</span>
+      <div className={`trow node${active ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id })}>
+        <span className="glyph">{nodeType(n).glyph}</span><span className="tname">{r.label}</span>
       </div>
     );
   }
-  const v = colorAt(s, r.index!, frame);
-  const animated = isColorAnimated(s, r.index!);
-  const onKey = !!keyAt(s.tracks[r.path!], frame);
-  const active = sel.kind === 'color' && sel.index === r.index;
+  const v = propValue<Color>(n, r.prop!, frame);
+  const animated = isAnimated(n, r.prop!);
+  const onKey = !!keyAt(n.tracks[r.prop!], frame);
   return (
-    <div className={`trow${active ? ' sel' : ''}`} onClick={() => st.select({ kind: 'color', index: r.index! })}>
+    <div className={`trow prop${isFocused(r, sel) ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id, prop: r.prop })}>
       <button
         className={`kbtn${animated ? ' track' : ''}${onKey ? ' on' : ''}`}
         onClick={(e) => { e.stopPropagation(); st.toggleKey(r.path!); }}
-        aria-label={`Toggle key for ${r.label} value`}
+        aria-label={`Toggle key for ${r.label}`}
         title={onKey ? 'Remove the key at the playhead' : 'Add a key at the playhead'}
       />
-      <i className="chip" style={{ background: css12(v) }} />
-      <span className="tname">{r.label} <span className="dimtxt">· Value</span></span>
-      <span className="nv">{hex(v, 3)}</span>
+      <i className="chip" style={{ background: v.css }} />
+      <span className="tname pname">{r.label}</span>
+      <span className="nv">{v.hex}</span>
     </div>
   );
 }
