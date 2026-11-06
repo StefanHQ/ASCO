@@ -5,6 +5,7 @@ import type { Color } from './color';
 import { PROP_TYPES, type PropDef } from './props';
 import { sample } from './keys';
 import type { NodeDoc, ProjectDoc, SceneDoc } from './model';
+import { DEFAULT_SETTINGS } from './model';
 
 /** What a node type sees while it runs: its properties evaluated at frame t. */
 export interface NodeContext {
@@ -72,11 +73,11 @@ export function propDef(n: NodeDoc, prop: string): PropDef {
 export const isAnimated = (n: NodeDoc, prop: string) => (n.tracks[prop]?.length ?? 0) > 0;
 
 /** Typed value of a property at frame f (keys if animated, else the static value). tick = update number (flicker). */
-export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f): T {
+export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f, flicker = true): T {
   const d = propDef(n, prop);
   const T = PROP_TYPES[d.type];
   const fallback = T.parse(n.props[prop] ?? d.default);
-  return sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number, d?: number) => typeof fallback, tick) as T;
+  return sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number, d?: number) => typeof fallback, tick, flicker) as T;
 }
 
 /** Scene time at beam frame f: the frame values come from, the update number, and whether the scene updates now. */
@@ -86,14 +87,22 @@ export function sceneTime(s: SceneDoc, f: number) {
   return { tu, tick: tu / step, update: tu === f };
 }
 
-/** What the screen shows for a property at frame f, with the scene's update rate applied. */
-export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number): T {
+/** What the screen shows for a property at frame f, with the scene's update rate applied.
+ *  flicker = false when the project turns flicker off below 50 fps (see flickerActive). */
+export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number, flicker = true): T {
   const { tu, tick } = sceneTime(s, f);
-  return propValue<T>(n, prop, tu, tick);
+  return propValue<T>(n, prop, tu, tick, flicker);
 }
 
-export function nodeContext(n: NodeDoc, t: number, tick = t): NodeContext {
-  return { node: n, t, get: (p) => propValue(n, p, t, tick), animated: (p) => isAnimated(n, p) };
+export function nodeContext(n: NodeDoc, t: number, tick = t, flicker = true): NodeContext {
+  return { node: n, t, get: (p) => propValue(n, p, t, tick, flicker), animated: (p) => isAnimated(n, p) };
+}
+
+/** Properties in a scene that have at least one flicker key, as "node.prop" paths. */
+export function flickerPaths(s: SceneDoc): string[] {
+  const out: string[] = [];
+  for (const n of s.globals) for (const [p, keys] of Object.entries(n.tracks)) if (keys.some((k) => k.i === 'flicker' && k.e !== 'hold')) out.push(`${n.id}.${p}`);
+  return out;
 }
 
 export function createNode(type: string, id: string, name?: string): NodeDoc {
@@ -106,6 +115,7 @@ export function createNode(type: string, id: string, name?: string): NodeDoc {
 export function createTestProject(): ProjectDoc {
   return {
     name: 'Testproject',
+    settings: { ...DEFAULT_SETTINGS },
     scenes: [{ id: 'scene-1', name: 'Color anim', length: 250, updateEvery: 1, globals: [createNode('palette', 'palette')] }],
   };
 }

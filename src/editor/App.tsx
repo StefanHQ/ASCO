@@ -71,6 +71,10 @@ export function App() {
       else if (e.code === 'Home') st.seek(0);
       else if (e.code === 'End') st.seek(scene(st).length - 1);
       else if ((e.code === 'Delete' || e.code === 'Backspace') && st.selKey) st.deleteKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyC' && st.selKey) st.copyKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyX' && st.selKey) st.cutKey(st.selKey.path, st.selKey.f);
+      else if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && st.sel.kind === 'node' && st.sel.prop)
+        st.pasteKey(`${st.sel.id}.${st.sel.prop}`, st.frame); // paste at the playhead on the focused property
       else return;
       e.preventDefault();
     };

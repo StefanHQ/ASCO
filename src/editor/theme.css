@@ -219,9 +219,9 @@ span.tree-name { cursor: default; }
 
 /* ---------- context menu ---------- */
 .ctxmenu { position: fixed; z-index: 1000; min-width: 170px; background: var(--panel-2); border: 1px solid #3a4152; border-radius: 6px; padding: 4px; box-shadow: 0 14px 34px rgba(0, 0, 0, .55); display: flex; flex-direction: column; font-size: 12.5px; }
-.ctxmenu button { display: grid; grid-template-columns: 16px 1fr 14px; align-items: center; gap: 4px; background: none; border: 0; border-radius: 4px; padding: 5px 8px 5px 4px; text-align: left; cursor: default; }
+.ctxmenu button { display: grid; grid-template-columns: 16px 1fr auto; align-items: center; gap: 4px; background: none; border: 0; border-radius: 4px; padding: 5px 8px 5px 4px; text-align: left; cursor: default; }
 .ctxmenu button:hover, .ctxmenu button:focus-visible, .ctxmenu button.open { background: #2d4a73; outline: none; }
 .ctxmenu button:disabled { color: var(--dim); }
 .ctxmenu .ck { color: var(--key); text-align: center; font-size: 11px; }
-.ctxmenu .ar { color: var(--muted); text-align: right; }
+.ctxmenu .ar { color: var(--muted); text-align: right; min-width: 14px; padding-left: 18px; font-size: 11.5px; }
 .ctxsep { height: 1px; background: var(--line); margin: 4px 2px; }

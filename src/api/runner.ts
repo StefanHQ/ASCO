@@ -43,7 +43,7 @@ export class Runner {
     this.regs.set(m.R);
     m.render(this.fb, this.layers);
     const b = budget(m.st);
-    this.last = { frame: t, budget: b, warnings: warnings(m, b) };
+    this.last = { frame: t, budget: b, warnings: [...warnings(m, b), ...(this.program?.warnings?.(t) ?? [])] };
     return this.last;
   }
 }

@@ -10,6 +10,8 @@ export interface MenuItem {
   disabled?: boolean;
   onSelect?: () => void;
   submenu?: MenuItem[];
+  /** Keyboard shortcut shown on the right, e.g. "⌘C". */
+  shortcut?: string;
   separator?: boolean;
 }
 
@@ -26,6 +28,10 @@ export const useMenu = create<MenuState>((set) => ({
 }));
 
 export const openMenu = (x: number, y: number, items: MenuItem[]) => useMenu.getState().open(x, y, items);
+
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+/** Shortcut label in the OS style: shortcut('C') → "⌘C" on Mac, "Ctrl+C" elsewhere. */
+export const shortcut = (key: string) => (IS_MAC ? `⌘${key}` : `Ctrl+${key}`);
 
 function MenuList({ items, x, y, onClose, autoFocus, parentWidth = 0 }: { items: MenuItem[]; x: number; y: number; onClose: () => void; autoFocus?: boolean; parentWidth?: number }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -82,7 +88,7 @@ function MenuList({ items, x, y, onClose, autoFocus, parentWidth = 0 }: { items:
             >
               <span className="ck">{it.checked ? '✓' : ''}</span>
               <span className="lb">{it.label}</span>
-              <span className="ar">{it.submenu ? '›' : ''}</span>
+              <span className="ar">{it.submenu ? '›' : it.shortcut ?? ''}</span>
             </button>
           ),
         )}

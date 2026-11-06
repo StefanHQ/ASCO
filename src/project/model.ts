@@ -5,7 +5,8 @@ import type { Json } from './props';
 
 export const FPS = 50; // PAL
 
-export type Ease = 'linear' | 'hold';
+/** Timing of the segment to the next key. hold = jump at the next key. */
+export type Ease = 'linear' | 'in' | 'out' | 'inout' | 'hold';
 
 /** How in-between values are made. flicker = temporal dithering between the two nearest hardware values. */
 export type Interp = 'normal' | 'flicker';
@@ -42,10 +43,23 @@ export interface SceneDoc {
   globals: NodeDoc[];
 }
 
+export interface ProjectSettings {
+  /** Flicker (optical blending) needs 50 fps. Below that: keep it and warn, or play it as normal interpolation. */
+  flickerBelow50fps: 'warn' | 'off';
+}
+
+export const DEFAULT_SETTINGS: ProjectSettings = { flickerBelow50fps: 'warn' };
+
 export interface ProjectDoc {
   name: string;
+  settings?: ProjectSettings;
   scenes: SceneDoc[];
 }
+
+export const settingsOf = (p: ProjectDoc): ProjectSettings => ({ ...DEFAULT_SETTINGS, ...p.settings });
+
+/** Is flicker active in this scene? Always at 50 fps; below that only if the project allows it. */
+export const flickerActive = (p: ProjectDoc, s: SceneDoc) => (s.updateEvery || 1) === 1 || settingsOf(p).flickerBelow50fps !== 'off';
 
 /** Address of a property, the same as in the API: "palette.col00". */
 export type PropPath = string;

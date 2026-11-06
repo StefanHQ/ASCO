@@ -7,6 +7,8 @@ import { createTestProject, isAnimated, propValue } from '../src/project/nodes';
 import { sceneProgram } from '../src/project/program';
 import type { NodeDoc, SceneDoc } from '../src/project/model';
 
+const prog = (s: SceneDoc) => sceneProgram(() => ({ name: 't', scenes: [s] }), s.id);
+
 function sceneWithFade(): { s: SceneDoc; pal: NodeDoc } {
   const s = createTestProject().scenes[0];
   const pal = s.globals[0];
@@ -53,7 +55,7 @@ describe('colour animation in the simulator', () => {
   it('$000 at frame 0 → $F00 at frame 50: frame 25 shows $800 on screen', () => {
     const { s } = sceneWithFade();
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     r.render(25);
     expect(r.fb.every((c) => c === 0x800)).toBe(true);
     r.render(0);
@@ -65,8 +67,8 @@ describe('colour animation in the simulator', () => {
   it('frames can be rendered in any order (scrubbing)', () => {
     const { s } = sceneWithFade();
     const a = new Runner(), b = new Runner();
-    a.load(sceneProgram(() => s));
-    b.load(sceneProgram(() => s));
+    a.load(prog(s));
+    b.load(prog(s));
     for (let f = 0; f <= 30; f++) a.render(f);
     b.render(30);
     expect(a.fb).toEqual(b.fb);
@@ -75,7 +77,7 @@ describe('colour animation in the simulator', () => {
   it('only animated colours cost CPU each frame (one move.w = 12 cycles)', () => {
     const { s } = sceneWithFade();
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     const res = r.render(10);
     expect(r.m.st.cpu).toBe(12);
     expect(res.budget.verdict).toBe('ok');
@@ -85,7 +87,7 @@ describe('colour animation in the simulator', () => {
   it('static colours are set once at init and cost nothing per frame', () => {
     const s = createTestProject().scenes[0];
     const r = new Runner();
-    r.load(sceneProgram(() => s));
+    r.load(prog(s));
     r.render(0);
     expect(r.fb[0]).toBe(0x113);
     expect(r.regs[0xc0 + 5]).toBe(0xfff); // col05 → COLOR05

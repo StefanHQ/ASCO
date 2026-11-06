@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { hex, R_ } from '../../core/regs';
 import { Color } from '../../project/color';
-import { findNode, FPS, propPath, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
+import { findNode, FPS, propPath, settingsOf, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
 import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { PropDef } from '../../project/props';
-import { scene, useEditor, useFrame } from '../store';
+import { flickerOn, scene, useEditor, useFrame } from '../store';
 
-const EASES: [Ease, string][] = [['linear', 'Linear'], ['hold', 'Hold']];
+const EASES: [Ease, string][] = [['linear', 'Linear'], ['in', 'In'], ['out', 'Out'], ['inout', 'In-out'], ['hold', 'Hold']];
 
 function Section({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
@@ -30,9 +30,19 @@ function NameField({ id, value, onChange }: { id: string; value: string; onChang
 
 function ProjectInspector() {
   const name = useEditor((s) => s.project.name);
+  const fl = useEditor((s) => settingsOf(s.project).flickerBelow50fps);
   return (
-    <Section title="Project" note="PAL · 50 fps">
+    <Section title="Project" note="PAL · 50 Hz">
       <NameField id="in-pname" value={name} onChange={(v) => useEditor.getState().setProjectName(v)} />
+      <div className="prow">
+        <span />
+        <span className="plab" title="Flicker (optical blending) only works at 50 fps">Flicker &lt; 50 fps</span>
+        <div className="seg" role="group" aria-label="Flicker below 50 fps">
+          <button aria-pressed={fl === 'warn'} onClick={() => useEditor.getState().setFlickerBelow50('warn')}>Keep + warn</button>
+          <button aria-pressed={fl === 'off'} onClick={() => useEditor.getState().setFlickerBelow50('off')}>Turn off</button>
+        </div>
+      </div>
+      <p className="hint" style={{ marginLeft: 108 }}>Flicker needs 50 fps. In scenes running slower, keep it and get a warning, or play flicker keys as normal fades.</p>
     </Section>
   );
 }
@@ -92,7 +102,7 @@ function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef
   const path = propPath(n.id, d.key);
   const animated = isAnimated(n, d.key);
   const onKey = !!keyAt(n.tracks[d.key], frame);
-  const c = valueOnScreen<Color>(s, n, d.key, frame);
+  const c = valueOnScreen<Color>(s, n, d.key, frame, useEditor(flickerOn));
   return (
     <>
       <div className={`prop-row${open ? ' open' : ''}`}>

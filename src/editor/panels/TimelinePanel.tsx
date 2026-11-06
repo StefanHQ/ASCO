@@ -4,9 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findNode, FPS, propPath, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
 import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
-import { openMenu } from '../ContextMenu';
+import { openMenu, shortcut, type MenuItem } from '../ContextMenu';
 import type { Color } from '../../project/color';
-import { scene, useEditor, type KeyRef, type Selection } from '../store';
+import { flickerOn, scene, useEditor, type KeyRef, type Selection } from '../store';
+import type { Ease } from '../../project/model';
+
+const EASE_MENU: [Ease, string][] = [['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['inout', 'Ease in-out']];
 
 const ROW = 22, RUL = 26, X0 = 14, NAMEW = 190, KEY_HIT = 6;
 /** A node row, or one of its properties as a track row. */
@@ -70,6 +73,7 @@ export function TimelinePanel() {
   const frame = useEditor((s) => s.frame);
   const ppf = useEditor((s) => s.ppf);
   const s = scene({ project });
+  const fl = flickerOn({ project });
   const rows = useMemo(() => buildRows(s, sel), [s, sel]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -161,7 +165,7 @@ export function TimelinePanel() {
         // colour strip: the value over time, frame by frame, as the Amiga will show it
         const stepF = Math.max(1, Math.ceil(1 / ppf));
         for (let f = 0; f < s.length; f += stepF) {
-          ctx.fillStyle = valueOnScreen<Color>(s, n, r.prop!, f).css;
+          ctx.fillStyle = valueOnScreen<Color>(s, n, r.prop!, f, fl).css;
           ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 4, ppf * stepF + 0.6, 8);
         }
         ctx.strokeStyle = 'rgba(0,0,0,.6)';
@@ -176,7 +180,7 @@ export function TimelinePanel() {
     const px = Math.round(fx(frame)) + 0.5;
     ctx.strokeStyle = c.copper;
     ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, height); ctx.stroke();
-  }, [s, rows, sel, selKey, frame, ppf, width, height, fx]);
+  }, [s, fl, rows, sel, selKey, frame, ppf, width, height, fx]);
 
   // ---------- interaction ----------
   const drag = useRef<{ mode: 'scrub' } | { mode: 'key'; path: string; cur: number } | null>(null);
@@ -231,19 +235,47 @@ export function TimelinePanel() {
   const onTracksMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const { x, y } = local(e);
-    const k = hitKey(rows[Math.floor(y / ROW)], x);
-    if (!k) return;
+    const row = rows[Math.floor(y / ROW)];
+    if (!row || row.kind !== 'track') return;
     const st = useEditor.getState();
+    const k = hitKey(row, x);
+    const paste = (f: number): MenuItem => ({ label: 'Paste', shortcut: shortcut('V'), disabled: !st.canPaste(row.path!), onSelect: () => st.pasteKey(row.path!, f) });
+
+    if (!k) {
+      // Empty part of a track: paste at the frame under the cursor.
+      const f = toFrame(x);
+      st.select({ kind: 'node', id: row.nodeId, prop: row.prop });
+      openMenu(e.clientX, e.clientY, [{ label: 'Edit', submenu: [paste(f)] }]);
+      return;
+    }
+
     st.selectKey(k);
-    const [id, prop] = k.path.split('.');
-    const key = findNode(s, id)?.tracks[prop]?.find((q) => q.f === k.f);
-    const cur = key?.i ?? 'normal';
+    const key = findNode(s, row.nodeId)?.tracks[row.prop!]?.find((q) => q.f === k.f);
+    const interp = key?.i ?? 'normal', ease = key?.e ?? 'linear';
     openMenu(e.clientX, e.clientY, [
+      {
+        label: 'Edit',
+        submenu: [
+          { label: 'Cut', shortcut: shortcut('X'), onSelect: () => st.cutKey(k.path, k.f) },
+          { label: 'Copy', shortcut: shortcut('C'), onSelect: () => st.copyKey(k.path, k.f) },
+          paste(k.f),
+          { label: '', separator: true },
+          { label: 'Delete', shortcut: 'Del', onSelect: () => st.deleteKey(k.path, k.f) },
+        ],
+      },
       {
         label: 'Interpolation',
         submenu: [
-          { label: 'Normal', checked: cur === 'normal', onSelect: () => st.setInterp(k.path, k.f, 'normal') },
-          { label: 'Flicker', checked: cur === 'flicker', onSelect: () => st.setInterp(k.path, k.f, 'flicker') },
+          { label: 'Normal', checked: interp === 'normal', onSelect: () => st.setInterp(k.path, k.f, 'normal') },
+          { label: 'Flicker', checked: interp === 'flicker', onSelect: () => st.setInterp(k.path, k.f, 'flicker') },
+        ],
+      },
+      {
+        label: 'Easing',
+        submenu: [
+          ...EASE_MENU.map(([v, l]): MenuItem => ({ label: l, checked: ease === v, onSelect: () => st.setEase(k.path, k.f, v) })),
+          { label: '', separator: true },
+          { label: 'Hold', checked: ease === 'hold', onSelect: () => st.setEase(k.path, k.f, 'hold') },
         ],
       },
     ]);
@@ -295,7 +327,7 @@ function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; se
       </div>
     );
   }
-  const v = valueOnScreen<Color>(s, n, r.prop!, frame);
+  const v = valueOnScreen<Color>(s, n, r.prop!, frame, flickerOn(useEditor.getState()));
   const animated = isAnimated(n, r.prop!);
   const onKey = !!keyAt(n.tracks[r.prop!], frame);
   return (

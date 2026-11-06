@@ -2,7 +2,7 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { findNode, propPath, splitPath, type Ease, type Interp, type ProjectDoc, type PropPath, type SceneDoc } from '../project/model';
+import { findNode, flickerActive, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
 import type { Json } from '../project/props';
 import { PROP_TYPES } from '../project/props';
 import { keyAt, moveKey, removeKey, setEase, setInterp, upsertKey } from '../project/keys';
@@ -25,6 +25,8 @@ interface EditorState {
   project: ProjectDoc;
   sel: Selection;
   selKey: KeyRef | null;
+  /** Copied keyframe (editor clipboard), with the type of property it came from. */
+  clipboard: { type: string; key: Key } | null;
   expanded: Record<string, boolean>;
   /** Playhead. */
   frame: number;
@@ -60,6 +62,12 @@ interface EditorState {
   deleteKey(path: PropPath, f: number): void;
   setEase(path: PropPath, f: number, e: Ease): void;
   setInterp(path: PropPath, f: number, i: Interp): void;
+  copyKey(path: PropPath, f: number): void;
+  cutKey(path: PropPath, f: number): void;
+  /** Paste the copied key on a property at frame f. Only onto a property of the same type. */
+  pasteKey(path: PropPath, f: number): boolean;
+  canPaste(path: PropPath): boolean;
+  setFlickerBelow50(v: ProjectSettings['flickerBelow50fps']): void;
 }
 
 export const scene = (s: { project: ProjectDoc }): SceneDoc => s.project.scenes[0];
@@ -72,10 +80,15 @@ function nodeOf(s: SceneDoc, path: PropPath) {
 }
 
 /** JSON value of a property at frame f. */
+const typeOf = (s: SceneDoc, path: PropPath) => { const { n, prop } = nodeOf(s, path); return propDef(n, prop).type; };
+
+/** Is flicker shown right now (project setting + scene rate)? */
+export const flickerOn = (st: { project: ProjectDoc }) => flickerActive(st.project, scene(st));
+
 function jsonAt(s: SceneDoc, path: PropPath, f: number): Json {
   const { n, prop } = nodeOf(s, path);
   const T = PROP_TYPES[propDef(n, prop).type];
-  return T.serialize(valueOnScreen(s, n, prop, f) as never);
+  return T.serialize(valueOnScreen(s, n, prop, f, false) as never);
 }
 
 export const useEditor = create<EditorState>((set, get) => {
@@ -92,6 +105,7 @@ export const useEditor = create<EditorState>((set, get) => {
     project: createTestProject(),
     sel: { kind: 'node', id: 'palette', prop: 'col00' },
     selKey: null,
+    clipboard: null,
     expanded: { project: true, scene: true, globals: true, palette: true },
     frame: 0,
     playing: false,
@@ -183,6 +197,32 @@ export const useEditor = create<EditorState>((set, get) => {
     setInterp(path, f, i) {
       edit((s) => { const { n, prop } = nodeOf(s, path); n.tracks[prop] = setInterp(n.tracks[prop], f, i); });
     },
+    copyKey(path, f) {
+      const s = scene(get());
+      const { n, prop } = nodeOf(s, path);
+      const k = keyAt(n.tracks[prop], f);
+      if (k) set({ clipboard: { type: typeOf(s, path), key: { ...k } } });
+    },
+    cutKey(path, f) {
+      get().copyKey(path, f);
+      get().deleteKey(path, f);
+    },
+    canPaste(path) {
+      const c = get().clipboard;
+      return !!c && c.type === typeOf(scene(get()), path);
+    },
+    pasteKey(path, f) {
+      const c = get().clipboard;
+      if (!c || !get().canPaste(path)) return false;
+      edit((s) => {
+        const { n, prop } = nodeOf(s, path);
+        const others = (n.tracks[prop] ?? []).filter((k) => k.f !== f);
+        n.tracks[prop] = [...others, { ...c.key, f }].sort((a, b) => a.f - b.f);
+      });
+      get().selectKey({ path, f });
+      return true;
+    },
+    setFlickerBelow50(v) { edit((_, p) => { p.settings = { ...p.settings, flickerBelow50fps: v } as ProjectSettings; }); },
   };
 });
 
@@ -192,7 +232,7 @@ export { propPath };
 engine.onFrame = (f) =>
   useEditor.setState((s) => ({ frame: f, tick: !engine.playing || f % 6 === 0 ? s.tick + 1 : s.tick }));
 engine.length = scene(useEditor.getState()).length;
-engine.setProgram(sceneProgram(() => scene(useEditor.getState())));
+engine.setProgram(sceneProgram(() => useEditor.getState().project, scene(useEditor.getState()).id));
 
 /** Re-render on (throttled) frame info; returns the runner for reading stats. */
 export function useFrame() {

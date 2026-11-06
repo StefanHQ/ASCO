@@ -16,7 +16,7 @@ Current first test: animate one palette colour with keyframes and see it in the 
 - Short, scannable answers. When introducing a new term or file: one line each of what / why / how.
 - Performance is reported as **% of the A500 frame budget**, not ms.
 - Hardware-first, demoscene mindset: every feature should map to something a real 68000 + OCS can do.
-- **Always work through a pull request** (never push to `main`). Write the PR text; the product owner approves and merges, without code review. Open PRs as ready, not draft.
+- Never push to `main`. **Default: commit on a feature branch** (and push the branch so work isn't lost). Open a PR only when the product owner asks; then write the PR text, open it as ready (not draft). He approves and merges without code review.
 
 ## Architecture (layers only talk downwards)
 ```
@@ -34,7 +34,7 @@ src/core     Chip core: chip RAM, custom regs, copper, blitter, sprites, Denise.
 - Node types (`src/project/nodes.ts`) drive their own hardware: static properties in init, animated ones per frame (charged).
 - Every editor action is a command in `src/editor/store.ts`, so scripts and the AGENT can call the same thing.
 - Desktop-app feel: no browser right-click menu (only text fields keep theirs); use `openMenu()` from `src/editor/ContextMenu.tsx`. UI text is not selectable; only edit widgets are.
-- Keys carry ease (linear/hold) and interpolation (normal/flicker = temporal dithering). Scenes have an update rate (`updateEvery` VBLs: 50/25/16.7/12.5 fps); work is charged only on update frames.
+- Keys carry ease (linear / in / out / in-out / hold, cubic curves) and interpolation (normal / flicker = temporal dithering). Right-click a key: Edit (cut/copy/paste/delete), Interpolation, Easing. Scenes have an update rate (`updateEvery` VBLs: 50/25/16.7/12.5 fps); work is charged only on update frames. Flicker needs 50 fps: project setting `flickerBelow50fps` = warn (default) or off.
 - The framebuffer is 12-bit Amiga colour (`Uint16Array`); converting to RGBA is the presenter's job.
 
 ## Simulator fidelity
