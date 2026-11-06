@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
-import type { NodeDoc } from '../../project/model';
-import { isAnimated, nodeType, propValue } from '../../project/nodes';
+import type { NodeDoc, SceneDoc } from '../../project/model';
+import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { Color } from '../../project/color';
 import { scene, useEditor, type Selection } from '../store';
 
@@ -31,13 +31,13 @@ function ItemRow({ depth, id, label, glyph, sel }: { depth: number; id: string; 
 }
 
 /** Properties are shown in their own colour, so they never read as child nodes. */
-function PropRows({ n, depth, frame }: { n: NodeDoc; depth: number; frame: number }) {
+function PropRows({ s, n, depth, frame }: { s: SceneDoc; n: NodeDoc; depth: number; frame: number }) {
   const cur = useEditor((s) => s.sel);
   return (
     <>
       {nodeType(n).props.map((p) => {
         const active = cur.kind === 'node' && cur.id === n.id && cur.prop === p.key;
-        const c = propValue<Color>(n, p.key, frame);
+        const c = valueOnScreen<Color>(s, n, p.key, frame);
         return (
           <li key={p.key} className={`tree-row prop${active ? ' sel' : ''}`} style={{ paddingLeft: 4 + depth * 14 }}>
             <span className="caret" />
@@ -77,7 +77,7 @@ export function OutlinerPanel() {
                   s.globals.map((n) => (
                     <Fragment key={n.id}>
                       <ItemRow depth={3} id={n.id} label={n.name} glyph={nodeType(n).glyph} sel={{ kind: 'node', id: n.id }} />
-                      {ex[n.id] && <PropRows n={n} depth={4} frame={frame} />}
+                      {ex[n.id] && <PropRows s={s} n={n} depth={4} frame={frame} />}
                     </Fragment>
                   ))}
               </>

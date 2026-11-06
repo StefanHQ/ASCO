@@ -7,11 +7,17 @@ export const FPS = 50; // PAL
 
 export type Ease = 'linear' | 'hold';
 
-/** A keyframe: value v (JSON form of the property type) at frame f; e = how to move to the next key. */
+/** How in-between values are made. flicker = temporal dithering between the two nearest hardware values. */
+export type Interp = 'normal' | 'flicker';
+
+/** A keyframe: value v (JSON form of the property type) at frame f.
+ *  e and i describe the segment from this key to the next one. */
 export interface Key {
   f: number;
   v: Json;
   e: Ease;
+  /** Omitted = normal. */
+  i?: Interp;
 }
 
 /** A node in the scene: a typed thing with properties, like a Unity GameObject with one component. */
@@ -30,6 +36,8 @@ export interface SceneDoc {
   name: string;
   /** Length in frames (50 per second). */
   length: number;
+  /** Update rate: the scene updates every Nth vertical blank (1 = 50 fps, 2 = 25 fps, 3 = 16.7, 4 = 12.5). */
+  updateEvery: number;
   /** Scene-level hardware resources shared by everything on screen (e.g. the palette). */
   globals: NodeDoc[];
 }

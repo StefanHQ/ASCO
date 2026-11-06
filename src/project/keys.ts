@@ -1,17 +1,30 @@
 /* Keyframe edits and sampling. Pure functions; every edit returns a new array. */
 
-import type { Ease, Key } from './model';
+import type { Ease, Interp, Key } from './model';
 import type { Json } from './props';
 
-/** Value of a track at frame f. No keys → fallback. Before the first / after the last key → hold. */
-export function sample<T>(keys: Key[] | undefined, f: number, fallback: T, parse: (v: Json) => T, lerp: (a: T, b: T, t: number) => T): T {
+/** Flicker threshold for update number n: an 8-step ordered (bit-reversed) sequence, so any run of
+ *  8 updates shows the in-between shade in the right proportion. Depends only on n, so it scrubs. */
+const BITREV8 = [0, 4, 2, 6, 1, 5, 3, 7];
+export const flickerThreshold = (n: number) => (BITREV8[((n % 8) + 8) % 8] + 0.5) / 8;
+
+/** Value of a track at frame f. No keys → fallback. Before the first / after the last key → hold.
+ *  tick = update number, used for flicker. */
+export function sample<T>(
+  keys: Key[] | undefined, f: number, fallback: T,
+  parse: (v: Json) => T, lerp: (a: T, b: T, t: number, dither?: number) => T, tick = f,
+): T {
   if (!keys || !keys.length) return fallback;
   if (f <= keys[0].f) return parse(keys[0].v);
   const last = keys[keys.length - 1];
   if (f >= last.f) return parse(last.v);
   for (let i = 0; i < keys.length - 1; i++) {
     const a = keys[i], b = keys[i + 1];
-    if (f >= a.f && f < b.f) return a.e === 'hold' ? parse(a.v) : lerp(parse(a.v), parse(b.v), (f - a.f) / (b.f - a.f));
+    if (f >= a.f && f < b.f) {
+      if (a.e === 'hold') return parse(a.v);
+      const t = (f - a.f) / (b.f - a.f);
+      return a.i === 'flicker' ? lerp(parse(a.v), parse(b.v), t, flickerThreshold(tick)) : lerp(parse(a.v), parse(b.v), t);
+    }
   }
   return parse(last.v);
 }
@@ -42,4 +55,12 @@ export function moveKey(keys: Key[] | undefined, from: number, to: number): Key[
 
 export function setEase(keys: Key[] | undefined, f: number, e: Ease): Key[] {
   return (keys ?? []).map((k) => (k.f === f ? { ...k, e } : { ...k }));
+}
+
+export function setInterp(keys: Key[] | undefined, f: number, i: Interp): Key[] {
+  return (keys ?? []).map((k) => {
+    if (k.f !== f) return { ...k };
+    const { i: _old, ...rest } = k;
+    return i === 'normal' ? rest : { ...rest, i };
+  });
 }

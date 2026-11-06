@@ -89,10 +89,18 @@ export class Color {
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   }
 
-  /** Blend towards another colour, per channel, rounded to 4 bits (like a real OCS fade: max 16 steps). */
-  mix(other: Color | string | number, t: number): Color {
+  /** Blend towards another colour, per channel, rounded to 4 bits (like a real OCS fade: max 16 steps).
+   *  With a dither threshold (0–1) a channel rounds up only when its fraction is above it: over several
+   *  frames with different thresholds the eye averages to the in-between shade (flicker). */
+  mix(other: Color | string | number, t: number, dither?: number): Color {
     const o = Color.from(other);
-    return Color.rgb(this.r + (o.r - this.r) * t, this.g + (o.g - this.g) * t, this.b + (o.b - this.b) * t);
+    const ch = (x: number, y: number) => {
+      const v = x + (y - x) * t;
+      if (dither === undefined) return v;
+      const lo = Math.floor(v + 1e-9);
+      return v - lo > dither ? lo + 1 : lo;
+    };
+    return Color.rgb(ch(this.r, o.r), ch(this.g, o.g), ch(this.b, o.b));
   }
 
   /** Copy with some channels replaced. */

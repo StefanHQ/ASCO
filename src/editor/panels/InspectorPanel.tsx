@@ -3,7 +3,7 @@ import { hex, R_ } from '../../core/regs';
 import { Color } from '../../project/color';
 import { findNode, FPS, propPath, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { isAnimated, nodeType, propValue } from '../../project/nodes';
+import { isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { PropDef } from '../../project/props';
 import { scene, useEditor, useFrame } from '../store';
 
@@ -87,12 +87,12 @@ function ColorEditor({ path, c }: { path: string; c: Color }) {
   );
 }
 
-function PropRow({ n, d, frame, open }: { n: NodeDoc; d: PropDef; frame: number; open: boolean }) {
+function PropRow({ s, n, d, frame, open }: { s: SceneDoc; n: NodeDoc; d: PropDef; frame: number; open: boolean }) {
   const { select, toggleKey } = useEditor.getState();
   const path = propPath(n.id, d.key);
   const animated = isAnimated(n, d.key);
   const onKey = !!keyAt(n.tracks[d.key], frame);
-  const c = propValue<Color>(n, d.key, frame);
+  const c = valueOnScreen<Color>(s, n, d.key, frame);
   return (
     <>
       <div className={`prop-row${open ? ' open' : ''}`}>
@@ -138,7 +138,7 @@ function NodeInspector({ n, prop, frame }: { n: NodeDoc; prop?: string; frame: n
       </Section>
       <Section title="Properties" note={`at frame ${frame}`}>
         <div className="props">
-          {T.props.map((d) => <PropRow key={d.key} n={n} d={d} frame={frame} open={prop === d.key} />)}
+          {T.props.map((d) => <PropRow key={d.key} s={s} n={n} d={d} frame={frame} open={prop === d.key} />)}
         </div>
       </Section>
       {keyInfo && (
