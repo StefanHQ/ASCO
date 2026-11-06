@@ -8,9 +8,11 @@ import { P } from '../props';
 import { targetReg, type Blend } from '../regfield';
 import type { NodeContext, NodeType } from '../types';
 
-export const DEFAULT_SCRIPT = `// this = the node I'm attached to. Runs every tick.
-// set('x', 160 + 100 * Math.sin(t * 2));   // drive a property
-// reg('COLOR00', line, '$F00', 'add');      // blend a register on one line (→ copper)
+export const DEFAULT_SCRIPT = `// Runs every tick on the node this is attached to.
+// set('x', 160 + 100 * Math.sin(t * 2));        // drive a property (wins over keys)
+// for (let l = 0; l < H; l++)                   // a sine down the screen into BPLCON1:
+//   reg('BPLCON1', l, 7 + 7 * Math.sin(l / 10 + t * 4));   // → copper list, the bitplanes wobble
+// reg('COLOR00', 100, '$F00', 'add', 110);     // blend a colour on lines 100-109
 set('y', 120 + 40 * Math.sin(t * 3));
 `;
 
