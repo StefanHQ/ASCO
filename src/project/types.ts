@@ -4,6 +4,7 @@ import type { HardwareAPI } from '../api/api';
 import type { NodeDoc, SceneDoc } from './model';
 import type { PropDef } from './props';
 import type { CopperComposer, Playfield } from './frame';
+import type { RegisterField } from './regfield';
 
 /** Shared per-frame hardware resources that several nodes draw into. */
 export interface FrameFx {
@@ -17,6 +18,14 @@ export interface FrameFx {
   warn(code: string, text: string): void;
   /** Hardware sprite channels claimed this frame → name of the node using it. */
   sprites: Map<number, string>;
+  /** Sprite pairs (0–3) that go behind the playfield this frame (BPLCON2 PF2P). */
+  spritesBehind: Set<number>;
+  /** Per-line register values all controllers blend into; compiled into the copper list at the end. */
+  field: RegisterField;
+  /** Values scripts set on nodes this frame (node id → prop → value). They win over keys and behaviours. */
+  overrides: Map<string, Record<string, unknown>>;
+  /** Charge CPU cycles to the node running now. */
+  cpu(cycles: number): void;
 }
 
 /** What a node type sees while it runs at beam frame f. */
@@ -48,8 +57,11 @@ export interface NodeType {
   type: string;
   label: string;
   glyph: string;
-  /** Global (one per scene, e.g. Palette) or object (effects in the layer stack). */
-  kind: 'global' | 'object';
+  /** global: registers (one per scene: Palette, Display) · controller: drives registers per line (Cavalry style)
+   *  · object: sprite or bob · component: attached to a node (Unity style: scripts, playfield drawers). */
+  kind: 'global' | 'controller' | 'object' | 'component';
+  /** Components: node types it can attach to (omitted = any). */
+  attachTo?: string[];
   /** One line for the Add menu and the inspector. */
   desc: string;
   props: PropDef[];

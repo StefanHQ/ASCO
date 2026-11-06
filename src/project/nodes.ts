@@ -94,7 +94,10 @@ export function nodeContext(s: SceneDoc, n: NodeDoc, f: number, settings: Projec
     f,
     t: nt.tu / FPS,
     update: nt.update,
-    get: (p) => valueOnScreen(s, n, p, f, settings),
+    get: (p) => {
+      const o = fx?.overrides.get(n.id);
+      return (o && p in o ? o[p] : valueOnScreen(s, n, p, f, settings)) as never;
+    },
     animated: (p) => isAnimated(n, p),
     ticks: (p) => tickTime(effectiveTicks(s, n, p).ticks, f).update,
     at: (p, f2) => valueOnScreen(s, n, p, f2, settings),
@@ -137,7 +140,9 @@ export function createTestProject(): ProjectDoc {
     scenes: [{
       id: 'scene-1', name: 'Color anim', length: 250, updateEvery: 1,
       globals: [createNode('palette', 'palette'), createNode('display', 'display')],
+      controllers: [],
       objects: [],
+      components: [],
     }],
   };
 }
@@ -148,6 +153,29 @@ export function migrateProject(p: ProjectDoc): ProjectDoc {
   for (const s of p.scenes) {
     s.updateEvery = s.updateEvery || 1;
     s.objects = s.objects ?? [];
+    s.controllers = s.controllers ?? [];
+    s.components = s.components ?? [];
+    // v2 → v3: effects used to be objects. Controllers move to their stack; playfield drawers attach to Display.
+    const display = s.globals.find((n) => n.type === 'display');
+    for (const n of [...s.objects]) {
+      const T = NODE_TYPES[n.type];
+      if (!T || T.kind === 'object') continue;
+      s.objects = s.objects.filter((o) => o !== n);
+      if (T.kind === 'controller') {
+        if ('reg' in n.props) { n.props.target = `COLOR${String(n.props.reg).padStart(2, '0')}`; delete n.props.reg; }
+        if (n.type === 'gradient') {
+          if ('top' in n.props) { n.props.colorA = n.props.top; delete n.props.top; }
+          if ('bottom' in n.props) { n.props.colorB = n.props.bottom; delete n.props.bottom; }
+          if (n.tracks.top) { n.tracks.colorA = n.tracks.top; delete n.tracks.top; }
+          if (n.tracks.bottom) { n.tracks.colorB = n.tracks.bottom; delete n.tracks.bottom; }
+          if ('from' in n.props || 'to' in n.props) {
+            const from = Number(n.props.from ?? 0), to = Number(n.props.to ?? 256);
+            n.props.y = from; n.props.height = to - from; delete n.props.from; delete n.props.to;
+          }
+        }
+        s.controllers.push(n);
+      } else if (T.kind === 'component') { n.parent = display?.id ?? 'display'; s.components.push(n); }
+    }
     if (!s.globals.some((n) => n.type === 'palette')) s.globals.unshift(createNode('palette', 'palette'));
     if (!s.globals.some((n) => n.type === 'display')) s.globals.push(createNode('display', 'display'));
     for (const n of allNodes(s)) {

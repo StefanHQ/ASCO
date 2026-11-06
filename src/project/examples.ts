@@ -69,8 +69,18 @@ export function showcase(): ProjectDoc {
   }, { ticks: 2 });
   plasma.tracks.visible = hold([0, false], [200, true], [400, false]);
 
-  const sky = obj('gradient', 'sky', 'Copper sky', { top: '$002', bottom: '$C46', steps: 32 });
-  sky.tracks.bottom = hold([0, '$C46'], [400, '$36C']);
+  for (const c of [scroller, roto, stars, plasma]) c.parent = 'display';
+  const sky = obj('gradient', 'sky', 'Copper sky', { colorA: '$002', colorB: '$C46', steps: 32 });
+  sky.tracks.colorB = hold([0, '$C46'], [400, '$36C']);
+  // A second gradient ADDED on top of the sky, moving up and down: two controllers, one COLOR00 copper list.
+  const glow = obj('gradient', 'glow', 'Sun glow (add)', { blend: 'add', colorA: '$000', colorB: '$420', y: 60, height: 120, steps: 12 });
+  glow.behaviours = { y: [{ ...createBehaviour('oscillator', 'glow-y'), amplitude: 50, frequency: 0.15 }] };
+  // Part C: the whole playfield wobbles: a sine deformer on BPLCON1 (fine scroll), one copper MOVE per line.
+  const wobble = obj('sine', 'wobble', 'Wobble (BPLCON1)', { visible: false, target: 'BPLCON1', amplitude: 7, offset: 7, wavelength: 90, speed: 0.8 });
+  wobble.tracks.visible = hold([0, false], [400, true]);
+  // A script on the coin: Unity-style component driving its Y from code.
+  const bounce = obj('script', 'bounce', 'Bounce script', { code: "// abs(sin) = a bouncing ball\nset('y', 170 - 110 * Math.abs(Math.sin(t * 2.5)));" }, { parent: 'coin' });
+  coin.behaviours = { x: coin.behaviours!.x };
 
   return {
     name: 'ASCO showcase',
@@ -78,8 +88,9 @@ export function showcase(): ProjectDoc {
     scenes: [{
       id: 'showcase', name: 'Showcase', length: 600, updateEvery: 1,
       globals: [palette, display],
-      // index 0 = front
-      objects: [scroller, coin, snake, roto, stars, bars, plasma, sky],
+      controllers: [wobble, bars, glow, sky], // index 0 = top of the stack
+      objects: [coin, snake], // index 0 = front
+      components: [scroller, roto, stars, plasma, bounce], // attached by `parent`
     }],
   };
 }
