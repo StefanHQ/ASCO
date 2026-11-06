@@ -10,4 +10,18 @@ export interface Program {
   frame(api: HardwareAPI, t: number): void;
   /** Problems the program knows about that the hardware can't see (e.g. flicker below 50 fps). */
   warnings?(t: number): Warning[];
+  /** Who spent what in the last frame (per node). */
+  breakdown?(): CostLine[];
+}
+
+/** One line of the per-node budget: CPU in 68000 cycles, the rest in colour clocks. */
+export interface CostLine {
+  id: string;
+  name: string;
+  glyph: string;
+  cpu: number;
+  blit: number;
+  copper: number;
+  /** Bitplane / sprite DMA owned by this node. */
+  dma: number;
 }

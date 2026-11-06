@@ -2,5 +2,8 @@ export * from './model';
 export * from './color';
 export * from './props';
 export * from './keys';
+export * from './behaviours';
 export * from './nodes';
 export * from './program';
+export * from './frame';
+export * from './costs';

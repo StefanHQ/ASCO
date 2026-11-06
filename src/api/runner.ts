@@ -4,12 +4,13 @@ import { FB_H, FB_W } from '../core/constants';
 import { OCS, newStats } from '../core/ocs';
 import { budget, warnings, type Budget, type Warning } from '../core/budget';
 import { HardwareAPI } from './api';
-import type { Program } from './program';
+import type { CostLine, Program } from './program';
 
 export interface FrameResult {
   frame: number;
   budget: Budget;
   warnings: Warning[];
+  breakdown: CostLine[];
 }
 
 export class Runner {
@@ -43,7 +44,12 @@ export class Runner {
     this.regs.set(m.R);
     m.render(this.fb, this.layers);
     const b = budget(m.st);
-    this.last = { frame: t, budget: b, warnings: [...warnings(m, b), ...(this.program?.warnings?.(t) ?? [])] };
+    this.last = {
+      frame: t,
+      budget: b,
+      warnings: [...warnings(m, b), ...(this.program?.warnings?.(t) ?? [])],
+      breakdown: this.program?.breakdown?.() ?? [],
+    };
     return this.last;
   }
 }

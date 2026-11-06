@@ -1,7 +1,8 @@
 /* Project data: what the user builds. Plain JSON, so it can be saved, diffed and edited by an AGENT.
- * Hierarchy: Project › Scene › Globals › Palette (node) › col00…col31 (properties) */
+ * Hierarchy: Project › Scene › Globals (Palette, Display) + Objects (effects, layer stack) › properties */
 
 import type { Json } from './props';
+import type { BehaviourDoc } from './behaviours';
 
 export const FPS = 50; // PAL
 
@@ -34,6 +35,8 @@ export interface NodeDoc {
   ticks?: number;
   /** Ticks per property track. Omitted = inherit from the node. */
   trackTicks?: Record<string, number>;
+  /** Behaviours (Cavalry style) per property, applied after keys. */
+  behaviours?: Record<string, BehaviourDoc[]>;
 }
 
 /** Ticks options for nodes and tracks (VBLs per update). The scene rate also allows 3 (16.7 fps). */
@@ -50,8 +53,10 @@ export interface SceneDoc {
   /** Scene rate (the main loop): every Nth vertical blank (1 = 50 fps, 2 = 25, 3 = 16.7, 4 = 12.5).
    *  The default ticks for everything in the scene; nodes and tracks can override it. */
   updateEvery: number;
-  /** Scene-level hardware resources shared by everything on screen (e.g. the palette). */
+  /** Scene-level hardware resources shared by everything on screen (palette, display). */
   globals: NodeDoc[];
+  /** Effects and objects, a layer stack: index 0 is the front (drawn last), like After Effects. */
+  objects: NodeDoc[];
 }
 
 export interface ProjectSettings {
@@ -78,4 +83,6 @@ export function splitPath(p: PropPath): [string, string] {
   return [p.slice(0, i), p.slice(i + 1)];
 }
 
-export const findNode = (s: SceneDoc, id: string) => s.globals.find((n) => n.id === id);
+export const allNodes = (s: SceneDoc): NodeDoc[] => [...s.globals, ...(s.objects ?? [])];
+export const findNode = (s: SceneDoc, id: string) => allNodes(s).find((n) => n.id === id);
+export const isGlobal = (s: SceneDoc, id: string) => s.globals.some((n) => n.id === id);

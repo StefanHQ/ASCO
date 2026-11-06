@@ -82,6 +82,13 @@ export class HardwareAPI {
     try { fn(); } finally { this.charging = c; }
   }
 
+  /** Charge blitter time for work the simulator does in software (colour clocks). */
+  blitCost(cc: number) {
+    if (!this.charging || cc <= 0) return;
+    this.m.st.blitCC += cc;
+    this.m.st.blits++;
+  }
+
   /** Charge CPU work that has no register side effect (maths, table lookups). In 68000 cycles. */
   cpu(cycles: number) {
     if (this.charging) this.m.st.cpu += cycles;
