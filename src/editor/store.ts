@@ -2,13 +2,20 @@
  * and the AGENT can later call the same functions (and undo/redo can hook in). */
 
 import { create } from 'zustand';
-import { DEFAULT_SETTINGS, findNode, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
+import { DEFAULT_SETTINGS, findNode, isGlobal, propPath, splitPath, type Ease, type Interp, type Key, type ProjectDoc, type ProjectSettings, type PropPath, type SceneDoc } from '../project/model';
 import type { Json } from '../project/props';
 import { PROP_TYPES } from '../project/props';
 import { keyAt, moveKey, removeKey, setEase, setInterp, upsertKey } from '../project/keys';
-import { createTestProject, isAnimated, propDef, propValue } from '../project/nodes';
+import { createNode, createTestProject, hasKeys, migrateProject, newNodeId, NODE_TYPES, propDef, propValue } from '../project/nodes';
+import { createBehaviour, type BehaviourDoc, type BehaviourType } from '../project/behaviours';
 import { sceneProgram } from '../project/program';
+import { EXAMPLES } from '../project/examples';
 import { engine } from './engine';
+
+const AUTOSAVE_KEY = 'asco.project.v2';
+const HISTORY_MAX = 200;
+/** Edits with the same key within this time merge into one undo step (slider drags, typing). */
+const COALESCE_MS = 800;
 
 export type Selection =
   | { kind: 'project' }
@@ -72,6 +79,32 @@ interface EditorState {
   setNodeTicks(id: string, ticks: number | null): void;
   /** Track ticks; null = inherit from the node. */
   setTrackTicks(path: PropPath, ticks: number | null): void;
+
+  // ---- objects (layer stack) ----
+  /** Add an effect object in front of everything; returns its id. */
+  addObject(type: string): string;
+  deleteNode(id: string): void;
+  duplicateNode(id: string): void;
+  /** Move an object in the layer stack: -1 = towards the front, +1 = towards the back. */
+  moveNode(id: string, dir: -1 | 1): void;
+
+  // ---- behaviours ----
+  addBehaviour(path: PropPath, type: BehaviourType): void;
+  updateBehaviour(path: PropPath, id: string, patch: Partial<BehaviourDoc>): void;
+  removeBehaviour(path: PropPath, id: string): void;
+
+  // ---- history + files ----
+  canUndo: boolean;
+  canRedo: boolean;
+  undo(): void;
+  redo(): void;
+  /** Replace the whole project (open / import / example). Clears undo history. */
+  loadProject(p: ProjectDoc): void;
+  newProject(): void;
+  openExample(name: string): void;
+  /** Parse, check and load project JSON. Throws a readable error if it isn't a project. */
+  importJson(text: string): void;
+  exportJson(): string;
 }
 
 export const scene = (s: { project: ProjectDoc }): SceneDoc => s.project.scenes[0];
@@ -95,22 +128,59 @@ function jsonAt(s: SceneDoc, path: PropPath, f: number): Json {
   return T.serialize(propValue(n, prop, f, f, false) as never);
 }
 
+const undoStack: ProjectDoc[] = [];
+const redoStack: ProjectDoc[] = [];
+let lastEdit = { key: '', at: 0 };
+
+/** Load the autosaved project, if there is one and it reads. */
+function initialProject(): ProjectDoc {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (raw) return migrateProject(JSON.parse(raw));
+  } catch { /* no storage or bad data: start fresh */ }
+  return EXAMPLES.showcase();
+}
+
+/** Selection still valid in this project? Else fall back to the scene. */
+function validSel(p: ProjectDoc, sel: Selection): Selection {
+  if (sel.kind !== 'node') return sel;
+  return findNode(p.scenes[0], sel.id) ? sel : { kind: 'scene' };
+}
+
 export const useEditor = create<EditorState>((set, get) => {
-  /** Apply an edit to a copy of the project, then rebuild the simulation. */
-  const edit = (fn: (s: SceneDoc, p: ProjectDoc) => void) => {
-    const p = structuredClone(get().project);
+  /** Apply an edit to a copy of the project, then rebuild the simulation.
+   *  key: edits with the same key in quick succession share one undo step. */
+  const edit = (fn: (s: SceneDoc, p: ProjectDoc) => void, key = '') => {
+    const before = get().project;
+    const p = structuredClone(before);
     fn(p.scenes[0], p);
-    set({ project: p });
+    const now = Date.now();
+    if (!(key && key === lastEdit.key && now - lastEdit.at < COALESCE_MS)) {
+      undoStack.push(before);
+      if (undoStack.length > HISTORY_MAX) undoStack.shift();
+    }
+    lastEdit = { key, at: now };
+    redoStack.length = 0;
+    set({ project: p, canUndo: true, canRedo: false });
+    engine.length = p.scenes[0].length;
+    engine.rebuild();
+  };
+  /** Swap in a project from history. */
+  const restore = (p: ProjectDoc) => {
+    lastEdit = { key: '', at: 0 };
+    set((st) => ({ project: p, sel: validSel(p, st.sel), selKey: null, canUndo: undoStack.length > 0, canRedo: redoStack.length > 0 }));
     engine.length = p.scenes[0].length;
     engine.rebuild();
   };
 
   return {
-    project: createTestProject(),
-    sel: { kind: 'node', id: 'palette', prop: 'col00' },
+    project: initialProject(),
+    canUndo: false,
+    canRedo: false,
+    sel: { kind: 'scene' },
     selKey: null,
     clipboard: null,
-    expanded: { project: true, scene: true, globals: true, palette: true },
+    expanded: { project: true, scene: true, globals: true, objects: true },
     frame: 0,
     playing: false,
     copSpeed: 1,
@@ -144,9 +214,9 @@ export const useEditor = create<EditorState>((set, get) => {
     },
     setZoom(ppf) { set({ ppf: Math.max(0.5, Math.min(24, ppf)) }); },
 
-    setProjectName(name) { edit((_, p) => { p.name = name; }); },
-    setSceneName(name) { edit((s) => { s.name = name; }); },
-    setNodeName(id, name) { edit((s) => { const n = findNode(s, id); if (n) n.name = name; }); },
+    setProjectName(name) { edit((_, p) => { p.name = name; }, 'pname'); },
+    setSceneName(name) { edit((s) => { s.name = name; }, 'sname'); },
+    setNodeName(id, name) { edit((s) => { const n = findNode(s, id); if (n) n.name = name; }, `name:${id}`); },
     setLength(frames) {
       edit((s) => { s.length = Math.max(10, Math.min(15000, Math.round(frames))); });
       if (engine.frame >= engine.length) engine.seek(engine.length - 1);
@@ -156,9 +226,9 @@ export const useEditor = create<EditorState>((set, get) => {
       const f = get().frame;
       edit((s) => {
         const { n, prop } = nodeOf(s, path);
-        if (isAnimated(n, prop)) n.tracks[prop] = upsertKey(n.tracks[prop], f, value);
+        if (hasKeys(n, prop)) n.tracks[prop] = upsertKey(n.tracks[prop], f, value);
         else n.props[prop] = value;
-      });
+      }, `prop:${path}:${f}`);
     },
     toggleKey(path) {
       const f = get().frame;
@@ -238,6 +308,119 @@ export const useEditor = create<EditorState>((set, get) => {
       });
     },
     setFlickerBelow50(v) { edit((_, p) => { p.settings = { ...p.settings, flickerBelow50fps: v } as ProjectSettings; }); },
+
+    // ---- objects ----
+    addObject(type) {
+      const T = NODE_TYPES[type];
+      const id = newNodeId(scene(get()), type);
+      edit((s) => {
+        s.objects.unshift(createNode(type, id, T.label));
+        // Playfield effects need bitplanes: switch the display on if it is copper-only.
+        const needsPlanes = ['roto', 'scroller', 'stars'].includes(type);
+        const d = s.globals.find((n) => n.type === 'display');
+        if (needsPlanes && d && !hasKeys(d, 'planes') && Number(d.props.planes) === 0) d.props.planes = 4;
+      });
+      set((st) => ({ sel: { kind: 'node', id }, selKey: null, expanded: { ...st.expanded, objects: true } }));
+      return id;
+    },
+    deleteNode(id) {
+      if (isGlobal(scene(get()), id)) return; // palette and display are part of every scene
+      edit((s) => { s.objects = s.objects.filter((n) => n.id !== id); });
+      set({ sel: { kind: 'scene' }, selKey: null });
+    },
+    duplicateNode(id) {
+      const s0 = scene(get());
+      if (isGlobal(s0, id)) return;
+      const src = findNode(s0, id);
+      if (!src) return;
+      const nid = newNodeId(s0, src.type);
+      edit((s) => {
+        const i = s.objects.findIndex((n) => n.id === id);
+        const copy = structuredClone(s.objects[i]);
+        copy.id = nid;
+        copy.name = `${src.name} copy`;
+        s.objects.splice(i, 0, copy);
+      });
+      set({ sel: { kind: 'node', id: nid }, selKey: null });
+    },
+    moveNode(id, dir) {
+      edit((s) => {
+        const i = s.objects.findIndex((n) => n.id === id), j = i + dir;
+        if (i < 0 || j < 0 || j >= s.objects.length) return;
+        [s.objects[i], s.objects[j]] = [s.objects[j], s.objects[i]];
+      });
+    },
+
+    // ---- behaviours ----
+    addBehaviour(path, type) {
+      const bid = `b${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+      edit((s) => {
+        const { n, prop } = nodeOf(s, path);
+        const d = propDef(n, prop);
+        const b = createBehaviour(type, bid);
+        // Sensible default size: a quarter of the property's range.
+        if (d.min !== undefined && d.max !== undefined) b.amplitude = Math.round(((d.max - d.min) / 4) * 100) / 100 || 1;
+        n.behaviours = { ...(n.behaviours ?? {}), [prop]: [...(n.behaviours?.[prop] ?? []), b] };
+      });
+      const [id, prop] = splitPath(path);
+      set({ sel: { kind: 'node', id, prop } });
+    },
+    updateBehaviour(path, bid, patch) {
+      edit((s) => {
+        const { n, prop } = nodeOf(s, path);
+        n.behaviours![prop] = n.behaviours![prop].map((b) => (b.id === bid ? { ...b, ...patch } : b));
+      }, `beh:${path}:${bid}:${Object.keys(patch).join()}`);
+    },
+    removeBehaviour(path, bid) {
+      edit((s) => {
+        const { n, prop } = nodeOf(s, path);
+        const left = (n.behaviours?.[prop] ?? []).filter((b) => b.id !== bid);
+        if (left.length) n.behaviours![prop] = left;
+        else delete n.behaviours![prop];
+        if (n.behaviours && !Object.keys(n.behaviours).length) delete n.behaviours;
+      });
+    },
+
+    // ---- history + files ----
+    undo() {
+      const p = undoStack.pop();
+      if (!p) return;
+      redoStack.push(get().project);
+      restore(p);
+    },
+    redo() {
+      const p = redoStack.pop();
+      if (!p) return;
+      undoStack.push(get().project);
+      restore(p);
+    },
+    loadProject(p) {
+      const proj = migrateProject(structuredClone(p));
+      undoStack.length = 0;
+      redoStack.length = 0;
+      lastEdit = { key: '', at: 0 };
+      set({ project: proj, sel: { kind: 'scene' }, selKey: null, canUndo: false, canRedo: false });
+      engine.playing = false;
+      set({ playing: false });
+      engine.length = proj.scenes[0].length;
+      engine.frame = 0;
+      engine.setProgram(sceneProgram(() => get().project, proj.scenes[0].id));
+    },
+    newProject() { get().loadProject(createTestProject()); },
+    openExample(name) {
+      const make = EXAMPLES[name];
+      if (make) get().loadProject(make());
+    },
+    importJson(text) {
+      let p: ProjectDoc;
+      try { p = JSON.parse(text); } catch { throw new Error('This is not valid JSON.'); }
+      if (!p || !Array.isArray(p.scenes) || !p.scenes.length || !Array.isArray(p.scenes[0].globals))
+        throw new Error('This JSON is not an ASCO project (it needs "scenes" with "globals").');
+      for (const s of p.scenes) for (const n of [...s.globals, ...(s.objects ?? [])])
+        if (!NODE_TYPES[n.type]) throw new Error(`Unknown node type "${n.type}" in "${n.name}".`);
+      get().loadProject(p);
+    },
+    exportJson() { return JSON.stringify(get().project, null, 2); },
   };
 });
 
@@ -254,3 +437,13 @@ export function useFrame() {
   useEditor((s) => s.tick);
   return engine.runner;
 }
+
+// Autosave the project (per browser), so a reload doesn't lose work.
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+useEditor.subscribe((st, prev) => {
+  if (st.project === prev.project) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(AUTOSAVE_KEY, JSON.stringify(st.project)); } catch { /* storage blocked: no autosave */ }
+  }, 500);
+});

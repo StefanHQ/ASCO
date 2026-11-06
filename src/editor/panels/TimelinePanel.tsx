@@ -1,30 +1,61 @@
 /* Timeline: React for the toolbar and the row names, canvas for the ruler and the tracks. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { findNode, FPS, fpsLabel, propPath, TICK_OPTIONS, type NodeDoc, type SceneDoc } from '../../project/model';
+import { allNodes, findNode, FPS, fpsLabel, propPath, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
-import { effectiveTicks, isAnimated, nodeTicks, nodeType, valueOnScreen } from '../../project/nodes';
+import { activeBehaviours, effectiveTicks, isAnimated, nodeTicks, nodeType, propDef, valueOnScreen } from '../../project/nodes';
+import { PROP_TYPES, type PropDef } from '../../project/props';
 import { openMenu, shortcut, type MenuItem } from '../ContextMenu';
 import type { Color } from '../../project/color';
 import { scene, settingsSel, useEditor, type KeyRef, type Selection } from '../store';
-import type { Ease } from '../../project/model';
+import type { Ease, ProjectSettings } from '../../project/model';
+import { nodeMenu, propMenu, ticksMenu } from '../menus';
 
 const EASE_MENU: [Ease, string][] = [['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['inout', 'Ease in-out']];
 
-/** Ticks submenu for a property track: Inherit (from the node) or its own rate. */
-export function ticksMenu(s: SceneDoc, nodeId: string, prop: string): MenuItem {
-  const st = useEditor.getState();
-  const n = findNode(s, nodeId)!;
-  const own = n.trackTicks?.[prop];
-  const path = propPath(nodeId, prop);
-  return {
-    label: 'Ticks',
-    submenu: [
-      { label: `Inherit (${fpsLabel(nodeTicks(s, n))} fps)`, checked: !own, onSelect: () => st.setTrackTicks(path, null) },
-      { label: '', separator: true },
-      ...TICK_OPTIONS.map(([t, l]): MenuItem => ({ label: `${l} (${fpsLabel(t)} fps)`, checked: own === t, onSelect: () => st.setTrackTicks(path, t) })),
-    ],
-  };
+/** Draw a property's value over time inside a track row: colour strip, number curve, or on/off bar. */
+function drawValue(ctx: CanvasRenderingContext2D, s: SceneDoc, n: NodeDoc, d: PropDef, cy: number, fx: (f: number) => number, ppf: number, settings: ProjectSettings, accent: string) {
+  const stepF = Math.max(1, Math.ceil(1 / ppf));
+  const at = (f: number) => valueOnScreen(s, n, d.key, f, settings);
+  if (d.type === 'color') {
+    for (let f = 0; f < s.length; f += stepF) {
+      ctx.fillStyle = (at(f) as Color).css;
+      ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 4, ppf * stepF + 0.6, 8);
+    }
+    ctx.strokeStyle = 'rgba(0,0,0,.6)';
+    ctx.strokeRect(fx(0) - ppf / 2 + 0.5, cy - 4.5, (s.length - 1) * ppf + ppf, 9);
+    return;
+  }
+  if (d.type === 'number') {
+    const vals: number[] = [];
+    for (let f = 0; f < s.length; f += stepF) vals.push(at(f) as number);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+    const H = 14;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    vals.forEach((v, i) => {
+      const x = fx(i * stepF), y = cy + H / 2 - ((v - lo) / (hi - lo)) * H;
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    });
+    ctx.stroke();
+    ctx.lineWidth = 1;
+    return;
+  }
+  if (d.type === 'bool') {
+    ctx.fillStyle = accent;
+    for (let f = 0; f < s.length; f += stepF) if (at(f)) ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 3, ppf * stepF + 0.6, 6);
+    return;
+  }
+  // enum / text: a thin band that changes shade at each new value
+  let prev: unknown = undefined, shade = 0;
+  for (let f = 0; f < s.length; f += stepF) {
+    const v = at(f);
+    if (v !== prev) { shade = (shade + 1) % 2; prev = v; }
+    ctx.fillStyle = shade ? 'rgba(157,180,216,.55)' : 'rgba(157,180,216,.3)';
+    ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 3, ppf * stepF + 0.6, 6);
+  }
 }
 
 const ROW = 22, RUL = 26, X0 = 14, NAMEW = 190, KEY_HIT = 6;
@@ -41,7 +72,7 @@ interface TRow {
 /** Each node, then its animated properties, plus the property being edited. */
 function buildRows(s: SceneDoc, sel: Selection): TRow[] {
   const rows: TRow[] = [];
-  for (const n of s.globals) {
+  for (const n of allNodes(s)) {
     rows.push({ id: n.id, kind: 'node', label: n.name, nodeId: n.id });
     for (const d of nodeType(n).props) {
       const focused = sel.kind === 'node' && sel.id === n.id && sel.prop === d.key;
@@ -59,7 +90,7 @@ function colors() {
   if (C) return C;
   const st = getComputedStyle(document.documentElement);
   const g = (n: string) => st.getPropertyValue(n).trim();
-  C = { panel: g('--panel'), panel2: g('--panel-2'), line: g('--line'), fg: g('--fg'), muted: g('--muted'), dim: g('--dim'), copper: g('--copper'), key: g('--key'), sel: g('--sel') };
+  C = { panel: g('--panel'), panel2: g('--panel-2'), line: g('--line'), fg: g('--fg'), muted: g('--muted'), dim: g('--dim'), copper: g('--copper'), key: g('--key'), sel: g('--sel'), prop: g('--prop') };
   return C;
 }
 
@@ -177,15 +208,9 @@ export function TimelinePanel() {
         return;
       }
       const keys = n.tracks[r.prop!];
+      // The value over time, frame by frame, as the Amiga will show it (keys + behaviours + ticks).
+      if (isAnimated(n, r.prop!)) drawValue(ctx, s, n, propDef(n, r.prop!), cy, fx, ppf, fl, c.prop);
       if (keys?.length) {
-        // colour strip: the value over time, frame by frame, as the Amiga will show it
-        const stepF = Math.max(1, Math.ceil(1 / ppf));
-        for (let f = 0; f < s.length; f += stepF) {
-          ctx.fillStyle = valueOnScreen<Color>(s, n, r.prop!, f, fl).css;
-          ctx.fillRect(fx(f) - (ppf * stepF) / 2, cy - 4, ppf * stepF + 0.6, 8);
-        }
-        ctx.strokeStyle = 'rgba(0,0,0,.6)';
-        ctx.strokeRect(fx(0) - ppf / 2 + 0.5, cy - 4.5, (s.length - 1) * ppf + ppf, 9);
         for (const key of keys) {
           const isSel = selKey?.path === r.path && selKey?.f === key.f;
           diamond(fx(key.f), cy, isSel ? 6.5 : 5, isSel ? c.fg : c.key, isSel ? c.key : '#1d1503');
@@ -336,36 +361,42 @@ export function TimelinePanel() {
 
 function NameRow({ r, s, frame, sel }: { r: TRow; s: SceneDoc; frame: number; sel: Selection }) {
   const st = useEditor.getState();
+  const settings = useEditor(settingsSel);
   const n: NodeDoc = findNode(s, r.nodeId)!;
   if (r.kind === 'node') {
     const active = sel.kind === 'node' && sel.id === n.id && !sel.prop;
     return (
-      <div className={`trow node${active ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id })}>
+      <div className={`trow node${active ? ' sel' : ''}`} onClick={() => st.select({ kind: 'node', id: n.id })}
+        onContextMenu={(e) => { e.preventDefault(); st.select({ kind: 'node', id: n.id }); openMenu(e.clientX, e.clientY, nodeMenu(s, n)); }}>
         <span className="glyph">{nodeType(n).glyph}</span><span className="tname">{r.label}</span>
         <RateBadge ticks={nodeTicks(s, n)} own={!!n.ticks} />
       </div>
     );
   }
-  const v = valueOnScreen<Color>(s, n, r.prop!, frame, settingsSel(useEditor.getState()));
-  const animated = isAnimated(n, r.prop!);
+  const d = propDef(n, r.prop!);
+  const v = valueOnScreen(s, n, r.prop!, frame, settings);
+  const keyed = (n.tracks[r.prop!]?.length ?? 0) > 0;
   const onKey = !!keyAt(n.tracks[r.prop!], frame);
   const tk = effectiveTicks(s, n, r.prop!);
   return (
     <div
       className={`trow prop${isFocused(r, sel) ? ' sel' : ''}`}
       onClick={() => st.select({ kind: 'node', id: n.id, prop: r.prop })}
-      onContextMenu={(e) => { e.preventDefault(); st.select({ kind: 'node', id: n.id, prop: r.prop }); openMenu(e.clientX, e.clientY, [ticksMenu(s, n.id, r.prop!)]); }}
+      onContextMenu={(e) => { e.preventDefault(); st.select({ kind: 'node', id: n.id, prop: r.prop }); openMenu(e.clientX, e.clientY, propMenu(s, n, d)); }}
     >
-      <button
-        className={`kbtn${animated ? ' track' : ''}${onKey ? ' on' : ''}`}
-        onClick={(e) => { e.stopPropagation(); st.toggleKey(r.path!); }}
-        aria-label={`Toggle key for ${r.label}`}
-        title={onKey ? 'Remove the key at the playhead' : 'Add a key at the playhead'}
-      />
-      <i className="chip" style={{ background: v.css }} />
+      {d.animatable ? (
+        <button
+          className={`kbtn${keyed ? ' track' : ''}${onKey ? ' on' : ''}`}
+          onClick={(e) => { e.stopPropagation(); st.toggleKey(r.path!); }}
+          aria-label={`Toggle key for ${r.label}`}
+          title={onKey ? 'Remove the key at the playhead' : 'Add a key at the playhead'}
+        />
+      ) : <span style={{ width: 18 }} />}
+      {d.type === 'color' && <i className="chip" style={{ background: (v as Color).css }} />}
       <span className="tname pname">{r.label}</span>
+      {activeBehaviours(n, r.prop!).length > 0 && <span className="bdot" title="Behaviour">~</span>}
       <RateBadge ticks={tk.ticks} own={tk.from === 'track'} />
-      <span className="nv">{v.hex}</span>
+      <span className="nv">{d.type === 'color' ? (v as Color).hex : d.type === 'text' ? '…' : PROP_TYPES[d.type].format(v as never)}</span>
     </div>
   );
 }

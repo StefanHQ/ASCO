@@ -1,5 +1,6 @@
 import { BUDGET_PARTS } from '../../core/budget';
-import { useFrame } from '../store';
+import { FRAME_CC } from '../../core/constants';
+import { useEditor, useFrame } from '../store';
 
 const SCALE = 150; // bar shows 0–150 %, with a mark at 100 %
 const VERDICT = { ok: ['ok', 'Fits an A500'], tight: ['warn', 'Tight on an A500'], over: ['bad', 'Over A500 budget'] } as const;
@@ -36,6 +37,24 @@ export function BudgetPanel() {
             </div>
           ))}
         </div>
+      </div>
+      <div className="sec">
+        <h3>Per node <em>who spends the frame</em></h3>
+        <ul className="nodecost">
+          {res.breakdown
+            .map((l) => ({ ...l, pct: ((l.cpu / 2 + l.blit + l.copper + l.dma) / FRAME_CC) * 100 }))
+            .filter((l) => l.pct >= 0.05)
+            .sort((a, b) => b.pct - a.pct)
+            .map((l) => (
+              <li key={l.id} onClick={() => useEditor.getState().select({ kind: 'node', id: l.id })} title={`CPU ${Math.round(l.cpu)} cycles · blitter ${Math.round(l.blit)} cc · copper ${l.copper} cc · DMA ${l.dma} cc`}>
+                <span className="glyph">{l.glyph}</span>
+                <span className="nm">{l.name}</span>
+                <span className="bar"><i style={{ width: `${Math.min(100, l.pct)}%` }} /></span>
+                <span className="mono">{l.pct.toFixed(1)}%</span>
+              </li>
+            ))}
+          {!res.breakdown.some((l) => (l.cpu / 2 + l.blit + l.copper + l.dma) / FRAME_CC >= 0.0005) && <li className="none">Nothing costs anything this frame (all static).</li>}
+        </ul>
       </div>
       <div className="sec">
         <h3>Real-hardware check <em>{issues ? `${issues} issue${issues > 1 ? 's' : ''}` : 'clean'}</em></h3>

@@ -55,13 +55,13 @@ export function tickTime(ticks: number, f: number) {
 
 /** Typed value of a property at frame f: keys (or static value), then behaviours, then the type's limits.
  *  tick = update number (flicker); flicker = false plays flicker keys as normal. */
-export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f, flicker = true): T {
+export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick = f, flicker = true, behaviours = true): T {
   const d = propDef(n, prop);
   const T = PROP_TYPES[d.type];
   const fallback = T.parse(n.props[prop] ?? d.default);
   let v = sample(n.tracks[prop], f, fallback, T.parse, T.lerp as (a: unknown, b: unknown, t: number, d?: number) => typeof fallback, tick, flicker) as unknown;
   if (d.type === 'number') {
-    let x = applyBehaviours(n.behaviours?.[prop], v as number, f / FPS);
+    let x = behaviours ? applyBehaviours(n.behaviours?.[prop], v as number, f / FPS) : (v as number);
     if (d.min !== undefined && x < d.min) x = d.min;
     if (d.max !== undefined && x > d.max) x = d.max;
     if (d.int) x = Math.round(x);
@@ -74,6 +74,9 @@ export function propValue<T = unknown>(n: NodeDoc, prop: string, f: number, tick
 export function flickerOn(s: SceneDoc, n: NodeDoc, prop: string, settings: ProjectSettings = DEFAULT_SETTINGS) {
   return effectiveTicks(s, n, prop).ticks === 1 || settings.flickerBelow50fps !== 'off';
 }
+
+/** The keyed / static value before behaviours (what the inspector edits). */
+export const baseValue = <T = unknown>(n: NodeDoc, prop: string, f: number): T => propValue<T>(n, prop, f, f, false, false);
 
 /** What the screen shows for a property at frame f, with its own update rate applied. */
 export function valueOnScreen<T = unknown>(s: SceneDoc, n: NodeDoc, prop: string, f: number, settings: ProjectSettings = DEFAULT_SETTINGS): T {
