@@ -14,11 +14,12 @@ export interface Track<T> { kind: Kind; value: T; keys: Key<T>[]; }
 
 export function track<T>(kind: Kind, value: T): Track<T> { return { kind, value, keys: [] }; }
 
+// cubic curves, as in the v2 editor
 const EASE_FN: Record<Ease, (u: number) => number> = {
     linear: u => u,
-    in: u => u * u,
-    out: u => 1 - (1 - u) * (1 - u),
-    inOut: u => u * u * (3 - 2 * u),
+    in: u => u * u * u,
+    out: u => 1 - (1 - u) ** 3,
+    inOut: u => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2),
     hold: () => 0,
 };
 
@@ -49,12 +50,23 @@ export function valueAt<T>(tr: Track<T>, t: number): T {
 
 export function keyAt<T>(tr: Track<T>, t: number): Key<T> | undefined { return tr.keys.find(k => k.t === t); }
 
-/** Sets (or replaces) the key at frame t. */
+/** Sets (or replaces) the key at frame t. A new key takes the easing of the key before it. */
 export function setKey<T>(tr: Track<T>, t: number, v: T): void {
     const k = keyAt(tr, t);
     if (k) { k.v = v; return; }
-    tr.keys.push({ t, v, ease: tr.kind === 'img' ? 'hold' : 'linear' });
+    let ease: Ease = tr.kind === 'img' ? 'hold' : 'linear';
+    if (tr.kind !== 'img') for (const q of tr.keys) if (q.t < t) ease = q.ease;
+    tr.keys.push({ t, v, ease });
     tr.keys.sort((a, b) => a.t - b.t);
+}
+
+/** Retimes a key. False if another key already sits on the target frame. */
+export function moveKey<T>(tr: Track<T>, from: number, to: number): boolean {
+    const k = keyAt(tr, from);
+    if (!k || (from !== to && keyAt(tr, to))) return false;
+    k.t = to;
+    tr.keys.sort((a, b) => a.t - b.t);
+    return true;
 }
 
 /** Removes the key at frame t; the last key's value becomes the static value. */

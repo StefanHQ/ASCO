@@ -5,6 +5,7 @@ import { Viewport } from './Viewport';
 import { Outliner } from './Outliner';
 import { Inspector } from './Inspector';
 import { Timeline } from './Timeline';
+import { ContextMenuHost } from './ContextMenu';
 
 declare const __BUILD_SHA__: string;
 declare const __BUILD_DATE__: string;
@@ -44,10 +45,11 @@ export function App() {
             </main>
             <Timeline />
             <footer className="statusbar">
-                <span>click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key</span>
+                <span>click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key · tracks: double-click adds a key, drag retimes, Del deletes, right-click for easing</span>
                 <span className="muted">{Eng.ui.status}</span>
             </footer>
             <footer className="infobar mono"><InfoLine /></footer>
+            <ContextMenuHost />
         </div>
     );
 }
