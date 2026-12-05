@@ -1,122 +1,111 @@
 # Amiga Creator Studio — Roadmap & decisions
 
-_Last updated: 2026-12-05_
+_Last updated: 2026-12-06_
 
 ## The goal in one line
 An "Amiga Game Maker": a **scene graph + timeline editor** that drives the **real (emulated) Amiga chipset** through the Amigo core, with god-mode extras drawn on top, and a path down to **real Amiga code** running in vAmiga and on real hardware.
 _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emulator first" below.)_
 
-## Status (2026-12-05)
-- **Three parts, three repos** (see "Architecture" below).
-- **vAmigaHook** (fork of vAmigaWeb, was vAmigaWebEd): JS access to the running Amiga: chip / slow / fast RAM, custom registers, a callback every frame in vertical blank, and a chip-state debug readout. Built by GitHub Actions, published on GitHub Pages.
-- **Amigo test 1 runs live** (ladder step 3): dual playfield with 6 bitplanes, copper bar, a 7-colour gouraud torus drawn by JS into playfield 1 (god blit), the same torus copied by the real blitter into playfield 2 (CPU-driven **11.8%** of the frame, copper-driven **8.9%**), and a 64×64 clock from 4 attached sprite pairs. The 68000 only runs a small host program.
-- Emulator fixes on the way, all in the fork: the register-change queue overflowed with many editor writes at once (8 → 256 entries); changes due at the same moment were applied newest-first (now in order); the service worker reloaded the page after each deploy.
-- **ASCO editor UI:** work in progress, not connected to Amigo yet.
-
-## Status (2026-11-06)
-- **V1 simulator:** done (repo StefanHQ/ASCO, PR #1 merged). Palette node, desktop UX, key menu, ticks on stacked branches (PRs #2, #3 open).
-- **V2 framework (branch `framework-v2`):** objects layer stack, copper compositor + shared playfield, effect nodes (copper gradient, raster bars, plasma, rotozoomer, sine scroller, starfield), moving objects (Sprite, Bobs), Cavalry-style behaviours (oscillator / noise), undo / redo, autosave, JSON, per-node A500 budget, 3-part showcase. Research: `claude/research-demos-motion-tools.md`.
-- **Open question:** name of the object group (Objects vs Layers, or split Objects / Effects).
+## Status (2026-12-06)
+- **Two repos.** StefanHQ/ASCO is the monorepo (editor, Amigo core, tests, docs, archive). StefanHQ/vAmigaHook is the emulator fork. The old Amigo repo is merged into ASCO and deleted (a zip backup is kept).
+- **Stack:** TypeScript (strict) + Vite for everything; React for the editor panels; plain TS for everything that runs per frame. Licence: GPL v3 (same as the emulator).
+- **Test pages** (`https://stefanhq.github.io/ASCO/tests/`, `index.html` is always the newest):
+  - **01-blits:** dual playfield, JS-drawn torus copied by the real blitter: CPU-driven **11.8%** of the frame, copper-driven **8.9%**; sprite clock; copper bar.
+  - **02-god-scrub:** tiny editor: select, drag, inspector, edit log, transport; **god scrubbing** (JS re-simulates from saved scene states, ~1 KB/s) and **real scrubbing** (emulator snapshots, ~11 MB each). God and real frames match.
+  - **03-sprite-keys** (newest): editor layout rebuilt in React: toolbar, outliner, viewport, inspector, timeline. Up to 8 hardware sprites (16 × 16, 3 colours) on 4 colour pairs; keyframe position, pair colours and image; easing; autokey; timeline tracks with colour strips. The viewport reads the emulator's picture straight from its memory (pixel-sharp zoom). Sprite cost on a real A500: close to 0% of the frame.
+- **Next:** a brute-force pass of features (placeholders welcome), then a design review and tighter specs from the product owner.
 
 ---
 
-## Architecture (2026-12-05)
+## Layers (2026-12-05), each talks only to the one below
 
-| Part | Repo | What it is |
-|---|---|---|
-| **ASCO** | StefanHQ/ASCO | The editor: timeline, scene graph, inspector, UI. Talks only to Amigo. |
-| **Amigo** | StefanHQ/ASCO, `amigo/` | Lean core, like a PICO-8 virtual console that outputs to vAmiga: base functions (blits, copper, palette, sprites, frame loop), the blit list and the host program. Usable without ASCO (headless, scripts, AI). |
-| **Amiga** | StefanHQ/vAmigaHook (public fork) | The emulator plus generic memory / register access. Knows nothing above it. |
+| Layer | Where | What it is | Comparable to |
+|---|---|---|---|
+| **ASCO editor** | ASCO `tests/` for now | UI: viewport overlays, inspector, outliner, timeline, transport. Scriptable (commands; MCP later). | the editor |
+| **AMega** | later | Scene graph, components, scripting on top of Amigo; distils a scene into god mode or real asm. | OpenGL / RenderWare |
+| **Amigo** | ASCO `amigo/` | Lean core: drives the emulated Amiga (registers, chip RAM, copper, blits, sprites, frame loop, picture readback) + the 68000 host program; a growing asm macro / module library. Usable headless (code, AI). | Vulkan |
+| **vAmigaHook** | StefanHQ/vAmigaHook | vAmigaWeb plus hooks: read and write the running Amiga's RAM and registers from JS, a callback every frame. Bundled into the ASCO site by the build. Knows nothing above it. | the hardware |
+| **vAmigaWeb / vAmiga** | upstream | The emulator (mithrendal / Dirk W. Hoffmann). | |
+
+**Naming:** `asm.*` = has a 68000 asm twin and runs on a real Amiga; `js.*` (god) = JS feeds it, no asm twin. Precalculated tables, copper lists and bitplanes are **data** (assets), not functions.
 
 **Emulator first:**
 - **Emulator** = the truth: picture, real cost (% of frame), real limits and quirks.
-- **Scene model** (in the editor / Amigo) = what the editor knows: positions, bounding boxes, picking, dragging, timeline. Clicking tests the scene model, not pixels. Dragging changes the next frame's copper list or sprite words.
-- **Overlays** = editor widgets and god-mode extras (e.g. more sprites than the hardware has), drawn on top of the emulator picture.
+- **Scene model** = what the editor knows: positions, bounding boxes, picking, dragging, keys. Clicking tests the scene model, not pixels.
+- **Overlays** = editor widgets and god-mode extras, drawn on top of the emulator picture.
 - **No separate chipset simulator** to build or maintain.
 
 ---
 
 ## Roadmap
 
-| Version | Goal | Done when… |
+| Step | Goal | State |
 |---|---|---|
-| **V1 Simulator** | The prototype, cleaned up: chip core as its own module, separate from the demo UI | Core runs without the demo page |
-| **V2 Control** | USER can make it do things | Same change works via **API** and via a **small UI** |
-| **V3 Export** | See the result in the vAmiga emulator | Same frame in sim and emulator |
+| **1 Monorepo** | Move Amigo and the tests into ASCO; archive the simulator and v2 editor | done |
+| **2 TS + Vite** | Port Amigo and the tests; ASCO README; GPL v3 | done |
+| **3 Clean up repos** | Amigo repo: issues moved to ASCO, repo deleted | done |
+| **4 UI rebuild from specs** | Editor rebuilt bit by bit (test 3 first) | in progress |
 
-_2026-12-05: V3's goal (see it in vAmiga) is reached a different way: the editor feeds the emulated Amiga live through Amigo (ladder step 3) instead of exporting asm first._
+Two tracks in parallel, switch when one is stuck:
+- **Path 1, build:** widget by widget from specs, on provisional design tokens (`tests/ui/tokens.css`).
+- **Path 2, learn:** a design system in Figma (tokens first, then base components); its values replace the token file. Not started yet.
 
-Approach: **prototype → learn → rebuild clean.** Rewriting is cheap with AI; locking in the wrong architecture early is expensive. Don't over-engineer.
-
-## Proof-of-concept use case: change the background colour
-Runs through every version:
-- **V1:** `COLOR00 = $0F00` → sim shows red
-- **V2:** colour picker *or* `palette.set(0, '#F00')`; keyframe it → colour fades over time
-- **V3:** export as copper list in asm (`dc.w $0180,$0F00`) + tiny startup code → assemble → run in vAmiga → same red
-
-When this round trip works, the pipeline is proven.
+Approach: **prototype → learn → rebuild clean.** Rewriting is cheap with AI; locking in the wrong architecture early is expensive.
 
 ---
 
-## Decisions 2026-12-05
-- **Emulator first** (see Architecture). ASCO's own simulator shrinks to a scene model; no second chipset to keep in sync with vAmiga.
-- **Amigo is its own repo:** a lean core usable headless (pure code or AI, no editor), which ASCO then uses (e.g. for scrubbing). Name: Amigo.
-- **Injection is for own projects only**, not for patching other people's running demos or games.
-- **Writes from JS:** custom registers (with real side effects), chip RAM (copper lists, bitplanes, sprites), slow / fast RAM (precalc tables, code). Writes happen once per frame in vertical blank; changes during the frame are the copper's job.
-- **Two kinds of blits, same blit list:** **god blits** (JS writes the pixels, free) and **real blits** (the real blitter, driven by the CPU host or by the copper, measured as % of the frame).
-- **Host program:** a floppy boot block that takes over from AROS, runs CPU blits at the top of each frame and writes beam lines to a status block. JS does all display setup. No exit; reset is the exit.
-- **Machine:** set by Amigo at every boot: ECS chipset, 2 MB chip, no slow RAM, 2 MB fast, 68000, AROS ROM (free). More chip RAM than an A500 makes prototyping easier; the editor should later warn about data above 512K.
-- **Asm is assembled outside the browser for now** (vasm in the GitHub build); an in-browser assembler later.
-- **Builds:** every repo builds on GitHub Actions and publishes to GitHub Pages; minutes per build is fine. Merging to `main` publishes. Fast local builds only when needed later.
-- **Debug readout:** `vAmigaHook.debug()` and the Debug button show the chip state the emulator really holds.
-- **Scrubbing:** later, via emulator saved states (e.g. one per second, then run forward). Instant jumps in a simulator would often be fake anyway, since real scenes keep state (double buffers, restored backgrounds).
-- **Backlog:** PR preview links (Netlify or Cloudflare Pages), Amigo issue #5. Possible because the emulator is bundled into Amigo's site (`emu/`).
+## Decisions 2026-12-05 / 06
+- **Monorepo** for ASCO + Amigo + tests; vAmigaHook stays its own repo (a clean, reusable fork: vAmigaWeb + hooks). Renamed from vAmigaWebEd; its JS API is `vAmigaHook`, its C exports `wasm_hook_*`.
+- **TS + Vite for everything; React for panels.** Per-frame work (writes into the Amiga, picture readback, canvas) stays in plain TS outside React, so React only redraws panels on changes.
+- **GPL v3** for ASCO, like the emulator it ships with.
+- **God mode first.** Asm is paused; scenes are fed by JS for now.
+- **Test pages:** `index.html` is always the newest test; older tests keep a numbered name (`01-blits`, `02-god-scrub`, `03-sprite-keys`). The toolbar shows test name · commit · date.
+- **Sprites and colours (test 3):** sprites 0+1, 2+3, 4+5, 6+7 share colours (COLOR17–19, 21–23, 25–27, 29–31). A sprite belongs to a pair (not keyable yet); colour keys belong to the pair, so sprites on one pair share them. Colour keys are per frame for now; per-line and mid-line colour keys later.
+- **Keys:** autokey (record button, red frame round the viewport). Without it, a change on a keyed property is "hot" (red outline) until keyed (diamond or K) and dropped when time moves. Keyed = yellow outline. New keys take the easing of the key before. Easing curves and key menu from the v2 editor.
+- **Viewport:** the emulator page runs underneath, covered; the picture is read from emulator memory and drawn pixel-sharp. Wheel zoom in whole steps (never below fit), right-drag pans, F fits. Click picks the top sprite, clicking again cycles below; drag moves, Shift snaps to the 8 px grid.
+- **Scrubbing:** god scrubbing (keys evaluated at time t, or JS re-simulation from saved scene states) is the default; real scrubbing (emulator snapshots) works and stays available.
+- **Way of working:** skills `stefan-wow` (all work), `general-coder`, `amiga-coder`; loaded via `CLAUDE.md` and the Project instructions. Brute-force passes with placeholders and Claude's own initiatives are welcome; design review and tight specs follow.
+- **Injection is for own projects only**, not for patching other people's demos or games.
+- **Machine:** set by Amigo at every boot: ECS chipset, 2 MB chip, no slow RAM, 2 MB fast, 68000, AROS ROM. The editor should later warn about data above 512K chip.
+- **Builds:** GitHub Actions on every PR; merging to `main` deploys to GitHub Pages. PR builds are not deployed, so live checks happen after the merge.
 
-## Decisions so far (2026-11-06)
-- **Simulator = virtual OCS.** _(Replaced 2026-12-05 by "Emulator first".)_ Real registers, chip RAM, copper, sprites, blitter, bitplanes (1–6, EHB, HAM6, dual playfield). God mode allowed; budget meter + warnings show what a real A500 can't do.
-- **Out of scope for now:** hires, interlace, audio, real 68000 emulation.
-- **Renderer split:** chip core → framebuffer (+ debug buffers) → separate presenter (Canvas now, WebGPU later if wanted).
-- **The ladder (how close to real hardware):**
-  1. Sim only
-  2. Emulator + sim stuff drawn "dumbly" on top (extra pass; COLOR00-as-transparent gives "behind" too)
-  3. Emulator does the hardware, editor feeds it data (assist, "Mega-CD style")
-  4. Amiga does it all (in emulator)
-  5. Real hardware
-- **No Denise injection** into vAmiga. Overlay pass is enough for prototyping.
-- **Levels = target settings, not conversions.** Like Unity platform import settings: each node has shared authoring params + per-target overrides + build settings. Non-destructive. Set by USER or AGENT.
-  - "Preview as target": bake locked target settings (e.g. 64×64 export size) back into the preview.
-- **Scene hierarchy:** Game/Demo → Scenes → Nodes → Components/Behaviours → Properties → Data (assets). Start simple, Godot-style, typed nodes for Amiga resources. Not full ECS yet.
+## Decisions so far (2026-11-06), still valid unless noted
+- **Out of scope for now:** hires, interlace, audio.
+- **The ladder (how close to real hardware):** 1 sim only · 2 emulator + sim drawn on top · 3 emulator does the hardware, editor feeds it data (**where we are**) · 4 Amiga does it all (in emulator) · 5 real hardware.
+- **Levels = target settings, not conversions** (like Unity platform import settings).
+- **Scene hierarchy:** Game/Demo → Scenes → Nodes → Components/Behaviours → Properties → Data (assets). Start simple, Godot-style.
 - **Everything is a command in the API.** UI, scripts and the AGENT all use the same commands → undo/redo and AI automation come for free.
-- **Measuring in the emulator:** "good enough values" at start; hand-tune nodes from them.
-- **Asynchronous update rates (ticks):** scene → node → track, Full 50 / Half 25 / Quarter 12.5. Work is charged only on tick frames.
-- **V2: simulate the pixels, charge the real cost.** _(2026-12-05: the emulator now measures the real cost; the cost table is only needed for god-mode work.)_ Effects compute pixels in JS; each charges what its real 68000 / blitter / copper technique would cost (one cost table, to calibrate against vAmiga in V3).
-- **V2: layer stack like After Effects** (top = front), one merged copper list, one shared playfield → bitplanes.
+- **Asynchronous update rates (ticks):** Full 50 / Half 25 / Quarter 12.5. Work is charged only on tick frames.
+- **Layer stack like After Effects** (top = front).
+- _(Replaced: "Simulator = virtual OCS" → emulator first; "simulate the pixels, charge the real cost" → the emulator measures the real cost.)_
 
 ## Open questions (decide by using it)
-- Line-based effects (e.g. sine line-scroll): node behaviour or scene/screen-level register effect?
-- Fixed node types vs components: settle after the first prototype.
+- Line-based effects (e.g. sine line-scroll): node behaviour or screen-level register effect?
+- Fixed node types vs components: settle after more prototypes.
 - Objects vs effects: one layer stack, or separate groups?
-- Licence: vAmiga is GPL (its CPU core, Moira, is MIT). Shipping a modified vAmiga likely makes the editor GPL too. Decide before V3. _(2026-12-05: the modified emulator lives in its own public fork; Amigo talks to it in the browser. Still to decide for ASCO and Amigo.)_
 
 ---
+
+## Backlog
+- PR preview links, so a PR can be tested live before merging (ASCO #8).
+- Automatic god / real compare of frames (ASCO #9).
+- Timeline: cut / copy / paste keys (ASCO #18).
+- Keys: Flicker interpolation, an ordered in-between shade over frames (ASCO #19).
+- Keyable sprite pair, for heavy copper scenes (later).
+- Per-line and mid-line colour keys (later).
+- Upstream PR to vAmiga for the SortedRingBuffer equal-key fix.
+- Scrubbing: settle to real snapshots when the scrubber rests.
+- The emulator's "newer version available" note.
 
 ## Where to work
 | Where | For |
 |---|---|
-| **claude.ai, this Project** | Thinking, decisions, specs, quick throwaway prototypes |
-| **Claude Code in VS Code** | Building the real thing (multi-file, runs code, shows diffs) |
-| **Git** | Version history; every step can be undone |
-
-Skip Cursor (extra tool and subscription, no real gain).
-
-## Next steps
-1. Define **way of working**: acceptance criteria, communication, dev process. Shared across all software projects.
-2. Review V2 (preview link below), decide the open questions, merge the PR chain.
-3. V3: export to vAmiga, calibrate the cost table.
+| **claude.ai, this Project** | Thinking, decisions, specs, and building (cloud sessions with the repos) |
+| **Git / GitHub** | Version history, PRs, builds, Pages |
 
 ## Links
-- Test 1 (live): https://stefanhq.github.io/ASCO/tests/
-- Test 2 (live): https://stefanhq.github.io/ASCO/tests/test2.html
+- Newest test (live): https://stefanhq.github.io/ASCO/tests/
+- Older tests: https://stefanhq.github.io/ASCO/tests/01-blits.html · https://stefanhq.github.io/ASCO/tests/02-god-scrub.html
 - vAmigaHook (live): https://stefanhq.github.io/vAmigaHook/
 - Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/vAmigaHook
 - V1 prototype (simulator): https://claude.ai/artifact/WU1p4KG4hMkoW73mbP74Ki
