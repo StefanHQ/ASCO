@@ -1,6 +1,7 @@
 // Built-in 16 x 16 sprite images. One colour index per pixel:
 // 0 = transparent, 1-3 = the pair's three sprite colours.
-export const SPRITE_SIZE = 16;
+export { SPRITE_SIZE } from '../../amigo/src/sprites';
+import { SPRITE_SIZE } from '../../amigo/src/sprites';
 export type ImgName = 'bubble' | 'checker';
 export const IMG_NAMES: ImgName[] = ['bubble', 'checker'];
 
@@ -23,18 +24,3 @@ export const IMAGES: Record<ImgName, Uint8Array> = {
     // 2 x 2 checker: four 8 x 8 squares in colours 1 and 2
     checker: make((x, y) => (((x >> 3) ^ (y >> 3)) & 1) ? 2 : 1),
 };
-
-// Sprite DMA data: per line two words, plane A (bit 0) and plane B (bit 1).
-export function spriteWords(img: Uint8Array): number[] {
-    const out: number[] = [];
-    for (let y = 0; y < SPRITE_SIZE; y++) {
-        let a = 0, b = 0;
-        for (let x = 0; x < SPRITE_SIZE; x++) {
-            const c = img[y * SPRITE_SIZE + x], bit = 0x8000 >> x;
-            if (c & 1) a |= bit;
-            if (c & 2) b |= bit;
-        }
-        out.push(a, b);
-    }
-    return out;
-}

@@ -1,9 +1,11 @@
 /*
- * Keyframe tracks. A track has a static value (no keys) or keys; its value at
- * frame t blends the two keys around t with the left key's easing.
- * Colours blend per 4-bit channel, positions are rounded to whole pixels,
- * images hold until the next key.
+ * Keyframe tracks (the editor's model). A track has a static value (no keys)
+ * or keys. Its value at frame t comes from Amigo's tween controller (integer
+ * maths, the same as the asm twin): colours blend per 4-bit channel,
+ * positions are whole pixels, images hold until the next key.
  */
+import { tweenNumber, tweenColour, tweenStep, EASE_IDS, type IntKey } from '../../amigo/src/tween';
+import { IMG_NAMES, type ImgName } from './images';
 export type Ease = 'linear' | 'in' | 'out' | 'inOut' | 'hold';
 export const EASES: Ease[] = ['linear', 'in', 'out', 'inOut', 'hold'];
 
@@ -14,38 +16,17 @@ export interface Track<T> { kind: Kind; value: T; keys: Key<T>[]; }
 
 export function track<T>(kind: Kind, value: T): Track<T> { return { kind, value, keys: [] }; }
 
-// cubic curves, as in the v2 editor
-const EASE_FN: Record<Ease, (u: number) => number> = {
-    linear: u => u,
-    in: u => u * u * u,
-    out: u => 1 - (1 - u) ** 3,
-    inOut: u => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2),
-    hold: () => 0,
-};
-
-function blend<T>(kind: Kind, a: T, b: T, u: number): T {
-    if (kind === 'img') return a;
-    if (kind === 'pos') {
-        const p = a as unknown as Pos, q = b as unknown as Pos;
-        return { x: Math.round(p.x + (q.x - p.x) * u), y: Math.round(p.y + (q.y - p.y) * u) } as unknown as T;
-    }
-    const c = a as unknown as number, d = b as unknown as number;
-    const ch = (s: number) => Math.round(((c >> s) & 15) + (((d >> s) & 15) - ((c >> s) & 15)) * u);
-    return ((ch(8) << 8) | (ch(4) << 4) | ch(0)) as unknown as T;
-}
+const ik = <T>(keys: Key<T>[], v: (x: T) => number): IntKey[] => keys.map(k => ({ t: k.t, v: v(k.v), ease: EASE_IDS[k.ease] }));
 
 export function valueAt<T>(tr: Track<T>, t: number): T {
     const k = tr.keys;
     if (!k.length) return tr.value;
-    if (t <= k[0].t) return k[0].v;
-    for (let i = 0; i < k.length - 1; i++) {
-        const a = k[i], b = k[i + 1];
-        if (t < b.t) {
-            const ease = tr.kind === 'img' ? 'hold' : a.ease;
-            return blend(tr.kind, a.v, b.v, EASE_FN[ease]((t - a.t) / (b.t - a.t)));
-        }
+    if (tr.kind === 'pos') {
+        const p = k as unknown as Key<Pos>[];
+        return { x: tweenNumber(ik(p, q => q.x), t), y: tweenNumber(ik(p, q => q.y), t) } as unknown as T;
     }
-    return k[k.length - 1].v;
+    if (tr.kind === 'colour') return tweenColour(ik(k as unknown as Key<number>[], c => c), t) as unknown as T;
+    return IMG_NAMES[tweenStep(ik(k as unknown as Key<ImgName>[], n => IMG_NAMES.indexOf(n)), t)] as unknown as T;
 }
 
 export function keyAt<T>(tr: Track<T>, t: number): Key<T> | undefined { return tr.keys.find(k => k.t === t); }
