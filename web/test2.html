@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 2</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; user-select: none; -webkit-user-select: none; }
+  header, footer { display: flex; gap: 16px; align-items: center; padding: 6px 10px; background: #222; }
+  header b { color: #fff; }
+  #log { color: #999; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #view { position: relative; flex: 1; background: #000; }
+  #view iframe, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  #inspector { width: 290px; background: #1a1a1a; border-left: 1px solid #333; padding: 8px 10px; overflow: auto; }
+  #inspector .head { color: #fff; font-weight: bold; margin: 10px 0 4px; }
+  #inspector .node { padding: 2px 6px; cursor: pointer; }
+  #inspector .node:hover { background: #2a2a2a; }
+  #inspector .node.sel { background: #ffd400; color: #000; }
+  #inspector .hint { color: #888; margin: 2px 0 6px; }
+  #inspector .field { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+  #inspector .prop { width: 60px; color: #7cf; }
+  #inspector input, #inspector select { flex: 1; font: inherit; background: #000; color: #fff; border: 1px solid #444; padding: 2px 4px; user-select: text; -webkit-user-select: text; }
+  #slider { flex: 1; }
+  #when { width: 70px; color: #fff; }
+  #numbers { color: #999; }
+</style>
+</head>
+<body>
+<header>
+  <b>Amigo test 2</b>
+  <span>tiny editor: click to select, drag the clock or the copper bar, scrub below</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <div id="view">
+    <iframe id="emu" title="vAmigaWebEd"></iframe>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div id="inspector"></div>
+</main>
+<footer>
+  <input id="slider" type="range" min="0" max="0" value="0" step="1">
+  <span id="when">-</span>
+</footer>
+<footer><span id="numbers"></span></footer>
+<script src="amigo.js"></script>
+<script src="test2.js"></script>
+<script>
+  const log = (s) => { document.getElementById('log').textContent = s; };
+  const frameEl = document.getElementById('emu');
+  Amigo.boot(frameEl, 'host.adf', log)
+    .then((w) => {
+      Test2.start(w, frameEl, {
+        overlay: document.getElementById('overlay'),
+        inspector: document.getElementById('inspector'),
+        slider: document.getElementById('slider'),
+        when: document.getElementById('when'),
+        numbers: document.getElementById('numbers'),
+      });
+      log('running');
+    })
+    .catch((e) => { log('ERROR ' + e.message); console.error(e); });
+</script>
+</body>
+</html>
