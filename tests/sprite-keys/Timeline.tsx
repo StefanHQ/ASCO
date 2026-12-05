@@ -48,6 +48,8 @@ export function Timeline() {
                 <button className="btn icon" disabled={off} title="One frame forward" onClick={() => { Eng.play(false); Eng.seek(T.t + 1); }}><Svg d={ICON.fwd} /></button>
                 <button className="btn icon" disabled={off} title="Go to the end" onClick={() => { Eng.play(false); Eng.seek(end); }}><Svg d={ICON.end} /></button>
                 <span className="gap" />
+                <button className={'btn icon rec' + (T.autokey ? ' on' : '')} title="Autokey: every change sets a key"
+                    onClick={() => Eng.setAutokey(!T.autokey)}><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="6" fill="currentColor" /></svg></button>
                 <button className={'btn icon' + (T.loop ? ' on' : '')} title="Loop the timeline" onClick={() => Eng.setLoop(!T.loop)}><Svg d={ICON.loop} /></button>
             </div>
             <div className="scrub">

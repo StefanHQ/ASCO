@@ -21,6 +21,14 @@ export function App() {
         Amigo.boot(iframe.current, 'host.adf', Eng.setStatus)
             .then((w) => { Eng.start(w); Eng.setStatus('running'); })
             .catch((e: Error) => { Eng.setStatus('ERROR ' + e.message); console.error(e); });
+        // K keys the selected sprite's changes (see Eng.keySelected)
+        const onKey = (e: KeyboardEvent) => {
+            const t = e.target as HTMLElement;
+            if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'k' || e.key === 'K') Eng.keySelected();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
     }, []);
     return (
         <div className="app">
@@ -36,7 +44,7 @@ export function App() {
             </main>
             <Timeline />
             <footer className="statusbar">
-                <span>tiny editor: add sprites in the outliner, select one to see it in the inspector</span>
+                <span>click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key</span>
                 <span className="muted">{Eng.ui.status}</span>
             </footer>
             <footer className="infobar mono"><InfoLine /></footer>
