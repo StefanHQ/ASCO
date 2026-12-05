@@ -26,11 +26,13 @@ jobs:
           make -C vasm CPU=m68k SYNTAX=mot -j"$(nproc)" > /dev/null
           vasm/vasmm68k_mot 2>&1 | head -1 || true
 
-      - name: Assemble host
+      - name: Assemble host and player
         run: |
           mkdir -p build public
           vasm/vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s
           node amigo/tools/mkadf.mjs build/host.bin public/host.adf
+          vasm/vasmm68k_mot -quiet -Fbin -m68000 -o public/player.bin amigo/asm/player.s
+          ls -l public/player.bin
 
       # The emulator goes into public/emu; Vite copies public/ as it is.
       - name: Bundle the emulator (vAmigaHook)

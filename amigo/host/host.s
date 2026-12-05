@@ -6,6 +6,7 @@
 ; from outside the frame:
 ;   - run the CPU blit list on the real blitter at the top of every frame
 ;   - write beam positions to the status block, so JS can show the cost
+;   - call a per-frame hook (e.g. the asm player) if JS set one, and time it
 ;
 ; Everything else (display setup, copper lists, bitmaps, palette) is written
 ; by Amigo's JS side through vAmigaHook.
@@ -23,7 +24,7 @@ INTENA      equ $09a
 INTREQ      equ $09c
 
 ; Fixed memory map (inside the first 512K of chip RAM, far from where the
-; OS loads the boot block). Must match MAP in web/amigo.js.
+; OS loads the boot block). Must match MAP and ST in amigo/src/amigo.ts.
 HOST_ADDR   equ $07f000         ; resident host code
 STATUS      equ $07f800         ; status block shared with JS
 STACK_TOP   equ $07f000         ; supervisor stack grows down from here
@@ -37,6 +38,9 @@ ST_START    equ 14              ; word  beam line when CPU blits started
 ST_END      equ 16              ; word  beam line when CPU blits finished
 ST_COPEND   equ 18              ; word  beam line of the copper's done signal
 ST_STARTAT  equ 20              ; word  JS: beam line to start CPU blits at
+ST_HOOK     equ 22              ; long  JS: per-frame routine to call (0 = none)
+ST_HSTART   equ 26              ; long  VPOSR:VHPOSR before the hook
+ST_HEND     equ 30              ; long  VPOSR:VHPOSR after the hook
 
 MAGIC       equ $414d474f       ; 'AMGO'
 
@@ -87,6 +91,7 @@ resident:   lea     STACK_TOP,sp
             clr.l   ST_START(a3)        ; ST_START + ST_END
             clr.w   ST_COPEND(a3)
             move.w  #2,ST_STARTAT(a3)
+            clr.l   ST_HOOK(a3)
             lea     level3(pc),a0
             move.l  a0,$6c.w
             move.w  #$7fff,INTREQ(a4)
@@ -114,7 +119,13 @@ level3:     movem.l d0-d2/a0-a4,-(sp)
             move.w  #$0020,INTREQ(a4)
             move.w  #$0020,INTREQ(a4)
             addq.l  #1,ST_FRAME(a3)
-            tst.w   ST_MODE(a3)
+            move.l  ST_HOOK(a3),d1      ; per-frame hook (the routine saves what it uses)
+            beq.s   .nohook
+            move.l  d1,a0
+            move.l  VPOSR(a4),ST_HSTART(a3)
+            jsr     (a0)
+            move.l  VPOSR(a4),ST_HEND(a3)
+.nohook:    tst.w   ST_MODE(a3)
             beq.s   .done
 .wait:      bsr.s   beamline            ; start at a fixed line, after JS
             cmp.w   ST_STARTAT(a3),d1   ; has written this frame's data
