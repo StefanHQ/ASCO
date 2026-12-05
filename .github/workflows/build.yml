@@ -20,8 +20,8 @@ jobs:
 
       - name: Build vasm (68000, Motorola syntax)
         run: |
-          curl -fsSL http://sun.hasenbraten.de/vasm/release/vasm.tar.gz -o vasm.tar.gz
-          tar xzf vasm.tar.gz
+          # The vasm site refuses GitHub runners, so build from a mirror of its source
+          git clone --depth 1 https://github.com/mbitsnbites/vasm-mirror.git vasm
           make -C vasm CPU=m68k SYNTAX=mot -j"$(nproc)" > /dev/null
           vasm/vasmm68k_mot 2>&1 | head -1 || true
 
