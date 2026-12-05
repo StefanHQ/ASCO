@@ -410,10 +410,18 @@ var Test2 = (function () {
         if (typeof W.render_frame === 'function') W.render_frame(performance.now());
     }
 
+    // Pausing always lands on the 4-frame grid: run forward the 1-3 frames to
+    // the next step. Paused edits go 2 frames back and are shown by rendering
+    // the paused frame again, which only works on a grid frame.
     function pause() {
         if (!playing) return;
         playing = false;
         W.wasm_halt();
+        const g = gridUp(scene.t);
+        if (g !== scene.t) {
+            if (mode === 'live') liveEnd = Math.max(liveEnd, g);
+            seek(g);
+        }
     }
     // Playing on from an earlier point in live mode drops the old "future".
     function play() {
