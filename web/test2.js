@@ -2,9 +2,10 @@
  * Test 2 - a tiny editor on top of test 1's scene (step A, JS only)
  *   - click in the picture to select, drag to move (clock, copper bar)
  *   - crude inspector, synced both ways with a tiny scene graph
- *   - scrub slider: a keyframe snapshot every second, the last 5 seconds,
- *     4-frame steps (12.5 fps). A jump restores the keyframe before the
- *     target and runs the emulator forward to it.
+ *   - transport: live range (last 5 s) or fixed range (first 5 s), start,
+ *     step back, play/pause, step forward, end, loop (fixed range)
+ *   - scrub slider on a 4-frame grid (12.5 fps). A snapshot is taken once a
+ *     second; a jump restores the one before the target and runs forward.
  *
  * Every edit is logged with the frame it applies to, so a replay from a
  * keyframe repeats it. The clock shows scene time (start + frames), so it
@@ -238,11 +239,17 @@ var Test2 = (function () {
     let scene = newScene();
     let editLog = [];   // { t, id, set, hold } - applied when frame t is computed
 
-    // The one way to change the scene (inspector, dragging). It applies at
-    // the next computed frame and is replayed after a scrub.
+    // The one way to change the scene (inspector, dragging). While playing
+    // it applies at the next computed frame. While paused it goes into the
+    // frame on screen, and that frame is rendered again at once. Either way
+    // it is logged with its frame, so a replay repeats it, and snapshots
+    // taken after it are out of date.
     function edit(id, set, hold) {
         if (!running || scrub.active) return;
-        editLog.push({ t: scene.t, id, set, hold });
+        const t = playing ? scene.t : Math.max(keyframes[0].t + 1, scene.t - 2);
+        editLog.push({ t, id, set, hold });
+        keyframes = keyframes.filter(k => k.t <= t);
+        if (!playing) { reseek = true; if (!busy) pump(); }
     }
 
     function applyEdits() {
@@ -323,36 +330,62 @@ var Test2 = (function () {
         scene.t++;
     }
 
-    // --- keyframes and scrubbing ---------------------------------------------
+    // --- snapshots, transport and scrubbing ----------------------------------
+    // Live mode: the last 5 seconds, sliding. Fixed mode: the first 5 seconds
+    // of the demo. The snapshot of the start is always kept. The scrubber and
+    // the view both move on a 4-frame grid.
+    const WINDOW = (KEYS_KEPT - 1) * KEY_EVERY;
+    const FIXED_END = 5 * 50;           // fixed range: the first 5 seconds
     let W = null, E = null, iframe = null;
     let running = false, replaying = false, hookRan = false;
-    let keyframes = [];         // { t, bytes, state }
+    let playing = true, mode = 'live', loop = false, pendingEnd = false;
+    let liveEnd = 0;                    // live mode: newest frame reached
+    let keyframes = [];                 // { t, bytes, state }, sorted by t
+    let busy = false, reseek = false;
     const stats = { keyMB: 0, takeMs: 0, restoreMs: 0, forwardMs: 0, forwardFrames: 0, cost: '-' };
-    const scrub = { active: false, busy: false, want: null, release: false, end: 0 };
+    const scrub = { active: false, want: null, release: false, resume: false };
+    const gridUp = (t) => Math.ceil(t / STEP) * STEP;
+    const gridDown = (t) => Math.floor(t / STEP) * STEP;
 
-    function takeKeyframe() {
+    function addKey() {
         const t0 = performance.now();
         const info = JSON.parse(W.wasm_take_user_snapshot());
         const bytes = W.Module.HEAPU8.slice(info.address, info.address + info.size);
         W.wasm_delete_user_snapshot();
+        keyframes = keyframes.filter(k => k.t !== scene.t);
         keyframes.push({ t: scene.t, bytes, state: JSON.stringify(scene) });
-        if (keyframes.length > KEYS_KEPT) keyframes.shift();
-        editLog = editLog.filter(e => e.t >= keyframes[0].t);
+        keyframes.sort((a, b) => a.t - b.t);
         stats.takeMs = performance.now() - t0;
         stats.keyMB = bytes.length / 1048576;
+        prune();
+    }
+    function wantKey(t) {
+        return t % KEY_EVERY === 0 && (mode === 'live' || t <= FIXED_END) && !keyframes.some(k => k.t === t);
+    }
+    function prune() {
+        const start = keyframes[0];
+        keyframes = keyframes.filter(k => k === start ||
+            (mode === 'live' ? k.t > liveEnd - WINDOW : k.t <= FIXED_END));
+        const oldest = keyframes.length > 1 ? keyframes[1].t : 0;
+        editLog = editLog.filter(e => e.t <= FIXED_END || e.t >= oldest);
     }
 
-    function minT() { return keyframes.length ? Math.ceil((keyframes[0].t + 1) / STEP) * STEP : scene.t; }
+    function rangeMin() {
+        if (mode === 'fixed') return gridUp(keyframes[0].t + 1);
+        const k = keyframes.find(k => k.t > liveEnd - WINDOW);
+        return k ? Math.min(gridUp(k.t + 1), gridDown(liveEnd)) : gridDown(liveEnd);
+    }
+    function rangeMax() { return mode === 'fixed' ? gridDown(FIXED_END) : gridDown(liveEnd); }
 
-    function seek(target) {
-        target = clamp(target, minT(), scrub.end);
-        if (target === scene.t) return;
-        // the last keyframe before the target (never the target itself: a
-        // restore alone does not redraw the picture)
+    // Show frame `target`: restore the last snapshot before it (if needed)
+    // and run the emulator forward. `force` restores even when already there.
+    function seek(target, force) {
+        target = clamp(target, rangeMin(), rangeMax());
+        if (target === scene.t && !force) return;
         let kf = null;
         for (const k of keyframes) if (k.t < target) kf = k;
         if (!kf) return;
-        if (target < scene.t || kf.t > scene.t) {
+        if (force || target < scene.t || kf.t > scene.t) {
             const t0 = performance.now();
             W.wasm_loadfile('amigo-key.vamiga', kf.bytes);
             scene = JSON.parse(kf.state);
@@ -367,6 +400,7 @@ var Test2 = (function () {
                 hookRan = false;
                 W.Module._wasm_execute_one_frame();
                 if (!hookRan) frame(E);     // the hook skips a frame number it already reported
+                if (wantKey(scene.t)) addKey();
             }
         } finally {
             replaying = false;
@@ -376,41 +410,97 @@ var Test2 = (function () {
         if (typeof W.render_frame === 'function') W.render_frame(performance.now());
     }
 
+    function pause() {
+        if (!playing) return;
+        playing = false;
+        W.wasm_halt();
+    }
+    // Playing on from an earlier point in live mode drops the old "future".
+    function play() {
+        if (playing || !running) return;
+        if (mode === 'fixed' && scene.t >= rangeMax()) seek(rangeMin());
+        if (mode === 'live') {
+            keyframes = keyframes.filter(k => k.t <= scene.t);
+            editLog = editLog.filter(e => e.t < scene.t);
+            liveEnd = scene.t;
+        }
+        playing = true;
+        W.wasm_run();
+    }
+    // Jump keeps playing if it was playing; a step pauses.
+    function jump(target) {
+        const was = playing;
+        pause();
+        seek(target);
+        if (was) play();
+    }
+    function step(dir) {
+        pause();
+        seek(dir < 0 ? gridUp(scene.t) - STEP : gridDown(scene.t) + STEP);
+    }
+
+    async function setMode(m) {
+        if (m === mode || !running) return;
+        const was = playing;
+        pause();
+        mode = m;
+        if (m === 'fixed') {
+            // keep what lies in the range, run through it once to take the
+            // missing snapshots, then go to its start
+            keyframes = keyframes.filter(k => k.t <= FIXED_END);
+            setStatus('building the fixed range');
+            await new Promise(r => setTimeout(r, 50));
+            seek(rangeMax(), true);
+            seek(rangeMin());
+            setStatus('running');
+        } else {
+            keyframes = keyframes.filter(k => k.t <= scene.t);
+            liveEnd = scene.t;
+        }
+        if (was) play();
+        updateButtons();
+    }
+
+    // slider dragging: jumps are queued so only the latest one runs
     function scrubStart() {
         if (!running || scrub.active) return;
         scrub.active = true;
-        scrub.end = scene.t;
+        scrub.resume = playing;
         dragging = null;
-        W.wasm_halt();
+        pause();
     }
     function scrubTo(v) {
         if (!scrub.active) return;
-        scrub.want = Math.round(v / STEP) * STEP;
-        if (!scrub.busy) pump();
-    }
-    async function pump() {
-        scrub.busy = true;
-        while (scrub.want !== null) {
-            const t = scrub.want;
-            scrub.want = null;
-            try { seek(t); } catch (e) { console.error(e); }
-            await new Promise(r => requestAnimationFrame(r));
-        }
-        scrub.busy = false;
-        if (scrub.release) scrubFinish();
+        scrub.want = gridDown(v);
+        if (!busy) pump();
     }
     function scrubEnd() {
         if (!scrub.active) return;
         scrub.release = true;
-        if (!scrub.busy) scrubFinish();
+        if (!busy) scrubFinish();
     }
-    // Letting go plays on from here: the old "future" is dropped.
     function scrubFinish() {
         scrub.release = false;
         scrub.active = false;
-        keyframes = keyframes.filter(k => k.t <= scene.t);
-        editLog = editLog.filter(e => e.t < scene.t);
-        W.wasm_run();
+        if (scrub.resume) play();
+    }
+    async function pump() {
+        busy = true;
+        while (scrub.want !== null || reseek) {
+            try {
+                if (scrub.want !== null) {
+                    const t = scrub.want;
+                    scrub.want = null;
+                    seek(t, reseek);
+                } else {
+                    seek(scene.t, true);
+                }
+                reseek = false;
+            } catch (e) { console.error(e); reseek = false; }
+            await new Promise(r => requestAnimationFrame(r));
+        }
+        busy = false;
+        if (scrub.release) scrubFinish();
     }
 
     // --- viewport: Amiga screen pixels <-> page pixels -------------------------
@@ -498,23 +588,15 @@ var Test2 = (function () {
         if (!running) return;
         const v = view();
         if (!v) return;
-        const box = (id, colour, label) => {
+        const box = (id, colour) => {
             const n = scene.nodes[id], [bx, by, bw, bh] = TYPES[n.type].box(n);
             const x0 = v.toX(bx), y0 = v.toY(by), x1 = v.toX(bx + bw), y1 = v.toY(by + bh);
             octx.strokeStyle = colour;
             octx.lineWidth = 1;
             octx.strokeRect(Math.round(x0) + 0.5, Math.round(y0) + 0.5, Math.round(x1 - x0), Math.round(y1 - y0));
-            if (label) {
-                octx.font = '11px monospace';
-                const tw = octx.measureText(n.name).width;
-                octx.fillStyle = colour;
-                octx.fillRect(Math.round(x0), Math.round(y0) - 14, tw + 6, 14);
-                octx.fillStyle = '#000';
-                octx.fillText(n.name, Math.round(x0) + 3, Math.round(y0) - 3);
-            }
         };
-        if (hover && hover !== selected) box(hover, 'rgba(255,255,255,0.45)', false);
-        if (selected) box(selected, '#ffd400', true);
+        if (hover && hover !== selected) box(hover, 'rgba(255,255,255,0.45)');
+        if (selected) box(selected, '#ffd400');
     }
 
     // --- inspector -------------------------------------------------------------
@@ -581,24 +663,69 @@ var Test2 = (function () {
         if (info) info.textContent = 'cost: ' + stats.cost;
     }
 
-    // --- footer: slider + numbers -----------------------------------------------
-    let slider = null, when = null, numbers = null;
+    // --- transport bar, slider, info --------------------------------------------
+    let els = null;
+    function setStatus(s) { if (els) els.status.textContent = s; }
+
+    const ICON = {
+        live: '<circle cx="12" cy="12" r="3"/><path d="M7.5 7.5a6.5 6.5 0 0 0 0 9M16.5 7.5a6.5 6.5 0 0 1 0 9M4.5 4.5a11 11 0 0 0 0 15M19.5 4.5a11 11 0 0 1 0 15" fill="none" stroke="currentColor" stroke-width="2"/>',
+        fixed: '<path d="M4 5v14M20 5v14M4 12h16" fill="none" stroke="currentColor" stroke-width="2"/>',
+        start: '<rect x="4" y="5" width="2" height="14"/><path d="M13 5 6.5 12 13 19zM20 5l-6.5 7 6.5 7z"/>',
+        back: '<path d="M16 5 8 12l8 7z"/>',
+        play: '<path d="M7 4v16l13-8z"/>',
+        pause: '<rect x="6" y="5" width="4" height="14"/><rect x="14" y="5" width="4" height="14"/>',
+        fwd: '<path d="M8 5l8 7-8 7z"/>',
+        end: '<path d="M4 5l6.5 7L4 19zM11 5l6.5 7-6.5 7z"/><rect x="18" y="5" width="2" height="14"/>',
+        loop: '<path d="M4 13V11a5 5 0 0 1 5-5h9M15 3l3 3-3 3M20 11v2a5 5 0 0 1-5 5H6M9 21l-3-3 3-3" fill="none" stroke="currentColor" stroke-width="2"/>',
+    };
+    const svg = (name) => '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">' + ICON[name] + '</svg>';
+
+    function buildTransport(bar) {
+        const btn = (id, title, fn) => {
+            const b = document.createElement('button');
+            b.id = id; b.title = title; b.onclick = fn;
+            bar.appendChild(b);
+            return b;
+        };
+        const gap = () => { const s = document.createElement('span'); s.className = 'gap'; bar.appendChild(s); };
+        btn('t-mode', 'Range: live (last 5 s) / fixed (first 5 s)', () => setMode(mode === 'live' ? 'fixed' : 'live'));
+        gap();
+        btn('t-start', 'Go to the start of the range', () => running && jump(rangeMin())).innerHTML = svg('start');
+        btn('t-back', 'One step back (4 frames)', () => running && step(-1)).innerHTML = svg('back');
+        btn('t-play', 'Play / pause', () => { if (playing) pause(); else play(); updateButtons(); });
+        btn('t-fwd', 'One step forward (4 frames)', () => running && step(1)).innerHTML = svg('fwd');
+        btn('t-end', 'Go to the end of the range', () => running && jump(rangeMax())).innerHTML = svg('end');
+        gap();
+        btn('t-loop', 'Loop the fixed range', () => { loop = !loop; updateButtons(); }).innerHTML = svg('loop');
+        updateButtons();
+    }
+
+    let shown = {};
+    function updateButtons() {
+        const set = (id, html) => { if (shown[id] !== html) { document.getElementById(id).innerHTML = html; shown[id] = html; } };
+        set('t-mode', svg(mode));
+        document.getElementById('t-mode').classList.toggle('on', mode === 'fixed');
+        set('t-play', svg(playing ? 'pause' : 'play'));
+        const lb = document.getElementById('t-loop');
+        lb.disabled = mode !== 'fixed';
+        lb.classList.toggle('on', loop && mode === 'fixed');
+        els.slider.classList.toggle('fixed', mode === 'fixed');
+    }
 
     function refreshFooter() {
         if (!running) return;
-        if (!scrub.active) {
-            slider.min = minT();
-            slider.max = scene.t;
-            slider.value = scene.t;
-            when.textContent = 'live';
-        } else {
-            slider.max = scrub.end;
-            when.textContent = ((scene.t - scrub.end) / 50).toFixed(2) + ' s';
-        }
+        const lo = rangeMin(), hi = rangeMax(), slider = els.slider;
+        slider.min = lo;
+        slider.max = Math.max(lo, hi);
+        if (!scrub.active) slider.value = clamp(gridDown(scene.t), lo, hi);
+        els.when.textContent = mode === 'fixed'
+            ? (scene.t / 50).toFixed(2) + ' / ' + (FIXED_END / 50).toFixed(2) + ' s'
+            : (playing ? 'live' : ((scene.t - liveEnd) / 50).toFixed(2) + ' s');
+        updateButtons();
         const kept = keyframes.reduce((s, k) => s + k.bytes.length, 0) / 1048576;
         const fr = (ms) => (ms / 20).toFixed(1) + ' frames';
-        numbers.textContent =
-            'keyframe ' + stats.keyMB.toFixed(1) + ' MB, save ' + stats.takeMs.toFixed(0) + ' ms (' + fr(stats.takeMs) + ') once a second' +
+        els.numbers.textContent =
+            'snapshot ' + stats.keyMB.toFixed(1) + ' MB, save ' + stats.takeMs.toFixed(0) + ' ms (' + fr(stats.takeMs) + ') once a second' +
             ' | kept ' + keyframes.length + ' = ' + kept.toFixed(0) + ' MB' +
             ' | last jump: restore ' + stats.restoreMs.toFixed(0) + ' ms + ' + stats.forwardFrames +
             ' frames forward in ' + stats.forwardMs.toFixed(0) + ' ms';
@@ -606,6 +733,12 @@ var Test2 = (function () {
 
     function uiLoop() {
         try {
+            if (pendingEnd) {
+                // fixed mode reached the end of its range
+                pendingEnd = false;
+                pause();
+                if (loop) { seek(rangeMin()); play(); } else seek(rangeMax());
+            }
             drawOverlay();
             refreshInspector();
             refreshFooter();
@@ -614,12 +747,15 @@ var Test2 = (function () {
     }
 
     // --- start -------------------------------------------------------------------
-    function start(win, frameEl, els) {
-        W = win; E = win.vAmigaEd; iframe = frameEl;
+    function start(win, frameEl, elements) {
+        W = win; E = win.vAmigaEd; iframe = frameEl; els = elements;
         overlay = els.overlay; octx = overlay.getContext('2d');
-        insp = els.inspector; slider = els.slider; when = els.when; numbers = els.numbers;
+        insp = els.inspector;
         initOverlay();
         buildInspector();
+        buildTransport(els.transport);
+        const slider = els.slider;
+        slider.step = STEP;
         slider.addEventListener('pointerdown', scrubStart);
         slider.addEventListener('input', () => { scrubStart(); scrubTo(Number(slider.value)); });
         slider.addEventListener('change', scrubEnd);
@@ -628,17 +764,21 @@ var Test2 = (function () {
         let first = true;
         E.onFrame(() => {
             if (replaying) { hookRan = true; frame(E); return; }
-            if (scrub.active) return;
+            if (!playing) return;
             if (first) {
                 setup(E);
                 frame(E);
                 E.pokeReg(REG.DMACON, 0x83E0);
                 first = false;
                 running = true;
+                liveEnd = scene.t;
+                addKey();                       // the start snapshot, always kept
                 return;
             }
+            if (mode === 'fixed' && scene.t >= FIXED_END) { pendingEnd = true; return; }
             frame(E);
-            if (scene.t % KEY_EVERY === 0) takeKeyframe();
+            if (mode === 'live') liveEnd = scene.t;
+            if (wantKey(scene.t)) addKey();
             if (scene.t % 25 === 0) {
                 const st = Amigo.status(E), by = scene.nodes.copy.props.by;
                 const lines = by === 'cpu' ? st.end - st.start : st.copend - 2;
@@ -648,5 +788,5 @@ var Test2 = (function () {
         requestAnimationFrame(uiLoop);
     }
 
-    return { start };
+    return { start, setStatus: (s) => setStatus(s) };
 })();
