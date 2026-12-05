@@ -55,12 +55,30 @@ button, input, select { font: inherit; color: inherit; }
 .transport .gap { width: 18px; }
 .len { display: flex; align-items: center; gap: 4px; color: var(--muted); }
 .len input { width: 44px; }
-.scrub { height: 30px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); background: var(--panel-2); }
+.scrub { height: 30px; display: flex; align-items: center; gap: 0; padding: 0 var(--space-3); background: var(--panel-2); }
 .slider { flex: 1; margin: 0; -webkit-appearance: none; appearance: none; height: 6px; background: #808080; }
 .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 20px; background: #1e88ff; border: 0; }
 .slider::-moz-range-thumb { width: 8px; height: 20px; background: #1e88ff; border: 0; border-radius: 0; }
-.when { width: 130px; }
-.tracks { height: 120px; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--line); }
+.when { width: 130px; padding-left: var(--space-3); }
+/* tracks: same columns as the scrub row, so frames line up with the scrubber */
+.track-names-gap, .track-names { width: 90px; flex: none; }
+.track-names-gap { font-size: var(--font-small); }
+.tracks { display: flex; height: 130px; overflow-y: auto; padding: 0 var(--space-3); border-top: 1px solid var(--line); }
+.track-name { height: 22px; line-height: 22px; color: var(--muted); font-size: var(--font-small); font-family: var(--mono); }
+.track-area { flex: 1; min-width: 0; }
+.track-area canvas { display: block; }
+.track-end { width: 130px; flex: none; }
+
+/* context menu (v2 editor) */
+.ctxmenu { position: fixed; z-index: 60; min-width: 170px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(0,0,0,.5); padding: 4px; display: flex; flex-direction: column; }
+.ctxmenu button { display: flex; align-items: center; gap: 6px; background: none; border: 0; border-radius: 3px; padding: 4px 8px; text-align: left; cursor: pointer; color: var(--fg); }
+.ctxmenu button:hover:not(:disabled), .ctxmenu button:focus-visible, .ctxmenu button.open { background: var(--raise); outline: none; }
+.ctxmenu button:disabled { opacity: .4; cursor: default; }
+.ctxmenu .ck { width: 14px; color: var(--key); }
+.ctxmenu .lb { flex: 1; }
+.ctxmenu .ar { color: var(--muted); font-size: var(--font-small); }
+.ctxsep { height: 1px; background: var(--line); margin: 4px 2px; }
 
 /* status and info bars */
 .statusbar, .infobar { flex: none; height: 26px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3);

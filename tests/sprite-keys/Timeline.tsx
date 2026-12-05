@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Eng from './engine';
 import { useEngine } from './App';
+import { Tracks } from './Tracks';
 
 const ICON: Record<string, string> = {
     start: 'M5 4h2v16H5zM19 4v16L8 12z',
@@ -53,13 +54,14 @@ export function Timeline() {
                 <button className={'btn icon' + (T.loop ? ' on' : '')} title="Loop the timeline" onClick={() => Eng.setLoop(!T.loop)}><Svg d={ICON.loop} /></button>
             </div>
             <div className="scrub">
+                <span className="track-names-gap muted">time</span>
                 <input type="range" className="slider" min={0} max={end} step={1} value={t} disabled={off}
                     onPointerDown={() => { resume.current = T.playing; if (T.playing) Eng.play(false); }}
                     onPointerUp={() => { if (resume.current) Eng.play(true); }}
                     onChange={e => Eng.seek(+e.target.value)} />
                 <span className="when mono">{(t / Eng.FPS).toFixed(2)} / {((end + 1) / Eng.FPS).toFixed(2)} s</span>
             </div>
-            <div className="tracks"><div className="hint">Tracks for the selected sprite come with the keys.</div></div>
+            <Tracks />
         </section>
     );
 }

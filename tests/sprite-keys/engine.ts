@@ -11,7 +11,7 @@
 import * as Amigo from '../../amigo/src/amigo';
 import type { EmuWindow, VAmigaHook } from '../../amigo/src/amigo';
 import { IMAGES, SPRITE_SIZE, spriteWords, type ImgName } from './images';
-import { track, valueAt, keyAt, setKey, deleteKey, type Track, type Pos } from './keys';
+import { track, valueAt, keyAt, setKey, deleteKey, moveKey, type Track, type Pos, type Ease } from './keys';
 
 const { MAP, REG } = Amigo;
 export const FIRST_LINE = 0x2C;                 // DIWSTRT line
@@ -36,7 +36,8 @@ export const scene: Scene = {
     pairColours: PAIR_DEFAULTS.map(cs => cs.map(c => track<number>('colour', c))),
 };
 export const time = { t: 0, end: 10 * FPS - 1, playing: true, loop: false, autokey: false };
-export const ui = { selected: null as number | null, status: 'starting', running: false };
+export const ui = { selected: null as number | null, status: 'starting', running: false,
+    key: null as { tr: Track<unknown>; t: number } | null };          // selected key in the timeline
 let nextId = 1;
 
 // --- change notification (React subscribes) -------------------------------
@@ -64,10 +65,10 @@ export function addSprite(): void {
 }
 export function deleteSprite(id: number): void {
     scene.sprites = scene.sprites.filter(s => s.id !== id);
-    if (ui.selected === id) ui.selected = null;
+    if (ui.selected === id) { ui.selected = null; ui.key = null; }
     refresh();
 }
-export function select(id: number | null): void { ui.selected = id; changed(); }
+export function select(id: number | null): void { if (id !== ui.selected) ui.key = null; ui.selected = id; changed(); }
 export function selectedSprite(): Sprite | null { return scene.sprites.find(s => s.id === ui.selected) ?? null; }
 
 /** Moves a sprite to another pair (not keyable). False if that pair already has two other sprites. */
@@ -114,6 +115,28 @@ export function keySelected(): void {
     for (const tr of hots.length ? hots : [s.pos as Track<unknown>]) { setKey(tr, time.t, shown(tr)); hot.delete(tr); }
     refresh();
 }
+// --- timeline key edits ---------------------------------------------------------
+export function selectKey(tr: Track<unknown> | null, t = 0): void { ui.key = tr ? { tr, t } : null; changed(); }
+/** Double-click on a track: a key at frame t with the value the track has there. */
+export function addKeyAt(tr: Track<unknown>, t: number): void { setKey(tr, t, valueAt(tr, t)); hot.delete(tr); ui.key = { tr, t }; refresh(); }
+export function deleteKeyAt(tr: Track<unknown>, t: number): void {
+    deleteKey(tr, t);
+    if (ui.key && ui.key.tr === tr && ui.key.t === t) ui.key = null;
+    refresh();
+}
+export function retimeKey(tr: Track<unknown>, from: number, to: number): boolean {
+    to = Math.max(0, Math.min(time.end, to));
+    if (!moveKey(tr, from, to)) return false;
+    if (ui.key && ui.key.tr === tr && ui.key.t === from) ui.key.t = to;
+    refresh();
+    return true;
+}
+export function setEase(tr: Track<unknown>, t: number, e: Ease): void {
+    const k = keyAt(tr, t);
+    if (k && tr.kind !== 'img') { k.ease = e; refresh(); }
+}
+export function deleteSelectedKey(): void { if (ui.key) deleteKeyAt(ui.key.tr, ui.key.t); }
+
 export function setAutokey(on: boolean): void { time.autokey = on; changed(); }
 function dropHot(): void { if (hot.size) { hot.clear(); changed(); } }
 
