@@ -11,6 +11,7 @@
 import * as Amigo from '../../amigo/src/amigo';
 import type { EmuWindow, VAmigaHook } from '../../amigo/src/amigo';
 import { IMAGES, SPRITE_SIZE, spriteWords, type ImgName } from './images';
+import { track, valueAt, keyAt, setKey, deleteKey, type Track, type Pos } from './keys';
 
 const { MAP, REG } = Amigo;
 export const FIRST_LINE = 0x2C;                 // DIWSTRT line
@@ -19,22 +20,22 @@ export const MAX_SPRITES = 8;
 export const PAIRS = 4;
 export const pairColourReg = (pair: number, k: number): number => 17 + pair * 4 + k;   // k = 0..2
 
-export interface Sprite { id: number; name: string; pair: number; img: ImgName; x: number; y: number; }
-type RGB3 = [number, number, number];
+export interface Sprite { id: number; name: string; pair: number; pos: Track<Pos>; img: Track<ImgName>; }
 export interface Scene {
     sprites: Sprite[];
-    pairColours: RGB3[];                        // per pair: colour 1, 2, 3 ($RGB)
+    pairColours: Track<number>[][];             // per pair: colour 1, 2, 3 ($RGB); keys belong to the pair
 }
 
 const SPR_ADDR = [0, 1, 2, 3, 4, 5, 6, 7].map(n => MAP.SPRITES + n * 0x200);
 const SPR_END = 4 + SPRITE_SIZE * 4;            // offset of the end words
 
 // --- state -----------------------------------------------------------------
+const PAIR_DEFAULTS = [[0xFFF, 0x6AE, 0xFFF], [0xFD4, 0xC52, 0xFFE], [0x8E8, 0x2A4, 0xEFE], [0xF8C, 0xA3A, 0xFEF]];
 export const scene: Scene = {
     sprites: [],
-    pairColours: [[0xFFF, 0x6AE, 0x237], [0xFD4, 0xC52, 0x620], [0x8E8, 0x2A4, 0x042], [0xF8C, 0xA3A, 0x416]],
+    pairColours: PAIR_DEFAULTS.map(cs => cs.map(c => track<number>('colour', c))),
 };
-export const time = { t: 0, end: 10 * FPS - 1, playing: true, loop: false };
+export const time = { t: 0, end: 10 * FPS - 1, playing: true, loop: false, autokey: false };
 export const ui = { selected: null as number | null, status: 'starting', running: false };
 let nextId = 1;
 
@@ -56,7 +57,7 @@ export function addSprite(): void {
     if (pair < 0) return;
     let n = 1;
     while (scene.sprites.some(s => s.name === 'Sprite ' + n)) n++;
-    const s: Sprite = { id: nextId++, name: 'Sprite ' + n, pair, img: 'bubble', x: 152, y: 120 };
+    const s: Sprite = { id: nextId++, name: 'Sprite ' + n, pair, pos: track<Pos>('pos', { x: 152, y: 120 }), img: track<ImgName>('img', 'bubble') };
     scene.sprites.push(s);
     ui.selected = s.id;
     refresh();
@@ -69,6 +70,53 @@ export function deleteSprite(id: number): void {
 export function select(id: number | null): void { ui.selected = id; changed(); }
 export function selectedSprite(): Sprite | null { return scene.sprites.find(s => s.id === ui.selected) ?? null; }
 
+/** Moves a sprite to another pair (not keyable). False if that pair already has two other sprites. */
+export function setPair(s: Sprite, pair: number): boolean {
+    if (s.pair === pair) return true;
+    if (spritesOnPair(pair).length >= 2) return false;
+    scene.sprites = scene.sprites.filter(x => x !== s);
+    s.pair = pair;
+    scene.sprites.push(s);
+    refresh();
+    return true;
+}
+
+// --- editing values: keys, hot changes, autokey ------------------------------
+/*
+ * A track without keys: an edit changes its value for the whole timeline.
+ * A track with keys: with autokey on, an edit sets a key on this frame; with it
+ * off, the edit is "hot" (shown, not recorded) until it is keyed (diamond or K).
+ * Moving time throws hot edits away.
+ */
+const hot = new Map<Track<unknown>, unknown>();
+export function isHot(tr: Track<unknown>): boolean { return hot.has(tr); }
+export function shown<T>(tr: Track<T>): T { return hot.has(tr as Track<unknown>) ? hot.get(tr as Track<unknown>) as T : valueAt(tr, time.t); }
+export function hasKeyHere(tr: Track<unknown>): boolean { return !!keyAt(tr, time.t); }
+
+export function edit<T>(tr: Track<T>, v: T): void {
+    if (time.autokey) { hot.delete(tr as Track<unknown>); setKey(tr, time.t, v); }
+    else if (!tr.keys.length) tr.value = v;
+    else hot.set(tr as Track<unknown>, v);
+    refresh();
+}
+/** The diamond: deletes the key on this frame, or sets one with the shown value. */
+export function toggleKey<T>(tr: Track<T>): void {
+    if (keyAt(tr, time.t) && !hot.has(tr as Track<unknown>)) deleteKey(tr, time.t);
+    else { setKey(tr, time.t, shown(tr)); hot.delete(tr as Track<unknown>); }
+    refresh();
+}
+/** K: keys every hot track of the selected sprite (its own and its pair's colours); with none, its position. */
+export function keySelected(): void {
+    const s = selectedSprite();
+    if (!s) return;
+    const tracks: Track<unknown>[] = [s.pos, s.img, ...scene.pairColours[s.pair]] as Track<unknown>[];
+    const hots = tracks.filter(tr => hot.has(tr));
+    for (const tr of hots.length ? hots : [s.pos as Track<unknown>]) { setKey(tr, time.t, shown(tr)); hot.delete(tr); }
+    refresh();
+}
+export function setAutokey(on: boolean): void { time.autokey = on; changed(); }
+function dropHot(): void { if (hot.size) { hot.clear(); changed(); } }
+
 // --- time ---------------------------------------------------------------------
 export function play(on: boolean): void { time.playing = on; if (!on) seek(time.t); changed(); }
 export function setLoop(on: boolean): void { time.loop = on; changed(); }
@@ -79,6 +127,7 @@ export function setLength(seconds: number): void {
     changed();
 }
 export function seek(t: number): void {
+    hot.clear();
     time.t = Math.max(0, Math.min(time.end, Math.round(t)));
     godFrame();
     changed();
@@ -113,18 +162,18 @@ function output(E: VAmigaHook, _t: number): void {
     for (const s of scene.sprites) {
         const ch = channelOf(s), a = SPR_ADDR[ch];
         used.add(ch);
-        const x = Math.round(s.x), y = Math.round(s.y);
+        const { x, y } = shown(s.pos);
         const vstart = FIRST_LINE + y, vstop = vstart + SPRITE_SIZE, hstart = 0x80 + x;
         const pos = ((vstart & 0xFF) << 8) | ((hstart >> 1) & 0xFF);
         const ctl = ((vstop & 0xFF) << 8) | ((vstart >> 8) << 2) | ((vstop >> 8) << 1) | (hstart & 1);
-        E.writeWords(a, [pos, ctl, ...spriteWords(IMAGES[s.img]), 0, 0]);
+        E.writeWords(a, [pos, ctl, ...spriteWords(IMAGES[shown(s.img)]), 0, 0]);
     }
     for (let ch = 0; ch < 8; ch++) if (!used.has(ch)) E.write32(SPR_ADDR[ch], 0);
 
     const cop = new Amigo.Copper();
     cop.move32(REG.BPL1PTH, MAP.PF1);
     for (let ch = 0; ch < 8; ch++) cop.move32(REG.SPR0PTH + ch * 4, SPR_ADDR[ch]);
-    for (let p = 0; p < PAIRS; p++) for (let k = 0; k < 3; k++) cop.move(REG.COLOR00 + pairColourReg(p, k) * 2, scene.pairColours[p][k]);
+    for (let p = 0; p < PAIRS; p++) for (let k = 0; k < 3; k++) cop.move(REG.COLOR00 + pairColourReg(p, k) * 2, shown(scene.pairColours[p][k]));
     E.writeWords(back, cop.end().words);
     E.pokeReg(REG.COP1LCH, back >>> 16);
     E.pokeReg(REG.COP1LCL, back & 0xFFFF);
@@ -169,6 +218,7 @@ export function start(w: EmuWindow): void {
             changed();
         }
         if (time.playing) {
+            dropHot();
             if (time.t < time.end) time.t++;
             else if (time.loop) time.t = 0;
             else { time.playing = false; changed(); }

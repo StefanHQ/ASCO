@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import * as Amigo from '../../amigo/src/amigo';
 import * as Eng from './engine';
 import { SPRITE_SIZE } from './images';
+import { useEngine } from './App';
 
 const PW = Amigo.PIC_W, PH = Amigo.PIC_H, MAX_ZOOM = 16;
 
@@ -12,6 +13,7 @@ const PW = Amigo.PIC_W, PH = Amigo.PIC_H, MAX_ZOOM = 16;
  * Wheel zooms in (never below fit), right-drag pans, F fits.
  */
 export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | null> }) {
+    useEngine();
     const box = useRef<HTMLDivElement>(null);
     const pic = useRef<HTMLCanvasElement>(null);
     const over = useRef<HTMLCanvasElement>(null);
@@ -53,16 +55,49 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
             zoomAt(z, px, py);
         };
         let pan: { x: number; y: number; ox: number; oy: number } | null = null;
+        // picking: the top sprite under the cursor (lowest hardware number is drawn in front);
+        // clicking again on the same spot (within 2 px) cycles to the one below
+        let lastClick: { x: number; y: number; i: number } | null = null;
+        let drag: { s: Eng.Sprite; dx: number; dy: number; x: number; y: number; moved: boolean } | null = null;
+        const amiga = (e: PointerEvent) => {
+            const r = el.getBoundingClientRect();
+            return { ax: (e.clientX - r.left - v.ox) / v.zoom, ay: (e.clientY - r.top - v.oy) / v.zoom };
+        };
+        const hits = (ax: number, ay: number): Eng.Sprite[] => Eng.scene.sprites
+            .filter(s => { const p = Eng.shown(s.pos); return ax >= p.x && ax < p.x + SPRITE_SIZE && ay >= p.y && ay < p.y + SPRITE_SIZE; })
+            .sort((a, b) => Eng.channelOf(a) - Eng.channelOf(b));
         const onDown = (e: PointerEvent) => {
-            if (e.button !== 2) return;
-            pan = { x: e.clientX, y: e.clientY, ox: v.ox, oy: v.oy };
-            el.setPointerCapture(e.pointerId); el.classList.add('panning');
+            if (e.button === 2) {
+                pan = { x: e.clientX, y: e.clientY, ox: v.ox, oy: v.oy };
+                el.setPointerCapture(e.pointerId); el.classList.add('panning');
+                return;
+            }
+            if (e.button !== 0 || !Eng.ui.running) return;
+            const { ax, ay } = amiga(e), list = hits(ax, ay);
+            if (!list.length) { lastClick = null; Eng.select(null); return; }
+            const again = lastClick && Math.abs(e.clientX - lastClick.x) <= 2 && Math.abs(e.clientY - lastClick.y) <= 2;
+            const i = again ? (lastClick!.i + 1) % list.length : 0;
+            lastClick = { x: e.clientX, y: e.clientY, i };
+            const s = list[i], p = Eng.shown(s.pos);
+            Eng.select(s.id);
+            drag = { s, dx: ax - p.x, dy: ay - p.y, x: e.clientX, y: e.clientY, moved: false };
+            el.setPointerCapture(e.pointerId);
         };
         const onMove = (e: PointerEvent) => {
-            if (!pan) return;
-            v.ox = pan.ox + e.clientX - pan.x; v.oy = pan.oy + e.clientY - pan.y; v.fitted = false; place();
+            if (pan) { v.ox = pan.ox + e.clientX - pan.x; v.oy = pan.oy + e.clientY - pan.y; v.fitted = false; place(); return; }
+            if (!drag) return;
+            if (!drag.moved && Math.abs(e.clientX - drag.x) <= 2 && Math.abs(e.clientY - drag.y) <= 2) return;
+            drag.moved = true;
+            const { ax, ay } = amiga(e);
+            let x = Math.round(ax - drag.dx), y = Math.round(ay - drag.dy);
+            if (e.shiftKey) { x = Math.round(x / 8) * 8; y = Math.round(y / 8) * 8; }   // snap to the 8 px grid
+            const p = Eng.shown(drag.s.pos);
+            if (p.x !== x || p.y !== y) Eng.edit(drag.s.pos, { x, y });
         };
-        const onUp = () => { pan = null; el.classList.remove('panning'); };
+        const onUp = () => {
+            if (drag?.moved) lastClick = null;
+            pan = null; drag = null; el.classList.remove('panning');
+        };
         const onKey = (e: KeyboardEvent) => {
             const t = e.target as HTMLElement;
             if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -90,7 +125,8 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
             if (s) {
                 octx.strokeStyle = getComputedStyle(el).getPropertyValue('--sel') || '#7ab8ff';
                 octx.lineWidth = 1;
-                octx.strokeRect(Math.round(v.ox + s.x * v.zoom) + 0.5, Math.round(v.oy + s.y * v.zoom) + 0.5,
+                const p = Eng.shown(s.pos);
+                octx.strokeRect(Math.round(v.ox + p.x * v.zoom) + 0.5, Math.round(v.oy + p.y * v.zoom) + 0.5,
                     Math.round(SPRITE_SIZE * v.zoom) - 1, Math.round(SPRITE_SIZE * v.zoom) - 1);
             }
         };
@@ -108,8 +144,9 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
     }, []);
 
     return (
-        <div className="viewport" ref={box}>
+        <div className={'viewport' + (Eng.time.autokey ? ' autokey' : '')} ref={box}>
             <iframe ref={iframe} title="vAmigaHook" />
+            <div className="cover" />
             <canvas ref={pic} width={PW} height={PH} className="picture" />
             <canvas ref={over} className="overlay" />
         </div>
