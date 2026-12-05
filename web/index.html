@@ -23,8 +23,10 @@
     <button id="copper">Copper</button>
   </span>
   <span id="stats">Amigo blit (left): <span>0%</span> &nbsp; Amiga blit (right): <span id="cost">-</span></span>
+  <button id="dbg">Debug</button>
   <span id="log">loading</span>
 </header>
+<pre id="dbgout" style="display:none; position:fixed; right:8px; top:44px; z-index:9; max-height:85vh; overflow:auto; background:rgba(0,0,0,.9); color:#0f0; padding:8px; margin:0; font:12px monospace;"></pre>
 <iframe id="emu" title="vAmigaWebEd"></iframe>
 <script src="amigo.js"></script>
 <script src="test1.js"></script>
@@ -46,8 +48,16 @@
     };
   }
 
+  let emuWin = null;
+  document.getElementById('dbg').onclick = () => {
+    const out = document.getElementById('dbgout');
+    if (out.style.display !== 'none') { out.style.display = 'none'; return; }
+    out.textContent = emuWin && emuWin.vAmigaEd.debug ? emuWin.vAmigaEd.debug() : 'emulator not ready';
+    out.style.display = 'block';
+  };
+
   Amigo.boot(document.getElementById('emu'), 'host.adf', log)
-    .then((w) => { Test1.start(w.vAmigaEd, showStatus); log('running'); })
+    .then((w) => { emuWin = w; Test1.start(w.vAmigaEd, showStatus); log('running'); })
     .catch((e) => { log('ERROR ' + e.message); console.error(e); });
 </script>
 </body>
