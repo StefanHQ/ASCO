@@ -67,26 +67,6 @@
   <span id="status">loading</span>
 </div>
 <div class="info"><span id="numbers"></span></div>
-<script src="amigo.js"></script>
-<script src="test2.js"></script>
-<script>
-  const status = document.getElementById('status');
-  const log = (s) => { status.textContent = s; };
-  const frameEl = document.getElementById('emu');
-  Amigo.boot(frameEl, 'host.adf', log)
-    .then((w) => {
-      Test2.start(w, frameEl, {
-        overlay: document.getElementById('overlay'),
-        inspector: document.getElementById('inspector'),
-        transport: document.getElementById('transport'),
-        slider: document.getElementById('slider'),
-        when: document.getElementById('when'),
-        numbers: document.getElementById('numbers'),
-        status,
-      });
-      log('running');
-    })
-    .catch((e) => { log('ERROR ' + e.message); console.error(e); });
-</script>
+<script type="module" src="./test2.ts"></script>
 </body>
 </html>

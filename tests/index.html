@@ -28,37 +28,6 @@
 </header>
 <pre id="dbgout" style="display:none; position:fixed; right:8px; top:44px; z-index:9; max-height:85vh; overflow:auto; background:rgba(0,0,0,.9); color:#0f0; padding:8px; margin:0; font:12px monospace;"></pre>
 <iframe id="emu" title="vAmigaHook"></iframe>
-<script src="amigo.js"></script>
-<script src="test1.js"></script>
-<script>
-  const log = (s) => { document.getElementById('log').textContent = s; };
-  const cost = document.getElementById('cost');
-  const pct = (lines) => (lines / Amigo.LINES_PER_FRAME * 100).toFixed(1) + '% of the frame';
-
-  function showStatus(st, mode) {
-    const lines = mode === 'cpu' ? st.end - st.start : st.copend - 2;
-    cost.textContent = mode.toUpperCase() + ' ' + pct(lines) + ' (' + lines + ' lines)';
-  }
-  for (const id of ['cpu', 'copper']) {
-    document.getElementById(id).onclick = () => {
-      Test1.setMode(id);
-      document.getElementById('cpu').classList.toggle('on', id === 'cpu');
-      document.getElementById('copper').classList.toggle('on', id === 'copper');
-      cost.textContent = '-';
-    };
-  }
-
-  let emuWin = null;
-  document.getElementById('dbg').onclick = () => {
-    const out = document.getElementById('dbgout');
-    if (out.style.display !== 'none') { out.style.display = 'none'; return; }
-    out.textContent = emuWin && emuWin.vAmigaHook.debug ? emuWin.vAmigaHook.debug() : 'emulator not ready';
-    out.style.display = 'block';
-  };
-
-  Amigo.boot(document.getElementById('emu'), 'host.adf', log)
-    .then((w) => { emuWin = w; Test1.start(w.vAmigaHook, showStatus); log('running'); })
-    .catch((e) => { log('ERROR ' + e.message); console.error(e); });
-</script>
+<script type="module" src="./test1.ts"></script>
 </body>
 </html>
