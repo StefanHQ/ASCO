@@ -1,6 +1,8 @@
 /* Turns a scene into a Program for the virtual Amiga.
  *  - Globals run first (palette CPU writes, display settings).
+ *  - Controllers run bottom to top of their stack, blending into the register field (→ copper list).
  *  - Objects run back to front (the last in the layer stack first, index 0 last = in front).
+ *  - A node's components run just before it (scripts override its values, drawers fill the playfield).
  *  - Copper work from all nodes is merged into one copper list; chunky work into one playfield,
  *    which becomes bitplanes at the end of the frame.
  *  - Things run asynchronously, like on a real Amiga: each node / track has its own ticks.
@@ -10,7 +12,8 @@ import type { CostLine, Program } from '../api/program';
 import type { Warning } from '../core/budget';
 import { BEHAVIOUR_CYCLES } from './behaviours';
 import { CopperComposer, COPPER_OP_CYCLES, Playfield, SCREEN_H, SCREEN_W } from './frame';
-import { fpsLabel, settingsOf, type NodeDoc, type ProjectDoc } from './model';
+import { componentsOf, fpsLabel, settingsOf, type NodeDoc, type ProjectDoc } from './model';
+import { RegisterField } from './regfield';
 import { behaviourCount, flickerTracks, isDynamic, nodeContext, nodeType, valueOnScreen } from './nodes';
 import type { FrameFx } from './types';
 
@@ -44,7 +47,7 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
       api.w('DMACON', 0x7fff); // start with all DMA off; frame() switches on what is used
       const settings = settingsOf(p);
       states.clear();
-      for (const n of [...s.globals, ...s.objects]) nodeType(n).init?.(api, nodeContext(s, n, 0, settings, undefined, stateOf(n.id)));
+      for (const n of [...s.globals, ...(s.controllers ?? []), ...s.objects, ...(s.components ?? [])]) nodeType(n).init?.(api, nodeContext(s, n, 0, settings, undefined, stateOf(n.id)));
     },
 
     frame(api, t) {
@@ -56,25 +59,36 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
       const copper = new CopperComposer((k) => api.cpu(k * COPPER_OP_CYCLES));
       const display = s.globals.find((n) => n.type === 'display');
       const planes = display ? Math.max(0, Math.min(MAX_PLANES, valueOnScreen<number>(s, display, 'planes', t, settings))) : 0;
-      const fx: FrameFx = { copper, pf, planes, warn: (code, text) => { if (!fxWarnings.some((w) => w.code === code)) fxWarnings.push({ level: 'warn', code, text }); }, sprites: new Map() };
+      const field = new RegisterField((reg) => api.cpuR[reg >> 1], (k) => api.cpu(k * COPPER_OP_CYCLES));
+      const fx: FrameFx = {
+        copper, pf, planes, field, sprites: new Map(), spritesBehind: new Set(), overrides: new Map(),
+        warn: (code, text) => { if (!fxWarnings.some((w) => w.code === code)) fxWarnings.push({ level: 'warn', code, text }); },
+        cpu: (c) => api.cpu(c),
+      };
 
       const run = (n: NodeDoc) => {
+        // Components first (index 0 = last = on top), so scripts can override the node's values.
+        const comps = componentsOf(s, n.id);
+        for (let i = comps.length - 1; i >= 0; i--) run(comps[i]);
         const T = nodeType(n);
         const ctx = nodeContext(s, n, t, settings, fx, stateOf(n.id));
-        const st = api.m.st, cpu0 = st.cpu, blit0 = st.blitCC, ops0 = copper.ops;
+        const st = api.m.st, cpu0 = st.cpu, blit0 = st.blitCC, ops0 = copper.ops + field.ops;
         const before = api.charging;
-        // Globals manage their own charging per property (palette). Objects: only on their ticks, only if moving.
+        // Globals manage their own charging per property (palette). Others: only on their ticks, only if moving.
         api.charging = T.kind === 'global' ? true : ctx.update && (isDynamic(n) || !!T.moving?.(ctx));
         try {
-          if (T.kind === 'object') api.cpu(behaviourCount(n) * BEHAVIOUR_CYCLES);
+          if (T.kind !== 'global') api.cpu(behaviourCount(n) * BEHAVIOUR_CYCLES);
           T.frame(api, ctx);
         } finally {
           api.charging = before;
         }
-        lines.push({ id: n.id, name: n.name, glyph: T.glyph, cpu: st.cpu - cpu0, blit: st.blitCC - blit0, copper: (copper.ops - ops0) * 2, dma: 0 });
+        lines.push({ id: n.id, name: n.name, glyph: T.glyph, cpu: st.cpu - cpu0, blit: st.blitCC - blit0, copper: (copper.ops + field.ops - ops0) * 2, dma: 0 });
       };
       for (const n of s.globals) run(n);
+      const ctrls = s.controllers ?? [];
+      for (let i = ctrls.length - 1; i >= 0; i--) run(ctrls[i]);
       for (let i = s.objects.length - 1; i >= 0; i--) run(s.objects[i]);
+      field.compile(copper);
 
       // End of frame: playfield → bitplanes, copper list → chip RAM. Setup only: not charged.
       api.uncharged(() => {
@@ -83,7 +97,13 @@ export function sceneProgram(getProject: () => ProjectDoc, sceneId: string): Pro
           api.planar(pf.buf, SCREEN_W, SCREEN_H, planes, bplBase);
           for (let i = 0; i < planes; i++) api.setPtr(0xe0 + i * 4, bplBase + i * PLANE_BYTES);
           api.w('DDFSTRT', 0x38); api.w('DDFSTOP', 0xd0);
-          api.w('BPLCON1', 0); api.w('BPLCON2', 0x24); api.w('BPL1MOD', 0); api.w('BPL2MOD', 0);
+          api.w('BPLCON1', 0); api.w('BPL1MOD', 0); api.w('BPL2MOD', 0);
+          // Sprite priority: PF2P = 4 puts all sprites in front; a pair behind the playfield lowers it for that pair.
+          // OCS has one PF2P for all pairs (0–4 = how many pairs are in front), so "behind" pairs must be the highest ones.
+          const behind = [...fx.spritesBehind].sort((a, b) => a - b);
+          const pf2p = behind.length ? behind[0] : 4;
+          for (const pr of behind) if (pr > pf2p && !behind.includes(pr - 1)) fx.warn('sprite-priority', `Sprite pairs behind the playfield must be the highest-numbered ones (PF2P is one number). Pair ${pr - 1} is in front but pair ${pr} is behind: both go behind.`);
+          api.w('BPLCON2', (pf2p << 3) | pf2p); // both PF1P and PF2P (single playfield)
           api.w('BPLCON0', (planes << 12) | 0x200);
           api.w('DMACON', 0x8100); // BPLEN
         } else {

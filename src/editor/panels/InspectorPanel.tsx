@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { hex, R_ } from '../../core/regs';
 import { Color } from '../../project/color';
-import { findNode, FPS, fpsLabel, isGlobal, propPath, settingsOf, TICK_OPTIONS, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
+import { componentsOf, findNode, groupOf, FPS, fpsLabel, isGlobal, propPath, settingsOf, TICK_OPTIONS, type Ease, type NodeDoc, type SceneDoc } from '../../project/model';
 import { keyAt } from '../../project/keys';
 import { activeBehaviours, baseValue, effectiveTicks, hasKeys, isAnimated, nodeType, valueOnScreen } from '../../project/nodes';
 import type { PropDef } from '../../project/props';
@@ -84,7 +84,7 @@ function SceneInspector({ s }: { s: SceneDoc }) {
         <NumberField id="in-slen" value={s.length} min={10} step={1} onChange={(v) => setLength(v)} />
       </div>
       <p className="hint" style={{ marginLeft: 108 }}>{s.length} frames = {(s.length / FPS).toFixed(2)} s at 50 Hz</p>
-      <p className="hint" style={{ marginTop: 8 }}>{s.objects.length} object{s.objects.length === 1 ? '' : 's'} in the layer stack. Add more with the <b>Add</b> menu.</p>
+      <p className="hint" style={{ marginTop: 8 }}>{s.controllers.length} controller{s.controllers.length === 1 ? '' : 's'} · {s.objects.length} object{s.objects.length === 1 ? '' : 's'} · {s.components.length} component{s.components.length === 1 ? '' : 's'}. Add more with the <b>Add</b> menu or the + in the Outliner.</p>
     </Section>
   );
 }
@@ -203,6 +203,9 @@ function PropControl({ n, d, path, frame, shown }: { n: NodeDoc; d: PropDef; pat
         </select>
       );
     default:
+      if (d.key === 'code')
+        return <textarea id={id} className="field code" value={base as string} spellCheck={false} rows={Math.min(14, Math.max(4, String(base).split('\n').length + 1))}
+          onChange={(e) => setProp(path, e.target.value)} onKeyDown={(e) => { if (e.key === 'Tab') { e.preventDefault(); const t = e.currentTarget, a = t.selectionStart; setProp(path, t.value.slice(0, a) + '  ' + t.value.slice(t.selectionEnd)); requestAnimationFrame(() => t.setSelectionRange(a + 2, a + 2)); } }} />;
       return <input id={id} className="field ui" value={base as string} onChange={(e) => setProp(path, e.target.value)} />;
   }
 }
@@ -272,10 +275,17 @@ function NodeInspector({ n, prop, frame }: { n: NodeDoc; prop?: string; frame: n
     const k = id === n.id ? keyAt(n.tracks[p], selKey.f) : undefined;
     if (k) keyInfo = { path: selKey.path, f: k.f, e: k.e, label: p };
   }
-  const idx = s.objects.findIndex((o) => o.id === n.id);
+  const g = groupOf(s, n.id) ?? 'objects';
+  const list = g === 'components' ? componentsOf(s, n.parent ?? '') : s[g];
+  const idx = list.findIndex((o) => o.id === n.id);
+  const parent = n.parent ? findNode(s, n.parent) : undefined;
+  const note = global ? 'Globals · registers'
+    : g === 'controllers' ? `Controller · ${idx + 1} of ${list.length} (top blends last)`
+    : g === 'components' ? `Component of ${parent?.name ?? n.parent} · ${idx + 1} of ${list.length}`
+    : `Object · layer ${idx + 1} of ${list.length}`;
   return (
     <>
-      <Section title={T.label} note={global ? 'Globals · node' : `Object · layer ${idx + 1} of ${s.objects.length}`}>
+      <Section title={T.label} note={note}>
         <p className="hint" style={{ marginBottom: 8 }}>{T.desc}</p>
         <NameField id="in-nname" value={n.name} onChange={(v) => setNodeName(n.id, v)} />
         <div className="prow">
@@ -288,8 +298,8 @@ function NodeInspector({ n, prop, frame }: { n: NodeDoc; prop?: string; frame: n
         </div>
         {!global && (
           <div className="actions" style={{ marginLeft: 24 }}>
-            <button className="btn" onClick={() => moveNode(n.id, -1)} disabled={idx <= 0} title="Towards the front">▲</button>
-            <button className="btn" onClick={() => moveNode(n.id, 1)} disabled={idx >= s.objects.length - 1} title="Towards the back">▼</button>
+            <button className="btn" onClick={() => moveNode(n.id, -1)} disabled={idx <= 0} title={g === 'controllers' ? 'Up the stack' : 'Towards the front / later'}>▲</button>
+            <button className="btn" onClick={() => moveNode(n.id, 1)} disabled={idx >= list.length - 1} title={g === 'controllers' ? 'Down the stack' : 'Towards the back / earlier'}>▼</button>
             <button className="btn" onClick={() => duplicateNode(n.id)}>Duplicate</button>
             <button className="btn danger" onClick={() => deleteNode(n.id)}>Delete</button>
           </div>

@@ -10,3 +10,6 @@ export function registerNodeTypes(list: NodeType[]) {
 
 /** Object node types in Add-menu order. */
 export const objectTypes = () => Object.values(NODE_TYPES).filter((t) => t.kind === 'object');
+export const typesOfKind = (kind: NodeType['kind']) => Object.values(NODE_TYPES).filter((t) => t.kind === kind);
+/** Component types that can attach to a node of this type. */
+export const componentTypesFor = (parentType: string) => typesOfKind('component').filter((t) => !t.attachTo || t.attachTo.includes(parentType));

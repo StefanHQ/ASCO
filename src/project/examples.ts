@@ -51,14 +51,14 @@ export function showcase(): ProjectDoc {
   };
 
   const roto = obj('roto', 'roto', 'Rotozoomer', {
-    visible: false, x: 80, y: 48, w: 160, h: 112, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
+    visible: false, x: 88, y: 52, w: 144, h: 104, block: '4', spin: 0, zoom: 1.2, texture: 'xor', colStart: 2, colCount: 8,
   }, { ticks: 2 }); // 25 fps: on an A500 the rotozoomer runs at half rate while the scroller stays at 50
   roto.tracks.visible = hold([0, false], [400, true]);
   roto.tracks.angle = [key(400, 0, 'inout'), key(599, 360)];
   roto.behaviours = { zoom: [{ ...createBehaviour('oscillator', 'zoom-pulse'), amplitude: 0.6, frequency: 0.4 }] };
 
   const stars = obj('stars', 'stars', 'Starfield', { count: 90, speed: 50, layers: 3, colStart: 12, mode: 'horizontal' });
-  stars.tracks.visible = hold([0, true], [200, false], [400, true]);
+  stars.tracks.visible = hold([0, true], [200, false]); // part C: the wobble takes the stars' budget
 
   const bars = obj('bars', 'bars', 'Raster bars', { count: 6, y: 110, spread: 70, height: 12, speed: 140, spacing: 28, colorA: '$F40', colorB: '$4AF' });
   bars.tracks.visible = hold([0, true], [200, false]);
@@ -69,8 +69,18 @@ export function showcase(): ProjectDoc {
   }, { ticks: 2 });
   plasma.tracks.visible = hold([0, false], [200, true], [400, false]);
 
-  const sky = obj('gradient', 'sky', 'Copper sky', { top: '$002', bottom: '$C46', steps: 32 });
-  sky.tracks.bottom = hold([0, '$C46'], [400, '$36C']);
+  for (const c of [scroller, roto, stars, plasma]) c.parent = 'display';
+  const sky = obj('gradient', 'sky', 'Copper sky', { colorA: '$002', colorB: '$C46', steps: 32 });
+  sky.tracks.colorB = hold([0, '$C46'], [400, '$36C']);
+  // A second gradient ADDED on top of the sky, moving up and down: two controllers, one COLOR00 copper list.
+  const glow = obj('gradient', 'glow', 'Sun glow (add)', { blend: 'add', colorA: '$000', colorB: '$420', y: 60, height: 120, steps: 12 });
+  glow.behaviours = { y: [{ ...createBehaviour('oscillator', 'glow-y'), amplitude: 50, frequency: 0.15 }] };
+  // Part C: the whole playfield wobbles: a sine deformer on BPLCON1 (fine scroll), one copper MOVE per line.
+  const wobble = obj('sine', 'wobble', 'Wobble (BPLCON1)', { visible: false, target: 'BPLCON1', amplitude: 7, offset: 7, wavelength: 90, speed: 0.8 });
+  wobble.tracks.visible = hold([0, false], [400, true]);
+  // A script on the coin: Unity-style component driving its Y from code.
+  const bounce = obj('script', 'bounce', 'Bounce script', { code: "// abs(sin) = a bouncing ball\nset('y', 170 - 110 * Math.abs(Math.sin(t * 2.5)));" }, { parent: 'coin' });
+  coin.behaviours = { x: coin.behaviours!.x };
 
   return {
     name: 'ASCO showcase',
@@ -78,8 +88,9 @@ export function showcase(): ProjectDoc {
     scenes: [{
       id: 'showcase', name: 'Showcase', length: 600, updateEvery: 1,
       globals: [palette, display],
-      // index 0 = front
-      objects: [scroller, coin, snake, roto, stars, bars, plasma, sky],
+      controllers: [wobble, bars, glow, sky], // index 0 = top of the stack
+      objects: [coin, snake], // index 0 = front
+      components: [scroller, roto, stars, plasma, bounce], // attached by `parent`
     }],
   };
 }

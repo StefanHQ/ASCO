@@ -37,6 +37,8 @@ export interface NodeDoc {
   trackTicks?: Record<string, number>;
   /** Behaviours (Cavalry style) per property, applied after keys. */
   behaviours?: Record<string, BehaviourDoc[]>;
+  /** Components only: id of the node this component is attached to (Unity style). */
+  parent?: string;
 }
 
 /** Ticks options for nodes and tracks (VBLs per update). The scene rate also allows 3 (16.7 fps). */
@@ -53,10 +55,15 @@ export interface SceneDoc {
   /** Scene rate (the main loop): every Nth vertical blank (1 = 50 fps, 2 = 25, 3 = 16.7, 4 = 12.5).
    *  The default ticks for everything in the scene; nodes and tracks can override it. */
   updateEvery: number;
-  /** Scene-level hardware resources shared by everything on screen (palette, display). */
+  /** Registers: scene-level hardware state shared by everything on screen (palette, display). */
   globals: NodeDoc[];
-  /** Effects and objects, a layer stack: index 0 is the front (drawn last), like After Effects. */
+  /** Controllers (Cavalry style): global objects that drive registers per line (gradients, sine deformers…).
+   *  A stack: index 0 is on top. They blend (replace / add / subtract) and the sum becomes the copper list. */
+  controllers: NodeDoc[];
+  /** Objects: sprites and bobs, a layer stack: index 0 is the front (drawn last). */
   objects: NodeDoc[];
+  /** Components (Unity style), each attached to a node by `parent`: scripts and playfield drawers. */
+  components: NodeDoc[];
 }
 
 export interface ProjectSettings {
@@ -83,6 +90,12 @@ export function splitPath(p: PropPath): [string, string] {
   return [p.slice(0, i), p.slice(i + 1)];
 }
 
-export const allNodes = (s: SceneDoc): NodeDoc[] => [...s.globals, ...(s.objects ?? [])];
+export const allNodes = (s: SceneDoc): NodeDoc[] => [...s.globals, ...(s.controllers ?? []), ...(s.objects ?? []), ...(s.components ?? [])];
+export type Group = 'globals' | 'controllers' | 'objects' | 'components';
+export const GROUPS: Group[] = ['globals', 'controllers', 'objects', 'components'];
+/** Which list of the scene a node lives in. */
+export const groupOf = (s: SceneDoc, id: string): Group | undefined => GROUPS.find((g) => (s[g] ?? []).some((n) => n.id === id));
+/** Components attached to a node, in order (index 0 = runs last, on top). */
+export const componentsOf = (s: SceneDoc, id: string) => (s.components ?? []).filter((c) => c.parent === id);
 export const findNode = (s: SceneDoc, id: string) => allNodes(s).find((n) => n.id === id);
 export const isGlobal = (s: SceneDoc, id: string) => s.globals.some((n) => n.id === id);

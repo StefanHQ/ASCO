@@ -25,7 +25,8 @@ export const PlasmaNode: NodeType = {
   type: 'plasma',
   label: 'Plasma',
   glyph: '◍',
-  kind: 'object',
+  kind: 'component',
+  attachTo: ['display'],
   desc: 'Sum-of-sines plasma. Copper: 8-px cells via COLOR00, no bitplanes. Chunky: palette indices + C2P.',
   props: [
     VISIBLE,

@@ -144,6 +144,9 @@ export class Playfield {
   set(x: number, y: number, c: number) {
     if (x >= 0 && y >= 0 && x < SCREEN_W && y < SCREEN_H) this.buf[y * SCREEN_W + x] = c;
   }
+  get(x: number, y: number): number {
+    return x >= 0 && y >= 0 && x < SCREEN_W && y < SCREEN_H ? this.buf[y * SCREEN_W + x] : 0;
+  }
 
   /** Fill a block (clipped). */
   block(x: number, y: number, w: number, h: number, c: number) {

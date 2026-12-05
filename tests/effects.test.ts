@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Runner } from '../src/api/runner';
 import { FB_W, H0, V0 } from '../src/core/constants';
-import { createNode, createTestProject, NODE_TYPES } from '../src/project/nodes';
+import { createNode, createTestProject, migrateProject, NODE_TYPES } from '../src/project/nodes';
 import { sceneProgram } from '../src/project/program';
 import { CopperComposer } from '../src/project/frame';
 import { applyBehaviours, behaviourOutput, createBehaviour } from '../src/project/behaviours';
@@ -17,6 +17,7 @@ function project(objects: NodeDoc[], planes = 0) {
   const s = p.scenes[0];
   s.globals.find((n) => n.type === 'display')!.props.planes = planes;
   s.objects = objects;
+  migrateProject(p); // sorts controllers / objects / components into their groups
   const r = new Runner();
   r.load(sceneProgram(() => p, s.id));
   return { p, s, r };
@@ -36,7 +37,7 @@ describe('node registry', () => {
 
 describe('copper compositor', () => {
   it('merges line values, emits only changes, and restores the base value', () => {
-    const { r } = project([obj('gradient', { top: '$F00', bottom: '$F00', from: 10, to: 20, steps: 2 })]);
+    const { r } = project([obj('gradient', { colorA: '$F00', colorB: '$F00', y: 10, height: 10, steps: 2 })]);
     r.render(0);
     expect(px(r, 50, 5)).toBe(0x113); // above: palette col00
     expect(px(r, 50, 10)).toBe(0xf00);
@@ -45,8 +46,8 @@ describe('copper compositor', () => {
   });
 
   it('later (front) nodes overwrite earlier ones on the same line', () => {
-    const back = obj('gradient', { top: '$00F', bottom: '$00F' }, 'back');
-    const front = obj('gradient', { top: '$0F0', bottom: '$0F0', from: 100, to: 110, steps: 2 }, 'front');
+    const back = obj('gradient', { colorA: '$00F', colorB: '$00F' }, 'back');
+    const front = obj('gradient', { colorA: '$0F0', colorB: '$0F0', y: 100, height: 10, steps: 2 }, 'front');
     const { r } = project([front, back]); // index 0 = front
     r.render(0);
     expect(px(r, 10, 50)).toBe(0x00f);
@@ -178,7 +179,7 @@ describe('behaviours (Cavalry style)', () => {
 
 describe('frames render the same in any order', () => {
   it('the top border shows palette colour 0, not the last copper colour of the frame before', () => {
-    const { r } = project([obj('gradient', { top: '$F00', bottom: '$0F0', from: 10, to: 256, steps: 8 })]);
+    const { r } = project([obj('gradient', { colorA: '$F00', colorB: '$0F0', y: 10, height: 246, steps: 8 })]);
     r.render(0);
     r.render(0); // second pass: the copper ended the last frame on green
     expect(r.fb[2 * FB_W + 40]).toBe(0x113); // border line above the display window
@@ -186,7 +187,7 @@ describe('frames render the same in any order', () => {
   });
 
   it('a colour the copper changed in another frame does not leak into this one', () => {
-    const grad = obj('gradient', { reg: 3, top: '$F00', bottom: '$0F0', from: 0, to: 256, steps: 8 });
+    const grad = obj('gradient', { target: 'COLOR03', colorA: '$F00', colorB: '$0F0', steps: 8 });
     grad.tracks.visible = [{ f: 0, v: true, e: 'hold' }, { f: 10, v: false, e: 'hold' }];
     const a = project([grad]);
     a.r.render(5); // gradient on: copper leaves colour 3 green

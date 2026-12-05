@@ -6,6 +6,10 @@
 export const COST = {
   /** Raster bars: copy one shade from a table per bar per line. */
   BAR_LINE: 16,
+  /** Sine deformer: table lookup + scale per line (the MOVE value write is charged by the register field). */
+  SINE_LINE: 12,
+  /** A script tick: on the Amiga this is your own 68000 code; the base cost is the call + a few loads. */
+  SCRIPT_TICK: 60,
   /** Plasma: 3 sine-table lookups + add + store, per cell (copper) or chunky pixel. */
   PLASMA_CELL: 30,
   /** Rotozoomer inner loop per chunky pixel (texture fetch, two steps, store). */

@@ -96,7 +96,10 @@ export const SpriteNode: NodeType = {
     SPEED,
     P.int('channel', 'Channel', 0, {
       min: 0, max: 31,
-      help: 'Hardware sprite 0–7. Pairs share colours: 0+1 → 17–19, 2+3 → 21–23, 4+5 → 25–27, 6+7 → 29–31. 8–31 are virtual (god mode, flagged).',
+      help: 'Hardware sprite 0–7. Colour group by pair: 0+1 → COLOR17–19, 2+3 → 21–23, 4+5 → 25–27, 6+7 → 29–31. 8–31 are virtual (god mode, flagged).',
+    }),
+    P.enum('priority', 'Priority', 'front', [['front', 'In front of playfield'], ['behind', 'Behind playfield']], {
+      help: 'BPLCON2 playfield priority for this sprite pair (PF2P). Behind = bitplane pixels ≠ 0 cover the sprite.',
     }),
   ],
   init(api, n) {
@@ -132,8 +135,17 @@ export const SpriteNode: NodeType = {
     api.poke(b, pos);
     api.poke(b + 2, ctl);
     api.spritePtr(ch, b);
+    if (n.get<string>('priority') === 'behind') n.fx.spritesBehind.add(ch >> 1);
   },
   moving: (n) => n.get<number>('animSpeed') !== 0,
+};
+
+/** Blitter minterms a bob can use. channels = DMA channels the blit reads/writes. */
+const MINTERMS: Record<string, { label: string; channels: number; con0: number }> = {
+  cookie: { label: 'Cookie-cut (A mask, B image, C background → D)', channels: 4, con0: 0x0fca },
+  or: { label: 'OR (B | C → D)', channels: 3, con0: 0x0dfc },
+  xor: { label: 'XOR (B ^ C → D)', channels: 3, con0: 0x0d3c },
+  copy: { label: 'Copy (B → D, no transparency)', channels: 2, con0: 0x09f0 },
 };
 
 // ---------------------------------------------------------------- bobs
@@ -155,10 +167,19 @@ export const BobNode: NodeType = {
     P.int('count', 'Count', 1, { min: 1, max: 64, help: 'Copies that follow the same path, each Delay frames behind the one before (a bob snake).' }),
     P.int('delay', 'Delay', 4, { min: 0, max: 50, unit: 'frames' }),
     P.int('colStart', 'Colours from', 4, { min: 1, max: 28, help: 'Uses 4 shades: this colour and the 3 after it.' }),
+    P.enum('minterm', 'Blit', 'cookie', Object.entries(MINTERMS).map(([k, v]) => [k, v.label] as [string, string]), {
+      help: 'The blitter logic function (BLTCON0 minterm). Fewer channels = cheaper: copy 2, OR / XOR 3, cookie-cut 4 cc per word.',
+    }),
+    P.enum('planes', 'Bitplanes', 'all', [['all', 'All'], ['low', 'Planes 1–2 only'], ['high', 'Planes 3–4 only']], {
+      help: 'Which bitplanes the bob is blitted into. Fewer planes = cheaper, and the other planes show through (fake transparency / dual-playfield-ish).',
+    }),
   ],
   frame(api, n) {
     if (!n.get<boolean>('visible')) return;
     const size = Number(n.get<string>('size'));
+    const mt = MINTERMS[n.get<string>('minterm')] ?? MINTERMS.cookie, planeSel = n.get<string>('planes');
+    const planeMask = planeSel === 'low' ? 0b11 : planeSel === 'high' ? 0b1100 : 0xff;
+    const nPlanes = planeSel === 'all' ? Math.max(1, n.fx.planes) : 2;
     const frames = shapeFrames(n.get<string>('image'), size, 4);
     const count = n.get<number>('count'), delay = n.get<number>('delay'), c0 = n.get<number>('colStart');
     const pf = n.fx.pf, t = n.propTime('frame');
@@ -169,14 +190,19 @@ export const BobNode: NodeType = {
       const img = frames[animIndex(n, t - (i * delay) / FPS)];
       for (let py = 0; py < size; py++)
         for (let px = 0; px < size; px++) {
-          const c = img[py * size + px];
-          if (c) pf.set(x + px, y + py, c0 + c - 1);
+          const c = img[py * size + px], sx = x + px, sy = y + py;
+          const v = c ? (c0 + c - 1) & planeMask : 0;
+          const bg = pf.get(sx, sy);
+          // What the minterm does to the bits in the planes we blit into; other planes keep the background.
+          const keep = bg & ~planeMask, cur = bg & planeMask;
+          const out = n.node.props.minterm === 'copy' ? v : !c ? cur : n.node.props.minterm === 'or' ? cur | v : n.node.props.minterm === 'xor' ? cur ^ v : v;
+          pf.set(sx, sy, keep | out);
         }
     }
-    pf.uses(c0 + 3, n.node.name);
-    // Per bob: cookie-cut (A mask, B image, C background → D) + erase (D only), interleaved planes = one blit each.
-    const words = (size / 16 + 1) * size * Math.max(1, n.fx.planes);
-    api.blitCost(count * (blitCC(words, 4) + blitCC(words, 1)));
+    pf.uses((c0 + 3) & planeMask, n.node.name);
+    // Per bob: the blit (minterm channels) + erase (D only); size/16 + 1 words per line for shifting.
+    const words = (size / 16 + 1) * size * nPlanes;
+    api.blitCost(count * (blitCC(words, mt.channels) + blitCC(words, 1)));
     api.cpu(count * 2 * COST.BLIT_SETUP);
   },
   moving: (n) => n.get<number>('animSpeed') !== 0,

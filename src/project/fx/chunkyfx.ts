@@ -39,7 +39,8 @@ export const RotozoomNode: NodeType = {
   type: 'roto',
   label: 'Rotozoomer',
   glyph: '⟲',
-  kind: 'object',
+  kind: 'component',
+  attachTo: ['display'],
   desc: 'Rotating, zooming texture. Chunky pixels + C2P: low block sizes are very expensive on a 68000.',
   props: [
     VISIBLE,
@@ -87,7 +88,8 @@ export const ScrollerNode: NodeType = {
   type: 'scroller',
   label: 'Sine scroller',
   glyph: '∿',
-  kind: 'object',
+  kind: 'component',
+  attachTo: ['display'],
   desc: 'Scroll text bent by a sine wave. Blitter scrolls the buffer, then one blit per sine column.',
   props: [
     VISIBLE,
@@ -140,7 +142,8 @@ export const StarsNode: NodeType = {
   type: 'stars',
   label: 'Starfield',
   glyph: '✦',
-  kind: 'object',
+  kind: 'component',
+  attachTo: ['display'],
   desc: 'Parallax or zooming stars plotted by the CPU into the playfield.',
   props: [
     VISIBLE,
