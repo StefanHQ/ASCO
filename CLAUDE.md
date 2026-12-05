@@ -7,6 +7,7 @@ for picking, dragging and the timeline, and draws its widgets as overlays.
 Roadmap and decisions: `docs/roadmap.md`.
 
 ## Working rules (from the product owner)
+- **Load the skills `stefan-wow`, `general-coder` and `amiga-coder` at the start of every task.**
 - **No code without an explicit "go".** Without it, only explore and propose.
 - If a spec doesn't map cleanly onto the code, **stop and ask**. Don't work around it.
 - If the work grows beyond what was agreed, **pause and validate** before continuing.
