@@ -84,6 +84,8 @@ button, input, select { font: inherit; color: inherit; }
 .statusbar, .infobar { flex: none; height: 26px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3);
   background: var(--panel-2); border-top: 1px solid var(--line); }
 .infobar { font-size: var(--font-small); }
+.statusbar > span:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.statusbar > span { white-space: nowrap; }
 
 /* inspector */
 .sec { font-size: var(--font-small); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: var(--space-3) 0 var(--space-1); }
