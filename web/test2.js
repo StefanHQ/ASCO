@@ -415,9 +415,11 @@ var Test2 = (function () {
 
     // --- viewport: Amiga screen pixels <-> page pixels -------------------------
     // The emulator canvas shows texels xOff .. xOff + clipped_width of a line
-    // (4 texels per lores pixel; display window starts at $81) and lines
-    // yOff .. yOff + clipped_height. Those are the emulator page's own values.
-    const TEXELS_PER_PX = 4, DIW_LEFT = 0x81;
+    // and lines yOff .. yOff + clipped_height (the emulator page's own values).
+    // A texture line starts at the horizontal blank (HBLANK_MIN = $12 colour
+    // clocks, 8 texels each), and a lores pixel is 4 texels wide, so lores
+    // position p (display window left edge = $81) is texel 4p - 8 * $12.
+    const TEXELS_PER_PX = 4, DIW_LEFT = 0x81, HBLANK_TEXELS = 8 * 0x12;
     let overlay = null, octx = null;
 
     function view() {
@@ -428,9 +430,9 @@ var Test2 = (function () {
         const left = f.left - o.left + r.left, top = f.top - o.top + r.top;
         const sxk = r.width / cw, syk = r.height / ch;
         return {
-            toX: (X) => left + (TEXELS_PER_PX * (DIW_LEFT + X) - xOff) * sxk,
+            toX: (X) => left + (TEXELS_PER_PX * (DIW_LEFT + X) - HBLANK_TEXELS - xOff) * sxk,
             toY: (Y) => top + (FIRST_LINE + Y - yOff) * syk,
-            fromX: (px) => (px - left) / sxk / TEXELS_PER_PX + xOff / TEXELS_PER_PX - DIW_LEFT,
+            fromX: (px) => ((px - left) / sxk + xOff + HBLANK_TEXELS) / TEXELS_PER_PX - DIW_LEFT,
             fromY: (py) => (py - top) / syk + yOff - FIRST_LINE,
         };
     }
