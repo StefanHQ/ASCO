@@ -1,7 +1,7 @@
 # ASCO — Amiga Creator Studio
 
 An editor / engine to prototype and build demos and games for **Amiga OCS (A500, PAL)**.
-Core idea: **emulator first.** The vAmigaWebEd emulator (a fork of vAmigaWeb) is the truth:
+Core idea: **emulator first.** The vAmigaHook emulator (vAmigaWeb with hooks) is the truth:
 picture, real cost, real limits. JS drives it through Amigo; the editor keeps a scene model
 for picking, dragging and the timeline, and draws its widgets as overlays.
 Roadmap and decisions: `docs/roadmap.md`.
@@ -22,7 +22,7 @@ ASCO editor   UI: viewport overlays, inspector, timeline, transport. Scriptable 
 AMega         (later) scene graph / components / scripting on top of Amigo.
 Amigo         amigo/  Lean core: drives the emulated Amiga (registers, chip RAM, copper, blits,
               sprites, frame loop) + the 68000 host program. Usable headless (code, AI).
-vAmigaWebEd   Separate repo (StefanHQ/vAmigaWebEd). Emulator + generic memory/register access
+vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/register access
               (vAmigaEd API). Bundled into the site by the build; knows nothing above it.
 ```
 - `amigo/` never imports from the editor.
