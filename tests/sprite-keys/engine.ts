@@ -166,6 +166,7 @@ export function start(w: EmuWindow): void {
             setup(E);
             E.pokeReg(REG.DMACON, 0x83A0);                       // DMA on: bitplanes, copper, sprites
             first = false; ready = true; ui.running = true;
+            changed();
         }
         if (time.playing) {
             if (time.t < time.end) time.t++;
