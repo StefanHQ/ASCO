@@ -25,7 +25,7 @@ _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emul
 | Part | Repo | What it is |
 |---|---|---|
 | **ASCO** | StefanHQ/ASCO | The editor: timeline, scene graph, inspector, UI. Talks only to Amigo. |
-| **Amigo** | StefanHQ/Amigo (public) | Lean core, like a PICO-8 virtual console that outputs to vAmiga: base functions (blits, copper, palette, sprites, frame loop), the blit list and the host program. Usable without ASCO (headless, scripts, AI). |
+| **Amigo** | StefanHQ/ASCO, `amigo/` | Lean core, like a PICO-8 virtual console that outputs to vAmiga: base functions (blits, copper, palette, sprites, frame loop), the blit list and the host program. Usable without ASCO (headless, scripts, AI). |
 | **Amiga** | StefanHQ/vAmigaHook (public fork) | The emulator plus generic memory / register access. Knows nothing above it. |
 
 **Emulator first:**
@@ -115,8 +115,9 @@ Skip Cursor (extra tool and subscription, no real gain).
 3. V3: export to vAmiga, calibrate the cost table.
 
 ## Links
-- Amigo test 1 (live): https://stefanhq.github.io/Amigo/
+- Test 1 (live): https://stefanhq.github.io/ASCO/tests/
+- Test 2 (live): https://stefanhq.github.io/ASCO/tests/test2.html
 - vAmigaHook (live): https://stefanhq.github.io/vAmigaHook/
-- Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/Amigo · https://github.com/StefanHQ/vAmigaHook
+- Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/vAmigaHook
 - V1 prototype (simulator): https://claude.ai/artifact/WU1p4KG4hMkoW73mbP74Ki
 - V2 editor preview: https://claude.ai/artifact/5vostdXAXgzN8183xKSi7A
