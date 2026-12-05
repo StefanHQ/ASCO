@@ -1,0 +1,71 @@
+# Assembles the Amigo host boot block with vasm, wraps it into a bootable .adf
+# and publishes the test pages (site/tests/, with the Amigo core and the
+# emulator next to them). Pushes to main are deployed to GitHub Pages.
+# archive/ is not built.
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build vasm (68000, Motorola syntax)
+        run: |
+          # The vasm site refuses GitHub runners, so build from a mirror of its source
+          git clone --depth 1 https://github.com/mbitsnbites/vasm-mirror.git vasm
+          make -C vasm CPU=m68k SYNTAX=mot -j"$(nproc)" > /dev/null
+          vasm/vasmm68k_mot 2>&1 | head -1 || true
+
+      - name: Assemble host
+        run: |
+          mkdir -p build site/tests
+          vasm/vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s
+          node amigo/tools/mkadf.mjs build/host.bin site/tests/host.adf
+
+      - name: Assemble site
+        run: |
+          cp tests/* site/tests/
+          cp amigo/amigo.js site/tests/
+          ls -la site/tests
+
+      # The emulator goes into site/emu: static files from the fork's source,
+      # the built ones (page, JS, WebAssembly) from its published site.
+      - name: Bundle the emulator (vAmigaHook)
+        run: |
+          git clone --depth 1 https://github.com/StefanHQ/vAmigaHook.git emu-src
+          mkdir -p site/tests/emu
+          cp -r emu-src/js emu-src/css emu-src/img emu-src/roms emu-src/sounds site/tests/emu/
+          cp emu-src/manifest.json site/tests/emu/
+          for f in index.html vAmiga.js vAmiga.wasm; do
+            curl -fsSL "https://stefanhq.github.io/vAmigaHook/$f" -o "site/tests/emu/$f"
+          done
+          ls -la site/tests/emu
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
