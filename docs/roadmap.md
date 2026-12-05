@@ -8,7 +8,7 @@ _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emul
 
 ## Status (2026-12-05)
 - **Three parts, three repos** (see "Architecture" below).
-- **vAmigaWebEd** (fork of vAmigaWeb): JS access to the running Amiga: chip / slow / fast RAM, custom registers, a callback every frame in vertical blank, and a chip-state debug readout. Built by GitHub Actions, published on GitHub Pages.
+- **vAmigaHook** (fork of vAmigaWeb, was vAmigaWebEd): JS access to the running Amiga: chip / slow / fast RAM, custom registers, a callback every frame in vertical blank, and a chip-state debug readout. Built by GitHub Actions, published on GitHub Pages.
 - **Amigo test 1 runs live** (ladder step 3): dual playfield with 6 bitplanes, copper bar, a 7-colour gouraud torus drawn by JS into playfield 1 (god blit), the same torus copied by the real blitter into playfield 2 (CPU-driven **11.8%** of the frame, copper-driven **8.9%**), and a 64×64 clock from 4 attached sprite pairs. The 68000 only runs a small host program.
 - Emulator fixes on the way, all in the fork: the register-change queue overflowed with many editor writes at once (8 → 256 entries); changes due at the same moment were applied newest-first (now in order); the service worker reloaded the page after each deploy.
 - **ASCO editor UI:** work in progress, not connected to Amigo yet.
@@ -26,7 +26,7 @@ _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emul
 |---|---|---|
 | **ASCO** | StefanHQ/ASCO | The editor: timeline, scene graph, inspector, UI. Talks only to Amigo. |
 | **Amigo** | StefanHQ/Amigo (public) | Lean core, like a PICO-8 virtual console that outputs to vAmiga: base functions (blits, copper, palette, sprites, frame loop), the blit list and the host program. Usable without ASCO (headless, scripts, AI). |
-| **Amiga** | StefanHQ/vAmigaWebEd (public fork) | The emulator plus generic memory / register access. Knows nothing above it. |
+| **Amiga** | StefanHQ/vAmigaHook (public fork) | The emulator plus generic memory / register access. Knows nothing above it. |
 
 **Emulator first:**
 - **Emulator** = the truth: picture, real cost (% of frame), real limits and quirks.
@@ -68,7 +68,7 @@ When this round trip works, the pipeline is proven.
 - **Machine:** set by Amigo at every boot: ECS chipset, 2 MB chip, no slow RAM, 2 MB fast, 68000, AROS ROM (free). More chip RAM than an A500 makes prototyping easier; the editor should later warn about data above 512K.
 - **Asm is assembled outside the browser for now** (vasm in the GitHub build); an in-browser assembler later.
 - **Builds:** every repo builds on GitHub Actions and publishes to GitHub Pages; minutes per build is fine. Merging to `main` publishes. Fast local builds only when needed later.
-- **Debug readout:** `vAmigaEd.debug()` and the Debug button show the chip state the emulator really holds.
+- **Debug readout:** `vAmigaHook.debug()` and the Debug button show the chip state the emulator really holds.
 - **Scrubbing:** later, via emulator saved states (e.g. one per second, then run forward). Instant jumps in a simulator would often be fake anyway, since real scenes keep state (double buffers, restored backgrounds).
 - **Backlog:** PR preview links (Netlify or Cloudflare Pages), Amigo issue #5. Possible because the emulator is bundled into Amigo's site (`emu/`).
 
@@ -116,7 +116,7 @@ Skip Cursor (extra tool and subscription, no real gain).
 
 ## Links
 - Amigo test 1 (live): https://stefanhq.github.io/Amigo/
-- vAmigaWebEd (live): https://stefanhq.github.io/vAmigaWebEd/
-- Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/Amigo · https://github.com/StefanHQ/vAmigaWebEd
+- vAmigaHook (live): https://stefanhq.github.io/vAmigaHook/
+- Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/Amigo · https://github.com/StefanHQ/vAmigaHook
 - V1 prototype (simulator): https://claude.ai/artifact/WU1p4KG4hMkoW73mbP74Ki
 - V2 editor preview: https://claude.ai/artifact/5vostdXAXgzN8183xKSi7A

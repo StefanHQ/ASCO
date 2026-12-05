@@ -8,7 +8,7 @@
 ;   - write beam positions to the status block, so JS can show the cost
 ;
 ; Everything else (display setup, copper lists, bitmaps, palette) is written
-; by Amigo's JS side through vAmigaEd.
+; by Amigo's JS side through vAmigaHook.
 ;
 ; Assembled with vasm (Motorola syntax): vasmm68k_mot -Fbin -m68010
 ; ---------------------------------------------------------------------------

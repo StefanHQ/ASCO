@@ -23,7 +23,7 @@ AMega         (later) scene graph / components / scripting on top of Amigo.
 Amigo         amigo/  Lean core: drives the emulated Amiga (registers, chip RAM, copper, blits,
               sprites, frame loop) + the 68000 host program. Usable headless (code, AI).
 vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/register access
-              (vAmigaEd API). Bundled into the site by the build; knows nothing above it.
+              (vAmigaHook API). Bundled into the site by the build; knows nothing above it.
 ```
 - `amigo/` never imports from the editor.
 - Function naming: `asm.*` = has a 68000 asm twin and runs on a real Amiga; `js.*` (god) = JS feeds it,

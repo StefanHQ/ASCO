@@ -811,7 +811,7 @@ var Test2 = (function () {
 
     // --- start -------------------------------------------------------------------
     function start(win, frameEl, elements) {
-        W = win; E = win.vAmigaEd; iframe = frameEl; els = elements;
+        W = win; E = win.vAmigaHook; iframe = frameEl; els = elements;
         overlay = els.overlay; octx = overlay.getContext('2d');
         insp = els.inspector;
         initOverlay();

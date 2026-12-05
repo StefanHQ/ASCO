@@ -2,11 +2,11 @@
  * Amigo - lean core that drives a real (emulated) Amiga.
  *
  * First test version: these helpers are the starting point, not a settled
- * API. They run in the page that embeds the vAmigaWebEd emulator and talk
- * to it through its vAmigaEd access API.
+ * API. They run in the page that embeds the vAmigaHook emulator and talk
+ * to it through its vAmigaHook access API.
  */
 var Amigo = (function () {
-    // The emulator (vAmigaWebEd) is bundled into this site by the build, so
+    // The emulator (vAmigaHook) is bundled into this site by the build, so
     // page and emulator always come from the same place: published, local
     // or a preview. A browser only lets the page reach into its frame then.
     const EMU_PAGE = 'emu/';
@@ -68,8 +68,8 @@ var Amigo = (function () {
         log('starting emulator');
         const w = await waitFor(() => {
             const w = iframe.contentWindow;
-            return w && w.vAmigaEd && w.Module && w.Module._wasm_ed_chip_size &&
-                w.Module._wasm_ed_chip_size() > 0 && typeof w.wasm_loadfile === 'function' &&
+            return w && w.vAmigaHook && w.Module && w.Module._wasm_hook_chip_size &&
+                w.Module._wasm_hook_chip_size() > 0 && typeof w.wasm_loadfile === 'function' &&
                 typeof w.wasm_configure_multi === 'function' ? w : null;
         }, 'the emulator');
         log('setting up the machine');
@@ -79,7 +79,7 @@ var Amigo = (function () {
         const adf = new Uint8Array(await (await fetch(host_adf_url)).arrayBuffer());
         w.wasm_loadfile('amigo-host.adf', adf, 0);
         log('waiting for the host to take over');
-        await waitFor(() => w.vAmigaEd.read32(MAP.STATUS + ST.MAGIC) === MAGIC, 'the host');
+        await waitFor(() => w.vAmigaHook.read32(MAP.STATUS + ST.MAGIC) === MAGIC, 'the host');
         log('host running');
         return w;
     }
