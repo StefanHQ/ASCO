@@ -1,0 +1,55 @@
+# Assembles the host boot block with vasm, wraps it into a bootable .adf and
+# publishes the web test pages. Pushes to main are deployed to GitHub Pages.
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build vasm (68000, Motorola syntax)
+        run: |
+          # The vasm site refuses GitHub runners, so build from a mirror of its source
+          git clone --depth 1 https://github.com/mbitsnbites/vasm-mirror.git vasm
+          make -C vasm CPU=m68k SYNTAX=mot -j"$(nproc)" > /dev/null
+          vasm/vasmm68k_mot 2>&1 | head -1 || true
+
+      - name: Assemble host
+        run: |
+          mkdir -p build site
+          vasm/vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin host/host.s
+          node tools/mkadf.mjs build/host.bin site/host.adf
+
+      - name: Assemble site
+        run: |
+          cp web/* site/
+          ls -la site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
