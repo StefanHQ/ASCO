@@ -37,6 +37,15 @@ var Amigo = (function () {
         BLTSIZE: 0x058, BLTAMOD: 0x064, BLTDMOD: 0x066,
     };
 
+    // The emulated machine Amigo runs on. Set at every boot, so the result
+    // does not depend on vAmigaWeb settings saved in the browser. Not saved.
+    const MACHINE = {
+        AGNUS_REVISION: 'ECS_2MB', DENISE_REVISION: 'ECS',
+        CHIP_RAM: 2048, SLOW_RAM: 0, FAST_RAM: 2048,
+        CPU_REVISION: 0, CPU_OVERCLOCKING: 0,
+        MEM_BUS_WIDTH: 16, MEM_BANKMAP: 'A500',
+    };
+
     function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
     async function waitFor(test, what, timeout_ms = 90000) {
         const t0 = Date.now();
@@ -57,8 +66,12 @@ var Amigo = (function () {
         const w = await waitFor(() => {
             const w = iframe.contentWindow;
             return w && w.vAmigaEd && w.Module && w.Module._wasm_ed_chip_size &&
-                w.Module._wasm_ed_chip_size() > 0 && typeof w.wasm_loadfile === 'function' ? w : null;
+                w.Module._wasm_ed_chip_size() > 0 && typeof w.wasm_loadfile === 'function' &&
+                typeof w.wasm_configure_multi === 'function' ? w : null;
         }, 'the emulator');
+        log('setting up the machine');
+        const problem = w.wasm_configure_multi(Object.entries(MACHINE).map(([k, v]) => k + '=' + v).join('\n'));
+        if (problem) throw new Error('Amigo: machine setup failed: ' + problem);
         log('inserting host disk');
         const adf = new Uint8Array(await (await fetch(host_adf_url)).arrayBuffer());
         w.wasm_loadfile('amigo-host.adf', adf, 0);
@@ -149,7 +162,7 @@ var Amigo = (function () {
     }
 
     return {
-        MAP, REG, ST, PLANE_BYTES, LINES_PER_FRAME: 313,
+        MAP, REG, ST, PLANE_BYTES, LINES_PER_FRAME: 313, MACHINE,
         boot, Copper, blitCopy, cpuBlitList, copperBlits, c2p, status, setCpuBlits,
     };
 })();
