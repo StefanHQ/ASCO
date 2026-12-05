@@ -34,7 +34,8 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 ```
 amigo/        src/amigo.ts (core), src/vamigahook.ts (emulator API types), host/host.s (boot block
               host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu)
-tests/        test pages + their .ts: index.html = test 1, test2.html = tiny editor (god/real scrubbing)
+tests/        test pages: index.html = always the newest test (now 03-sprite-keys, React, in sprite-keys/),
+              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html. ui/tokens.css = design tokens
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
 .github/      build.yml: vasm → public/host.adf, emulator → public/emu, tsc + vite build → site/tests/,
@@ -58,5 +59,6 @@ public/       not in git: host.adf and emu/, copied into the build as they are
 - Every change: branch → PR (GitHub Actions builds it) → merge → GitHub Pages. PR builds are not
   deployed, so live checks happen after the merge.
 - Local: `npm install`, `npm run emu` (emulator → public/emu), `npm run dev`. host.adf needs vasm.
-- Live pages: `https://stefanhq.github.io/ASCO/tests/` (test 1), `.../tests/test2.html` (test 2).
+- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`.
+- When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).

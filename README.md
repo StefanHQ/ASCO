@@ -9,9 +9,10 @@ the editor keeps a scene model for picking, dragging and the timeline, and draws
 Early days: what runs today are two test pages.
 
 ## Try it
-- **Test 1:** https://stefanhq.github.io/ASCO/tests/ — dual playfield, a JS-drawn torus copied by the
+- **Test 3, sprite keys (newest):** https://stefanhq.github.io/ASCO/tests/ — keyframe 16 × 16 hardware sprites (in progress).
+- **Test 1:** https://stefanhq.github.io/ASCO/tests/01-blits.html — dual playfield, a JS-drawn torus copied by the
   blitter (driven by the CPU or the copper, cost shown as % of the frame), a sprite clock, a copper bar.
-- **Test 2:** https://stefanhq.github.io/ASCO/tests/test2.html — a tiny editor on the same scene:
+- **Test 2:** https://stefanhq.github.io/ASCO/tests/02-god-scrub.html — a tiny editor on the same scene:
   select and drag, inspector, timeline with transport, and two kinds of scrubbing:
   **god** (JS recreates any frame from a saved scene state) and **real** (emulator snapshots).
 
@@ -34,7 +35,7 @@ JS only. Precalculated tables, copper lists and bitplanes are data (assets), not
 | `amigo/src/` | The Amigo core (`amigo.ts`) and types for the emulator API (`vamigahook.ts`) |
 | `amigo/host/` | The host boot block (`host.s`, 68000 asm, vasm) |
 | `amigo/tools/` | `mkadf.mjs` (boot block → `.adf`), `fetch-emu.sh` (fetches the emulator) |
-| `tests/` | The test pages: `index.html` (test 1), `test2.html` (test 2), and their TypeScript |
+| `tests/` | The test pages: `index.html` is always the newest test, older ones keep a numbered name; `ui/tokens.css` holds the design tokens |
 | `docs/` | `roadmap.md` |
 | `archive/` | The earlier virtual-OCS simulator and v2 React editor; read-only, not built |
 
