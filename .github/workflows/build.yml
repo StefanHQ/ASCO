@@ -36,6 +36,19 @@ jobs:
           cp web/* site/
           ls -la site
 
+      # The emulator goes into site/emu: static files from the fork's source,
+      # the built ones (page, JS, WebAssembly) from its published site.
+      - name: Bundle the emulator (vAmigaWebEd)
+        run: |
+          git clone --depth 1 https://github.com/StefanHQ/vAmigaWebEd.git emu-src
+          mkdir -p site/emu
+          cp -r emu-src/js emu-src/css emu-src/img emu-src/roms emu-src/sounds site/emu/
+          cp emu-src/manifest.json site/emu/
+          for f in index.html vAmiga.js vAmiga.wasm; do
+            curl -fsSL "https://stefanhq.github.io/vAmigaWebEd/$f" -o "site/emu/$f"
+          done
+          ls -la site/emu
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

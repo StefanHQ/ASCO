@@ -6,7 +6,10 @@
  * to it through its vAmigaEd access API.
  */
 var Amigo = (function () {
-    const EMU_PAGE = 'https://stefanhq.github.io/vAmigaWebEd/';
+    // The emulator (vAmigaWebEd) is bundled into this site by the build, so
+    // page and emulator always come from the same place: published, local
+    // or a preview. A browser only lets the page reach into its frame then.
+    const EMU_PAGE = 'emu/';
 
     // Fixed chip RAM map. HOST/STATUS must match host/host.s.
     const MAP = {
