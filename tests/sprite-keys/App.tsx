@@ -1,0 +1,51 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import * as Amigo from '../../amigo/src/amigo';
+import * as Eng from './engine';
+import { Viewport } from './Viewport';
+import { Outliner } from './Outliner';
+import { Inspector } from './Inspector';
+import { Timeline } from './Timeline';
+
+declare const __BUILD_SHA__: string;
+declare const __BUILD_DATE__: string;
+export const TEST_NAME = '03-sprite-keys';
+
+/** Re-renders the component when the engine reports a change. */
+export function useEngine(): number { return useSyncExternalStore(Eng.subscribe, Eng.getVersion); }
+
+export function App() {
+    useEngine();
+    const iframe = useRef<HTMLIFrameElement>(null);
+    useEffect(() => {
+        if (!iframe.current) return;
+        Amigo.boot(iframe.current, 'host.adf', Eng.setStatus)
+            .then((w) => { Eng.start(w); Eng.setStatus('running'); })
+            .catch((e: Error) => { Eng.setStatus('ERROR ' + e.message); console.error(e); });
+    }, []);
+    return (
+        <div className="app">
+            <header className="toolbar">
+                <span className="logo">ASCO</span>
+                <span className="spacer" />
+                <span className="build mono">{TEST_NAME} · {__BUILD_SHA__} · {__BUILD_DATE__}</span>
+            </header>
+            <main className="work">
+                <Outliner />
+                <Viewport iframe={iframe} />
+                <Inspector />
+            </main>
+            <Timeline />
+            <footer className="statusbar">
+                <span>tiny editor: add sprites in the outliner, select one to see it in the inspector</span>
+                <span className="muted">{Eng.ui.status}</span>
+            </footer>
+            <footer className="infobar mono"><InfoLine /></footer>
+        </div>
+    );
+}
+
+function InfoLine() {
+    useEngine();
+    const n = Eng.scene.sprites.length;
+    return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · god mode</span>;
+}

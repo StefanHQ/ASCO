@@ -38,6 +38,8 @@ export interface EmuModule {
     HEAPU8: Uint8Array;
     _wasm_hook_chip_size(): number;
     _wasm_execute_one_frame(): void;
+    /** Address in HEAPU8 of the last finished picture: RGBA, 313 lines of HPIXELS. */
+    _wasm_pixel_buffer(): number;
 }
 
 /** The emulator page's window, as seen from the parent page. */

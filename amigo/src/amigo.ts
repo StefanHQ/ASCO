@@ -174,3 +174,29 @@ export function setCpuBlits(E: VAmigaHook, on: boolean, list_addr: number = MAP.
     E.write32(MAP.STATUS + ST.LIST, list_addr);
     E.write16(MAP.STATUS + ST.MODE, on ? 1 : 0);
 }
+
+// --- picture ---------------------------------------------------------------
+// Reads the emulator's last finished picture straight from its memory: the
+// 320 x 256 lores display window (DIWSTRT $2C81), one RGBA pixel per lores
+// pixel. Row = beam line; texel = (2 * hpos - 4 * $12) * TPP, where hpos is
+// in lores pixels and $12 colour clocks of horizontal blank come first.
+export const PIC_W = 320, PIC_H = 256;
+const DIW_LINE = 0x2C, DIW_HPOS = 0x81, HBLANK_CC = 0x12;
+
+export interface PictureReader { read(out: Uint32Array): void; }
+
+export function pictureReader(w: EmuWindow): PictureReader {
+    const [hpixels, tpp] = w.eval('[HPIXELS, TPP]') as [number, number];
+    const cols = new Int32Array(PIC_W);
+    for (let x = 0; x < PIC_W; x++) cols[x] = (2 * (DIW_HPOS + x) - 4 * HBLANK_CC) * tpp + (tpp >> 1);
+    return {
+        read(out: Uint32Array): void {
+            const base = w.Module._wasm_pixel_buffer();
+            const px = new Uint32Array(w.Module.HEAPU8.buffer, base, hpixels * 313);
+            for (let y = 0, d = 0; y < PIC_H; y++) {
+                const row = (DIW_LINE + y) * hpixels;
+                for (let x = 0; x < PIC_W; x++) out[d++] = px[row + cols[x]] | 0xFF000000;
+            }
+        },
+    };
+}

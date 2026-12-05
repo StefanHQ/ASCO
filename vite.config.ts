@@ -3,20 +3,32 @@
 // (public/emu, from `npm run emu`) and the host disk (public/host.adf,
 // built by vasm in CI).
 import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import { execSync } from 'node:child_process';
 import { resolve } from 'node:path';
+
+const sha = (process.env.GITHUB_SHA ?? (() => {
+    try { return execSync('git rev-parse HEAD').toString().trim(); } catch { return 'local'; }
+})()).slice(0, 7);
 
 export default defineConfig({
     root: 'tests',
     base: './',
     publicDir: resolve(__dirname, 'public'),
+    plugins: [react()],
+    define: {
+        __BUILD_SHA__: JSON.stringify(sha),
+        __BUILD_DATE__: JSON.stringify(new Date().toISOString().slice(0, 10)),
+    },
     build: {
         outDir: resolve(__dirname, 'site/tests'),
         emptyOutDir: true,
         target: 'es2022',
         rollupOptions: {
             input: {
-                test1: resolve(__dirname, 'tests/index.html'),
-                test2: resolve(__dirname, 'tests/test2.html'),
+                index: resolve(__dirname, 'tests/index.html'),
+                blits: resolve(__dirname, 'tests/01-blits.html'),
+                godScrub: resolve(__dirname, 'tests/02-god-scrub.html'),
             },
         },
     },

@@ -2,32 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Amigo - test 1</title>
-<style>
-  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
-  body { display: flex; flex-direction: column; }
-  header { display: flex; gap: 16px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
-  header b { color: #fff; }
-  button { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 10px; cursor: pointer; }
-  button.on { background: #2a5; color: #fff; border-color: #2a5; }
-  #log { color: #999; }
-  #stats span { color: #fff; }
-  iframe { flex: 1; width: 100%; border: 0; background: #000; }
-</style>
+<title>ASCO - 03-sprite-keys</title>
 </head>
 <body>
-<header>
-  <b>Amigo test 1</b>
-  <span>Amiga blits by:
-    <button id="cpu" class="on">CPU</button>
-    <button id="copper">Copper</button>
-  </span>
-  <span id="stats">Amigo blit (left): <span>0%</span> &nbsp; Amiga blit (right): <span id="cost">-</span></span>
-  <button id="dbg">Debug</button>
-  <span id="log">loading</span>
-</header>
-<pre id="dbgout" style="display:none; position:fixed; right:8px; top:44px; z-index:9; max-height:85vh; overflow:auto; background:rgba(0,0,0,.9); color:#0f0; padding:8px; margin:0; font:12px monospace;"></pre>
-<iframe id="emu" title="vAmigaHook"></iframe>
-<script type="module" src="./test1.ts"></script>
+<div id="root"></div>
+<script type="module" src="./sprite-keys/main.tsx"></script>
 </body>
 </html>

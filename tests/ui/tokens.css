@@ -1,0 +1,31 @@
+/* Design tokens: every colour, font and size the editor UI uses comes from here.
+   Provisional values, from the v2 ASCO editor theme. The Figma design system
+   will replace the values; widgets keep using the names. */
+:root {
+  --bg: #111319;
+  --panel: #191c24;
+  --panel-2: #20242e;
+  --raise: #2a2f3b;
+  --line: #2d3240;
+  --fg: #dde1ea;
+  --muted: #8c93a6;
+  --dim: #5b6274;
+  --accent: #e2894b;
+  --key: #f3c34f;
+  --sel: #7ab8ff;
+  --on: #1e6fd9;
+  --bad: #e5484d;
+  --field-bg: #0b0d12;
+  --ui: 'Barlow', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+  --font-size: 13px;
+  --font-small: 11px;
+  --radius: 4px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --bar-h: 36px;
+  --side-w: 240px;
+  --inspector-w: 290px;
+  color-scheme: dark;
+}
