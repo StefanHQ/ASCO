@@ -31,25 +31,31 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 
 ## Repo layout
 ```
-amigo/        amigo.js (core), host/host.s (boot block host, vasm), tools/mkadf.mjs (ADF wrapper)
-tests/        test pages: index.html = test 1, test2.html = tiny editor (god/real scrubbing)
+amigo/        src/amigo.ts (core), src/vamigahook.ts (emulator API types), host/host.s (boot block
+              host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu)
+tests/        test pages + their .ts: index.html = test 1, test2.html = tiny editor (god/real scrubbing)
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
-.github/      build.yml: vasm → host.adf, test pages + amigo.js + emulator → site/tests/, Pages deploy on main
+.github/      build.yml: vasm → public/host.adf, emulator → public/emu, tsc + vite build → site/tests/,
+              Pages deploy on main
+public/       not in git: host.adf and emu/, copied into the build as they are
 ```
 
 ## How it runs
-- `Amigo.boot()` loads the emulator in a same-origin iframe (`tests/emu/`), sets the machine
+- `Amigo.boot()` loads the emulator in a same-origin iframe (`emu/index.html` next to the page), sets the machine
   (ECS, 2 MB chip, 2 MB fast, 68000, AROS ROM), inserts `host.adf` and waits for the host.
 - The host takes over the machine, runs CPU blits at the top of each frame and reports beam lines
   in a status block. JS does all display setup, in the frame hook (vertical blank).
-- Memory map and register names: `amigo/amigo.js` (`MAP`, `REG`, `ST`).
+- Memory map and register names: `amigo/src/amigo.ts` (`MAP`, `REG`, `ST`).
 - Test 2 splits a frame into **sim** (scene logic) and **output** (writes to the Amiga).
   **God scrubbing** re-simulates in JS from a saved scene state (~1 KB/s) and lets the emulator
   draw one frame. **Real scrubbing** restores emulator snapshots (~11 MB each) and runs forward.
 - Every edit is logged with its frame, so replays repeat it.
 
 ## Build and test
-- No local build yet. Every change: branch → PR (GitHub Actions builds it) → merge → GitHub Pages.
+- TypeScript (strict) + Vite. `npm run build` = type check (`tsc`) + Vite build; a type error stops CI.
+- Every change: branch → PR (GitHub Actions builds it) → merge → GitHub Pages. PR builds are not
+  deployed, so live checks happen after the merge.
+- Local: `npm install`, `npm run emu` (emulator → public/emu), `npm run dev`. host.adf needs vasm.
 - Live pages: `https://stefanhq.github.io/ASCO/tests/` (test 1), `.../tests/test2.html` (test 2).
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).
