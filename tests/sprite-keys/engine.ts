@@ -1,33 +1,31 @@
 /*
- * Test 3 engine, plain TypeScript (no React): the scene, time, and every
- * write into the Amiga. The panels read it and call its functions; it tells
- * them when something changed (subscribe).
+ * Test 3 engine, plain TypeScript (no React): the scene model and time. The
+ * panels read it and call its functions; it tells them when something
+ * changed (subscribe). Everything that touches the Amiga goes through Amigo:
+ * the frame loop, the sprite screen and the tween controller.
  *
- * God mode only: JS writes the frame for scene time t in vertical blank.
+ * God mode: Amigo writes the frame for scene time t in vertical blank.
  * Hardware: up to 8 hardware sprites, 16 x 16, 3 colours each. Sprites
  * 0+1, 2+3, 4+5, 6+7 share colours (COLOR17-19, 21-23, 25-27, 29-31), so a
  * scene sprite belongs to a pair and takes one of its two channels.
  */
 import * as Amigo from '../../amigo/src/amigo';
-import type { EmuWindow, VAmigaHook } from '../../amigo/src/amigo';
-import { IMAGES, SPRITE_SIZE, spriteWords, type ImgName } from './images';
+import type { EmuWindow } from '../../amigo/src/amigo';
+import * as Spr from '../../amigo/src/sprites';
+import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
+import { IMAGES, type ImgName } from './images';
 import { track, valueAt, keyAt, setKey, deleteKey, moveKey, type Track, type Pos, type Ease } from './keys';
 
-const { MAP, REG } = Amigo;
-export const FIRST_LINE = 0x2C;                 // DIWSTRT line
 export const FPS = 50;
 export const MAX_SPRITES = 8;
 export const PAIRS = 4;
-export const pairColourReg = (pair: number, k: number): number => 17 + pair * 4 + k;   // k = 0..2
+export const pairColourReg = Spr.pairColourReg;
 
 export interface Sprite { id: number; name: string; pair: number; pos: Track<Pos>; img: Track<ImgName>; }
 export interface Scene {
     sprites: Sprite[];
     pairColours: Track<number>[][];             // per pair: colour 1, 2, 3 ($RGB); keys belong to the pair
 }
-
-const SPR_ADDR = [0, 1, 2, 3, 4, 5, 6, 7].map(n => MAP.SPRITES + n * 0x200);
-const SPR_END = 4 + SPRITE_SIZE * 4;            // offset of the end words
 
 // --- state -----------------------------------------------------------------
 const PAIR_DEFAULTS = [[0xFFF, 0x6AE, 0xFFF], [0xFD4, 0xC52, 0xFFE], [0x8E8, 0x2A4, 0xEFE], [0xF8C, 0xA3A, 0xFEF]];
@@ -156,61 +154,25 @@ export function seek(t: number): void {
     changed();
 }
 
-// --- Amiga output -------------------------------------------------------------
-let W: EmuWindow | null = null, E: VAmigaHook | null = null;
-let quiet = false, back: number = MAP.COPPER_A, ready = false;
+// --- Amiga output (through Amigo) -------------------------------------------------
+let loop: FrameLoop | null = null, W: EmuWindow | null = null;
+const IMG_WORDS = new Map<ImgName, number[]>((Object.keys(IMAGES) as ImgName[]).map(n => [n, Spr.spriteWords(IMAGES[n])]));
 
-function setup(E: VAmigaHook): void {
-    const chip = E.chip();
-    chip.fill(0, MAP.PF1, MAP.PF1 + Amigo.PLANE_BYTES);         // one empty bitplane behind the sprites
-    for (const a of SPR_ADDR) chip.fill(0, a, a + SPR_END + 4);
-    Amigo.setCpuBlits(E, false);
-    E.pokeReg(REG.DMACON, 0x7FFF);
-    E.pokeReg(REG.BPLCON0, 0x1200);                              // 1 lores plane, colour on
-    E.pokeReg(REG.BPLCON1, 0x0000);
-    E.pokeReg(REG.BPLCON2, 0x0024);                              // sprites in front
-    E.pokeReg(REG.DIWSTRT, 0x2C81);
-    E.pokeReg(REG.DIWSTOP, 0x2CC1);
-    E.pokeReg(REG.DDFSTRT, 0x0038);
-    E.pokeReg(REG.DDFSTOP, 0x00D0);
-    E.pokeReg(REG.BPL1MOD, 0);
-    E.pokeReg(REG.BPL2MOD, 0);
-    E.pokeReg(REG.COLOR00, 0x223);
-    E.pokeReg(REG.COLOR00 + 2, 0x223);
-}
-
-/** Writes the frame for scene time t: sprite data and positions, copper list with the colours. */
-function output(E: VAmigaHook, _t: number): void {
-    const used = new Set<number>();
-    for (const s of scene.sprites) {
-        const ch = channelOf(s), a = SPR_ADDR[ch];
-        used.add(ch);
-        const { x, y } = shown(s.pos);
-        const vstart = FIRST_LINE + y, vstop = vstart + SPRITE_SIZE, hstart = 0x80 + x;
-        const pos = ((vstart & 0xFF) << 8) | ((hstart >> 1) & 0xFF);
-        const ctl = ((vstop & 0xFF) << 8) | ((vstart >> 8) << 2) | ((vstop >> 8) << 1) | (hstart & 1);
-        E.writeWords(a, [pos, ctl, ...spriteWords(IMAGES[shown(s.img)]), 0, 0]);
-    }
-    for (let ch = 0; ch < 8; ch++) if (!used.has(ch)) E.write32(SPR_ADDR[ch], 0);
-
-    const cop = new Amigo.Copper();
-    cop.move32(REG.BPL1PTH, MAP.PF1);
-    for (let ch = 0; ch < 8; ch++) cop.move32(REG.SPR0PTH + ch * 4, SPR_ADDR[ch]);
-    for (let p = 0; p < PAIRS; p++) for (let k = 0; k < 3; k++) cop.move(REG.COLOR00 + pairColourReg(p, k) * 2, shown(scene.pairColours[p][k]));
-    E.writeWords(back, cop.end().words);
-    E.pokeReg(REG.COP1LCH, back >>> 16);
-    E.pokeReg(REG.COP1LCL, back & 0xFFFF);
-    E.pokeReg(REG.COPJMP1, 0);
-    back = back === MAP.COPPER_A ? MAP.COPPER_B : MAP.COPPER_A;
+/** The scene at time t (hot edits included), as Amigo's sprite frame. */
+function frameAt(): Spr.SpriteFrame {
+    return {
+        sprites: scene.sprites.map(s => { const p = shown(s.pos); return { ch: channelOf(s), x: p.x, y: p.y, words: IMG_WORDS.get(shown(s.img))! }; }),
+        pairColours: scene.pairColours.map(cs => cs.map(tr => shown(tr))),
+    };
 }
 
 /** God mode: write frame t, let the emulator draw it, write it again for the frame after. */
 function godFrame(): void {
-    if (!W || !E || !ready) return;
-    output(E, time.t);
-    quiet = true;
-    try { W.Module._wasm_execute_one_frame(); } finally { quiet = false; }
-    output(E, time.t);
+    if (!W || !loop?.ready) return;
+    const E = W.vAmigaHook;
+    Spr.writeSpriteFrame(E, frameAt());
+    loop.stepQuiet();
+    Spr.writeSpriteFrame(E, frameAt());
     pictureDirty = true;
 }
 /** The scene changed while paused: show it. */
@@ -229,26 +191,27 @@ export function readPicture(out: Uint32Array): boolean {
 
 // --- start --------------------------------------------------------------------
 export function start(w: EmuWindow): void {
-    W = w; E = w.vAmigaHook;
+    W = w;
+    const E = w.vAmigaHook;
     reader = Amigo.pictureReader(w);
-    let first = true;
-    E.onFrame(() => {
-        if (quiet || !E) return;
-        if (first) {
-            setup(E);
-            E.pokeReg(REG.DMACON, 0x83A0);                       // DMA on: bitplanes, copper, sprites
-            first = false; ready = true; ui.running = true;
+    loop = frameLoop(w,
+        () => {
+            Amigo.setCpuBlits(E, false);
+            Spr.setupSpriteScreen(E);
+            Spr.startSpriteScreen(E);
+            ui.running = true;
             changed();
-        }
-        if (time.playing) {
-            dropHot();
-            if (time.t < time.end) time.t++;
-            else if (time.loop) time.t = 0;
-            else { time.playing = false; changed(); }
-            pictureDirty = true;
-        }
-        output(E, time.t);
-    });
+        },
+        () => {
+            if (time.playing) {
+                dropHot();
+                if (time.t < time.end) time.t++;
+                else if (time.loop) time.t = 0;
+                else { time.playing = false; changed(); }
+                pictureDirty = true;
+            }
+            Spr.writeSpriteFrame(E, frameAt());
+        });
 }
 
 export function setStatus(s: string): void { ui.status = s; changed(); }
