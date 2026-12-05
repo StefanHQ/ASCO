@@ -1,10 +1,12 @@
 /*
- * Test 1 - stages 1 to 3
+ * Test 1
  *   - dual playfield, 6 lores bitplanes, set once through registers
  *   - copper bar (colour 0), 2 lines, moving +-50 lines around the centre
  *   - left:  Amigo blit - JS draws a gouraud torus straight into playfield 1
  *   - right: Amiga blit - the blitter copies it into playfield 2,
  *            driven either by the CPU (host) or by the copper
+ *   - clock: 64 x 64, 4 attached sprite pairs (colours 17-31), redrawn every
+ *            second, bouncing off the screen edges, in front of everything
  */
 (function () {
     const { MAP, REG, PLANE_BYTES } = Amigo;
@@ -116,6 +118,71 @@
         }
     }
 
+    // --- clock: 64 x 64, 15 colours, as 4 attached sprite pairs ------------
+    const CLOCK = 64;
+    const SPR_BYTES = 4 + CLOCK * 4 + 4;            // POS/CTL, 64 lines, end
+    const SPR_ADDR = [0, 1, 2, 3, 4, 5, 6, 7].map(n => MAP.SPRITES + n * 0x200);
+    // colours 17-30: white in the centre to dark grey at the edge, 31: hands
+    const CLOCK_PALETTE = [0x000];
+    for (let i = 0; i < 14; i++) {
+        const v = 15 - i;                           // $FFF .. $222: 14 distinct greys
+        CLOCK_PALETTE.push((v << 8) | (v << 4) | v);
+    }
+    CLOCK_PALETTE.push(0x000);
+    const clock = new Uint8Array(CLOCK * CLOCK);    // 0 transparent, 1-14 face, 15 hands
+
+    function drawClock(date) {
+        const c = (CLOCK - 1) / 2, radius = CLOCK / 2;
+        for (let y = 0; y < CLOCK; y++) {
+            for (let x = 0; x < CLOCK; x++) {
+                const d = Math.hypot(x - c, y - c) / radius;
+                clock[y * CLOCK + x] = d < 1 ? 1 + Math.min(13, Math.floor(d * 14)) : 0;
+            }
+        }
+        const sec = date.getSeconds(), min = date.getMinutes() + sec / 60;
+        hand(min / 60, 20);
+        hand(sec / 60, 28);
+        function hand(turn, length) {
+            const a = turn * Math.PI * 2, dx = Math.sin(a), dy = -Math.cos(a);
+            for (let t = 0; t <= length; t += 0.5) {
+                clock[Math.round(c + dy * t) * CLOCK + Math.round(c + dx * t)] = 15;
+            }
+        }
+    }
+
+    // Image -> sprite data. Pair k shows columns 16k..16k+15. In an attached
+    // pair the even sprite holds colour bits 0-1, the odd sprite bits 2-3.
+    function writeClockImage(E) {
+        const ram = E.chip();
+        for (let k = 0; k < 4; k++) {
+            const even = SPR_ADDR[2 * k] + 4, odd = SPR_ADDR[2 * k + 1] + 4;
+            for (let y = 0; y < CLOCK; y++) {
+                let b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+                for (let x = 0; x < 16; x++) {
+                    const v = clock[y * CLOCK + 16 * k + x];
+                    b0 = (b0 << 1) | (v & 1); b1 = (b1 << 1) | ((v >> 1) & 1);
+                    b2 = (b2 << 1) | ((v >> 2) & 1); b3 = (b3 << 1) | ((v >> 3) & 1);
+                }
+                const o = y * 4;
+                ram[even + o] = b0 >> 8; ram[even + o + 1] = b0; ram[even + o + 2] = b1 >> 8; ram[even + o + 3] = b1;
+                ram[odd + o] = b2 >> 8; ram[odd + o + 1] = b2; ram[odd + o + 2] = b3 >> 8; ram[odd + o + 3] = b3;
+            }
+        }
+    }
+
+    // Position: control words of all 8 sprites. x, y are screen pixels.
+    function writeClockPosition(E, x, y) {
+        const vstart = 0x2C + y, vstop = vstart + CLOCK;
+        for (let n = 0; n < 8; n++) {
+            const hstart = 0x80 + x + 16 * (n >> 1);
+            const pos = ((vstart & 0xFF) << 8) | ((hstart >> 1) & 0xFF);
+            const ctl = ((vstop & 0xFF) << 8) | ((n & 1) ? 0x80 : 0) |
+                ((vstart >> 8) << 2) | ((vstop >> 8) << 1) | (hstart & 1);
+            E.write16(SPR_ADDR[n], pos);
+            E.write16(SPR_ADDR[n] + 2, ctl);
+        }
+    }
+
     // --- copper list -------------------------------------------------------
     function buildCopper(bar_line, copper_blits) {
         const cop = new Amigo.Copper();
@@ -123,7 +190,7 @@
             cop.move32(REG.BPL1PTH + (p * 2) * 4, PF1_PLANES[p]);     // BPL1/3/5
             cop.move32(REG.BPL1PTH + (p * 2 + 1) * 4, PF2_PLANES[p]); // BPL2/4/6
         }
-        for (let s = 0; s < 8; s++) cop.move32(REG.SPR0PTH + s * 4, MAP.BLANK_SPR);
+        for (let s = 0; s < 8; s++) cop.move32(REG.SPR0PTH + s * 4, SPR_ADDR[s]);
         if (copper_blits) {
             cop.wait(2);
             Amigo.copperBlits(cop, BLITS);
@@ -135,13 +202,17 @@
     }
 
     // --- run ---------------------------------------------------------------
-    const state = { mode: 'cpu', bar: BAR_CENTRE, dir: 1, t: 0, back: MAP.COPPER_A };
+    const state = {
+        mode: 'cpu', bar: BAR_CENTRE, dir: 1, t: 0, back: MAP.COPPER_A,
+        clock_x: 40, clock_y: 30, clock_dx: 2, clock_dy: 1, clock_sec: -1,
+    };
 
     function setup(E) {
         const chip = E.chip();
         chip.fill(0, MAP.PF1, MAP.PF1 + 3 * PLANE_BYTES);
         chip.fill(0, MAP.PF2, MAP.PF2 + 3 * PLANE_BYTES);
         E.write32(MAP.BLANK_SPR, 0);
+        for (const a of SPR_ADDR) chip.fill(0, a, a + SPR_BYTES);   // ends with 0,0
         E.writeWords(MAP.BLIT_LIST, Amigo.cpuBlitList(BLITS));
 
         E.pokeReg(REG.DMACON, 0x7FFF);
@@ -156,6 +227,7 @@
         E.pokeReg(REG.BPL2MOD, 0);
         E.pokeReg(REG.COPCON, 0x0002);      // copper may write blitter registers
         PALETTE.forEach((c, i) => E.pokeReg(REG.COLOR00 + i * 2, c));
+        CLOCK_PALETTE.forEach((c, i) => E.pokeReg(REG.COLOR00 + (16 + i) * 2, c));
     }
 
     function frame(E) {
@@ -166,6 +238,19 @@
         // copper bar: 1 line per frame, +-50 around the centre
         state.bar += state.dir;
         if (state.bar >= BAR_CENTRE + BAR_RANGE || state.bar <= BAR_CENTRE - BAR_RANGE) state.dir = -state.dir;
+
+        // clock: new image once per second, position every frame
+        const now = new Date();
+        if (now.getSeconds() !== state.clock_sec) {
+            state.clock_sec = now.getSeconds();
+            drawClock(now);
+            writeClockImage(E);
+        }
+        state.clock_x += state.clock_dx;
+        state.clock_y += state.clock_dy;
+        if (state.clock_x <= 0 || state.clock_x >= 320 - CLOCK) state.clock_dx = -state.clock_dx;
+        if (state.clock_y <= 0 || state.clock_y >= 256 - CLOCK) state.clock_dy = -state.clock_dy;
+        writeClockPosition(E, state.clock_x, state.clock_y);
 
         // Amiga blit: CPU (host runs the list) or copper (in the list)
         Amigo.setCpuBlits(E, state.mode === 'cpu');
