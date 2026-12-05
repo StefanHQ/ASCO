@@ -2,10 +2,13 @@
  * Test 2 - a tiny editor on top of test 1's scene (step A, JS only)
  *   - click in the picture to select, drag to move (clock, copper bar)
  *   - crude inspector, synced both ways with a tiny scene graph
- *   - transport: live range (last 5 s) or fixed range (first 5 s), start,
- *     step back, play/pause, step forward, end, loop (fixed range)
- *   - scrub slider on a 4-frame grid (12.5 fps). A snapshot is taken once a
- *     second; a jump restores the one before the target and runs forward.
+ *   - timeline from the start of the demo, length 1-60 s; transport: start,
+ *     step back, play/pause, step forward, end, loop
+ *   - scrubbing, two ways (toggle):
+ *     god:  JS recreates any frame from a saved scene state (~1 KB a second)
+ *           and the emulator draws it; 1-frame steps
+ *     real: emulator snapshots (~11 MB a second), restore and run forward;
+ *           4-frame steps
  *
  * Every edit is logged with the frame it applies to, so a replay from a
  * keyframe repeats it. The clock shows scene time (start + frames), so it
@@ -23,8 +26,7 @@ var Test2 = (function () {
     const FIRST_LINE = 0x2C;            // first display line (DIWSTRT)
     const BAR_CENTRE = FIRST_LINE + 128;
     const KEY_EVERY = 50;               // keyframe once per second
-    const KEYS_KEPT = 6;                // 5 seconds back + the current one
-    const STEP = 4;                     // scrub in 4-frame steps (12.5 fps)
+    const STEP = 4;                     // real scrubbing: 4-frame steps (12.5 fps)
 
     const PF1_PLANES = [0, 1, 2].map(p => MAP.PF1 + p * PLANE_BYTES);
     const PF2_PLANES = [0, 1, 2].map(p => MAP.PF2 + p * PLANE_BYTES);
@@ -242,13 +244,14 @@ var Test2 = (function () {
     // The one way to change the scene (inspector, dragging). While playing
     // it applies at the next computed frame. While paused it goes into the
     // frame on screen, and that frame is rendered again at once. Either way
-    // it is logged with its frame, so a replay repeats it, and snapshots
-    // taken after it are out of date.
+    // it is logged with its frame, so a replay repeats it, and saved states
+    // after it are out of date.
     function edit(id, set, hold) {
         if (!running || scrub.active) return;
-        const t = playing ? scene.t : Math.max(keyframes[0].t + 1, scene.t - 2);
+        const t = playing ? scene.t : Math.max(START + 1, scene.t - 2);
         editLog.push({ t, id, set, hold });
         keyframes = keyframes.filter(k => k.t <= t);
+        sceneKeys = sceneKeys.filter(k => k.t <= t);
         if (!playing) { reseek = true; if (!busy) pump(); }
     }
 
@@ -284,16 +287,14 @@ var Test2 = (function () {
         CLOCK_PALETTE.forEach((c, i) => E.pokeReg(REG.COLOR00 + (16 + i) * 2, c));
     }
 
-    function frame(E) {
+    // A frame is sim (the scene logic, what a 68000 game loop would do) and
+    // output (write the frame into the Amiga), then t moves on. God-mode
+    // scrubbing runs sim alone to get to any frame, then outputs only there.
+    function sim() {
         applyEdits();
         const n = scene.nodes;
-
-        // torus: JS renders, c2p into playfield 1
         n.torus.phase += Number(n.torus.props.spin) || 0;
-        renderTorus(n.torus.phase);
-        Amigo.c2p(E.chip(), chunky, SIZE, SIZE, PF1_PLANES, 40, LEFT_X, AREA_Y);
 
-        // copper bar
         const b = n.bar, bp = b.props;
         if (!b.held) {
             bp.line += b.dir * bp.speed;
@@ -302,13 +303,6 @@ var Test2 = (function () {
         }
         bp.line = clamp(Math.round(bp.line), FIRST_LINE, 0xFD);   // copper WAIT here covers lines < 256
 
-        // clock: scene time, so it runs backwards when scrubbing
-        const ms = scene.clockStart + scene.t * 20, sec = Math.floor(ms / 1000);
-        if (sec !== scene.clockSec) {
-            scene.clockSec = sec;
-            drawClock(new Date(ms));
-            writeClockImage(E);
-        }
         const c = n.clock.props;
         if (!n.clock.held) {
             c.x += c.dx; c.y += c.dy;
@@ -316,36 +310,60 @@ var Test2 = (function () {
             if (c.y <= 0) c.dy = Math.abs(c.dy); else if (c.y >= 256 - CLOCK) c.dy = -Math.abs(c.dy);
             c.x = clamp(c.x, 0, 320 - CLOCK); c.y = clamp(c.y, 0, 256 - CLOCK);
         }
-        writeClockPosition(E, c.x, c.y);
+    }
+
+    function output(E) {
+        const n = scene.nodes;
+
+        // torus: JS renders, c2p into playfield 1
+        renderTorus(n.torus.phase);
+        Amigo.c2p(E.chip(), chunky, SIZE, SIZE, PF1_PLANES, 40, LEFT_X, AREA_Y);
+
+        // clock: scene time, so it runs backwards when scrubbing
+        const ms = scene.clockStart + scene.t * 20, sec = Math.floor(ms / 1000);
+        if (sec !== scene.clockSec) {
+            scene.clockSec = sec;
+            drawClock(new Date(ms));
+            writeClockImage(E);
+        }
+        writeClockPosition(E, n.clock.props.x, n.clock.props.y);
 
         // the real blit copy, by the CPU (host) or by the copper
         const by = n.copy.props.by;
         Amigo.setCpuBlits(E, by === 'cpu');
-        E.writeWords(scene.back, buildCopper(bp.line, by === 'copper'));
+        E.writeWords(scene.back, buildCopper(n.bar.props.line, by === 'copper'));
         E.pokeReg(REG.COP1LCH, scene.back >>> 16);
         E.pokeReg(REG.COP1LCL, scene.back & 0xFFFF);
         E.pokeReg(REG.COPJMP1, 0);
         scene.back = scene.back === MAP.COPPER_A ? MAP.COPPER_B : MAP.COPPER_A;
-
-        scene.t++;
     }
 
-    // --- snapshots, transport and scrubbing ----------------------------------
-    // Live mode: the last 5 seconds, sliding. Fixed mode: the first 5 seconds
-    // of the demo. The snapshot of the start is always kept. The scrubber and
-    // the view both move on a 4-frame grid.
-    const WINDOW = (KEYS_KEPT - 1) * KEY_EVERY;
-    const FIXED_END = 5 * 50;           // fixed range: the first 5 seconds
+    function frame(E) {
+        sim();
+        output(E);
+        scene.t++;
+    }
+    // --- timeline, saved states, scrubbing ------------------------------------
+    // The timeline runs from the start of the demo to `end` (a setting).
+    // God scrubbing (default): a scene state (JSON, ~1 KB) is saved once a
+    // second; a jump simulates in JS from the last one before the target and
+    // lets the emulator draw one frame. Any frame, 1-frame steps.
+    // Real scrubbing: emulator snapshots (~11 MB) once a second; a jump
+    // restores one and runs the emulator forward. 4-frame steps.
+    const START = 1;                    // t of the start state (after setup)
+    let end = 10 * 50;                  // timeline length in frames
     let W = null, E = null, iframe = null;
-    let running = false, replaying = false, hookRan = false;
-    let playing = true, mode = 'live', loop = false, pendingEnd = false;
-    let liveEnd = 0;                    // live mode: newest frame reached
-    let keyframes = [];                 // { t, bytes, state }, sorted by t
+    let running = false, hookMode = null, hookRan = false;
+    let playing = true, scrubMode = 'god', loop = false, pendingEnd = false;
+    let keyframes = [];                 // real: { t, bytes, state }, sorted; [0] = start, always kept
+    let sceneKeys = [];                 // god: { t, state }, sorted; [0] = start, always kept
     let busy = false, reseek = false;
-    const stats = { keyMB: 0, takeMs: 0, restoreMs: 0, forwardMs: 0, forwardFrames: 0, cost: '-' };
+    const stats = { keyMB: 0, takeMs: 0, restoreMs: 0, forwardMs: 0, forwardFrames: 0,
+                    godMs: 0, godSim: 0, cost: '-' };
     const scrub = { active: false, want: null, release: false, resume: false };
-    const gridUp = (t) => Math.ceil(t / STEP) * STEP;
-    const gridDown = (t) => Math.floor(t / STEP) * STEP;
+    const step = () => (scrubMode === 'god' ? 1 : STEP);
+    const gridUp = (t) => Math.ceil(t / step()) * step();
+    const gridDown = (t) => Math.floor(t / step()) * step();
 
     function addKey() {
         const t0 = performance.now();
@@ -357,31 +375,57 @@ var Test2 = (function () {
         keyframes.sort((a, b) => a.t - b.t);
         stats.takeMs = performance.now() - t0;
         stats.keyMB = bytes.length / 1048576;
-        prune();
     }
     function wantKey(t) {
-        return t % KEY_EVERY === 0 && (mode === 'live' || t <= FIXED_END) && !keyframes.some(k => k.t === t);
+        return scrubMode === 'real' && t % KEY_EVERY === 0 && t <= end && !keyframes.some(k => k.t === t);
     }
-    function prune() {
-        const start = keyframes[0];
-        keyframes = keyframes.filter(k => k === start ||
-            (mode === 'live' ? k.t > liveEnd - WINDOW : k.t <= FIXED_END));
-        const oldest = keyframes.length > 1 ? keyframes[1].t : 0;
-        editLog = editLog.filter(e => e.t <= FIXED_END || e.t >= oldest);
+    function addSceneKey() {
+        if (scene.t > end || sceneKeys.some(k => k.t === scene.t)) return;
+        sceneKeys.push({ t: scene.t, state: JSON.stringify(scene) });
+        sceneKeys.sort((a, b) => a.t - b.t);
+    }
+    function afterFrame() {
+        if (scene.t % KEY_EVERY === 0) addSceneKey();
+        if (wantKey(scene.t)) addKey();
     }
 
-    function rangeMin() {
-        if (mode === 'fixed') return gridUp(keyframes[0].t + 1);
-        const k = keyframes.find(k => k.t > liveEnd - WINDOW);
-        return k ? Math.min(gridUp(k.t + 1), gridDown(liveEnd)) : gridDown(liveEnd);
-    }
-    function rangeMax() { return mode === 'fixed' ? gridDown(FIXED_END) : gridDown(liveEnd); }
+    // god shows frame t-2 and leaves t-1 written, like a real run does
+    function rangeMin() { return scrubMode === 'god' ? START + 2 : gridUp(START + 1); }
+    function rangeMax() { return gridDown(end); }
 
-    // Show frame `target`: restore the last snapshot before it (if needed)
-    // and run the emulator forward. `force` restores even when already there.
     function seek(target, force) {
         target = clamp(target, rangeMin(), rangeMax());
         if (target === scene.t && !force) return;
+        if (scrubMode === 'god') godSeek(target); else realSeek(target, force);
+        forceRender();
+        requestAnimationFrame(() => { if (!playing) forceRender(); });
+    }
+
+    // God: simulate to frame target-2 in JS, write it, let the emulator draw
+    // it, then write target-1 (the frame a real run would have waiting).
+    function godSeek(target) {
+        const t0 = performance.now(), base = target - 2;
+        if (scene.t > base) {
+            let k = sceneKeys[0];
+            for (const s of sceneKeys) if (s.t <= base) k = s;
+            scene = JSON.parse(k.state);
+        } else {
+            // simulate on from here, unless a saved state is closer
+            for (const s of sceneKeys) if (s.t <= base && s.t > scene.t) scene = JSON.parse(s.state);
+        }
+        const from = scene.t;
+        while (scene.t < base) { sim(); scene.t++; if (scene.t % KEY_EVERY === 0) addSceneKey(); }
+        scene.clockSec = -1;            // the clock image in chip RAM may be from another second
+        frame(E);
+        hookMode = 'quiet';
+        try { W.Module._wasm_execute_one_frame(); } finally { hookMode = null; }
+        frame(E);
+        stats.godSim = base - from;
+        stats.godMs = performance.now() - t0;
+    }
+
+    // Real: restore the last snapshot before the target and run forward.
+    function realSeek(target, force) {
         let kf = null;
         for (const k of keyframes) if (k.t < target) kf = k;
         if (!kf) return;
@@ -394,21 +438,19 @@ var Test2 = (function () {
             stats.restoreMs = 0;
         }
         const t1 = performance.now(), from = scene.t;
-        replaying = true;
+        hookMode = 'replay';
         try {
             while (scene.t < target) {
                 hookRan = false;
                 W.Module._wasm_execute_one_frame();
                 if (!hookRan) frame(E);     // the hook skips a frame number it already reported
-                if (wantKey(scene.t)) addKey();
+                afterFrame();
             }
         } finally {
-            replaying = false;
+            hookMode = null;
         }
         stats.forwardMs = performance.now() - t1;
         stats.forwardFrames = target - from;
-        forceRender();
-        requestAnimationFrame(() => { if (!playing) forceRender(); });
     }
 
     // Draw the emulator picture now. The emulator page's GPU path skips a
@@ -421,28 +463,18 @@ var Test2 = (function () {
         if (typeof W.render_frame === 'function') W.render_frame(performance.now());
     }
 
-    // Pausing always lands on the 4-frame grid: run forward the 1-3 frames to
-    // the next step. Paused edits go 2 frames back and are shown by rendering
-    // the paused frame again, which only works on a grid frame.
+    // Real mode pauses on its 4-frame grid (paused edits are shown by
+    // rendering the paused frame again, which needs a grid frame there).
     function pause() {
         if (!playing) return;
         playing = false;
         W.wasm_halt();
         const g = gridUp(scene.t);
-        if (g !== scene.t) {
-            if (mode === 'live') liveEnd = Math.max(liveEnd, g);
-            seek(g);
-        }
+        if (g !== scene.t) seek(g);
     }
-    // Playing on from an earlier point in live mode drops the old "future".
     function play() {
         if (playing || !running) return;
-        if (mode === 'fixed' && scene.t >= rangeMax()) seek(rangeMin());
-        if (mode === 'live') {
-            keyframes = keyframes.filter(k => k.t <= scene.t);
-            editLog = editLog.filter(e => e.t < scene.t);
-            liveEnd = scene.t;
-        }
+        if (scene.t >= rangeMax()) seek(rangeMin());
         playing = true;
         W.wasm_run();
     }
@@ -453,31 +485,37 @@ var Test2 = (function () {
         seek(target);
         if (was) play();
     }
-    function step(dir) {
+    function stepBy(dir) {
         pause();
-        seek(dir < 0 ? gridUp(scene.t) - STEP : gridDown(scene.t) + STEP);
+        seek(dir < 0 ? gridUp(scene.t) - step() : gridDown(scene.t) + step());
     }
 
-    async function setMode(m) {
-        if (m === mode || !running) return;
-        const was = playing;
+    async function setScrubMode(m) {
+        if (m === scrubMode || !running) return;
+        const was = playing, at = scene.t;
         pause();
-        mode = m;
-        if (m === 'fixed') {
-            // keep what lies in the range, run through it once to take the
-            // missing snapshots, then go to its start
-            keyframes = keyframes.filter(k => k.t <= FIXED_END);
-            setStatus('building the fixed range');
+        scrubMode = m;
+        if (m === 'real') {
+            // run through the timeline once from the start snapshot to take the
+            // snapshots, then go back to where we were
+            setStatus('building snapshots');
             await new Promise(r => setTimeout(r, 50));
-            seek(rangeMax(), true);
-            seek(rangeMin());
+            realSeek(rangeMax(), true);
+            seek(clamp(gridDown(at), rangeMin(), rangeMax()));
             setStatus('running');
         } else {
-            keyframes = keyframes.filter(k => k.t <= scene.t);
-            liveEnd = scene.t;
+            keyframes = keyframes.slice(0, 1);     // free all but the start snapshot
         }
         if (was) play();
         updateButtons();
+    }
+
+    function setLength(seconds) {
+        if (!Number.isFinite(seconds)) return;
+        end = clamp(Math.round(seconds), 1, 60) * 50;
+        keyframes = keyframes.filter(k => k.t <= end);
+        sceneKeys = sceneKeys.filter(k => k.t <= end);
+        if (running && !playing && scene.t > rangeMax()) seek(rangeMax());
     }
 
     // slider dragging: jumps are queued so only the latest one runs
@@ -687,8 +725,6 @@ var Test2 = (function () {
     function setStatus(s) { if (els) els.status.textContent = s; }
 
     const ICON = {
-        live: '<circle cx="12" cy="12" r="3"/><path d="M7.5 7.5a6.5 6.5 0 0 0 0 9M16.5 7.5a6.5 6.5 0 0 1 0 9M4.5 4.5a11 11 0 0 0 0 15M19.5 4.5a11 11 0 0 1 0 15" fill="none" stroke="currentColor" stroke-width="2"/>',
-        fixed: '<path d="M4 5v14M20 5v14M4 12h16" fill="none" stroke="currentColor" stroke-width="2"/>',
         start: '<rect x="4" y="5" width="2" height="14"/><path d="M13 5 6.5 12 13 19zM20 5l-6.5 7 6.5 7z"/>',
         back: '<path d="M16 5 8 12l8 7z"/>',
         play: '<path d="M7 4v16l13-8z"/>',
@@ -707,28 +743,35 @@ var Test2 = (function () {
             return b;
         };
         const gap = () => { const s = document.createElement('span'); s.className = 'gap'; bar.appendChild(s); };
-        btn('t-mode', 'Range: live (last 5 s) / fixed (first 5 s)', () => setMode(mode === 'live' ? 'fixed' : 'live'));
+        btn('t-mode', 'Scrubbing: god (JS recreates any frame) / real (emulator snapshots)',
+            () => setScrubMode(scrubMode === 'god' ? 'real' : 'god')).classList.add('wide');
         gap();
-        btn('t-start', 'Go to the start of the range', () => running && jump(rangeMin())).innerHTML = svg('start');
-        btn('t-back', 'One step back (4 frames)', () => running && step(-1)).innerHTML = svg('back');
+        const len = document.createElement('label');
+        len.className = 'len';
+        len.title = 'Timeline length (1-60 s)';
+        len.innerHTML = '<input id="t-len" type="number" min="1" max="60" value="' + end / 50 + '"> s';
+        bar.appendChild(len);
+        document.getElementById('t-len').addEventListener('change', (ev) => setLength(parseFloat(ev.target.value)));
+        gap();
+        btn('t-start', 'Go to the start', () => running && jump(rangeMin())).innerHTML = svg('start');
+        btn('t-back', 'One step back', () => running && stepBy(-1)).innerHTML = svg('back');
         btn('t-play', 'Play / pause', () => { if (playing) pause(); else play(); updateButtons(); });
-        btn('t-fwd', 'One step forward (4 frames)', () => running && step(1)).innerHTML = svg('fwd');
-        btn('t-end', 'Go to the end of the range', () => running && jump(rangeMax())).innerHTML = svg('end');
+        btn('t-fwd', 'One step forward', () => running && stepBy(1)).innerHTML = svg('fwd');
+        btn('t-end', 'Go to the end', () => running && jump(rangeMax())).innerHTML = svg('end');
         gap();
-        btn('t-loop', 'Loop the fixed range', () => { loop = !loop; updateButtons(); }).innerHTML = svg('loop');
+        btn('t-loop', 'Loop the timeline', () => { loop = !loop; updateButtons(); }).innerHTML = svg('loop');
         updateButtons();
     }
 
     let shown = {};
     function updateButtons() {
         const set = (id, html) => { if (shown[id] !== html) { document.getElementById(id).innerHTML = html; shown[id] = html; } };
-        set('t-mode', svg(mode));
-        document.getElementById('t-mode').classList.toggle('on', mode === 'fixed');
+        set('t-mode', scrubMode === 'god' ? 'god' : 'real');
+        document.getElementById('t-mode').classList.toggle('on', scrubMode === 'real');
         set('t-play', svg(playing ? 'pause' : 'play'));
-        const lb = document.getElementById('t-loop');
-        lb.disabled = mode !== 'fixed';
-        lb.classList.toggle('on', loop && mode === 'fixed');
-        els.slider.classList.toggle('fixed', mode === 'fixed');
+        document.getElementById('t-loop').classList.toggle('on', loop);
+        const len = document.getElementById('t-len');
+        if (document.activeElement !== len) len.value = end / 50;
     }
 
     function refreshFooter() {
@@ -736,24 +779,25 @@ var Test2 = (function () {
         const lo = rangeMin(), hi = rangeMax(), slider = els.slider;
         slider.min = lo;
         slider.max = Math.max(lo, hi);
+        slider.step = step();
         if (!scrub.active) slider.value = clamp(gridDown(scene.t), lo, hi);
-        els.when.textContent = mode === 'fixed'
-            ? (scene.t / 50).toFixed(2) + ' / ' + (FIXED_END / 50).toFixed(2) + ' s'
-            : (playing ? 'live' : ((scene.t - liveEnd) / 50).toFixed(2) + ' s');
+        els.when.textContent = (scene.t / 50).toFixed(2) + ' / ' + (end / 50).toFixed(2) + ' s';
         updateButtons();
         const kept = keyframes.reduce((s, k) => s + k.bytes.length, 0) / 1048576;
-        const fr = (ms) => (ms / 20).toFixed(1) + ' frames';
-        els.numbers.textContent =
-            'snapshot ' + stats.keyMB.toFixed(1) + ' MB, save ' + stats.takeMs.toFixed(0) + ' ms (' + fr(stats.takeMs) + ') once a second' +
-            ' | kept ' + keyframes.length + ' = ' + kept.toFixed(0) + ' MB' +
-            ' | last jump: restore ' + stats.restoreMs.toFixed(0) + ' ms + ' + stats.forwardFrames +
-            ' frames forward in ' + stats.forwardMs.toFixed(0) + ' ms';
+        const godKB = sceneKeys.reduce((s, k) => s + k.state.length, 0) / 1024;
+        els.numbers.textContent = scrubMode === 'god'
+            ? 'god jump: ' + stats.godSim + ' frames simulated + 1 emulator frame in ' + stats.godMs.toFixed(1) + ' ms' +
+              ' | scene states kept ' + sceneKeys.length + ' = ' + godKB.toFixed(0) + ' KB'
+            : 'real jump: restore ' + stats.restoreMs.toFixed(0) + ' ms + ' + stats.forwardFrames +
+              ' frames forward in ' + stats.forwardMs.toFixed(0) + ' ms' +
+              ' | snapshots kept ' + keyframes.length + ' = ' + kept.toFixed(0) + ' MB (' + stats.keyMB.toFixed(1) +
+              ' MB each, save ' + stats.takeMs.toFixed(0) + ' ms)';
     }
 
     function uiLoop() {
         try {
             if (pendingEnd) {
-                // fixed mode reached the end of its range
+                // playback reached the end of the timeline
                 pendingEnd = false;
                 pause();
                 if (loop) { seek(rangeMin()); play(); } else seek(rangeMax());
@@ -774,7 +818,6 @@ var Test2 = (function () {
         buildInspector();
         buildTransport(els.transport);
         const slider = els.slider;
-        slider.step = STEP;
         slider.addEventListener('pointerdown', scrubStart);
         slider.addEventListener('input', () => { scrubStart(); scrubTo(Number(slider.value)); });
         slider.addEventListener('change', scrubEnd);
@@ -782,22 +825,21 @@ var Test2 = (function () {
 
         let first = true;
         E.onFrame(() => {
-            if (replaying) { hookRan = true; frame(E); return; }
-            if (!playing) return;
+            if (hookMode === 'replay') { hookRan = true; frame(E); return; }
+            if (hookMode === 'quiet' || !playing) return;
             if (first) {
                 setup(E);
                 frame(E);
                 E.pokeReg(REG.DMACON, 0x83E0);
                 first = false;
                 running = true;
-                liveEnd = scene.t;
                 addKey();                       // the start snapshot, always kept
+                addSceneKey();                  // the start state, always kept
                 return;
             }
-            if (mode === 'fixed' && scene.t >= FIXED_END) { pendingEnd = true; return; }
+            if (scene.t >= end) { pendingEnd = true; return; }
             frame(E);
-            if (mode === 'live') liveEnd = scene.t;
-            if (wantKey(scene.t)) addKey();
+            afterFrame();
             if (scene.t % 25 === 0) {
                 const st = Amigo.status(E), by = scene.nodes.copy.props.by;
                 const lines = by === 'cpu' ? st.end - st.start : st.copend - 2;
@@ -807,5 +849,5 @@ var Test2 = (function () {
         requestAnimationFrame(uiLoop);
     }
 
-    return { start, setStatus: (s) => setStatus(s) };
+    return { start };
 })();
