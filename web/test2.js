@@ -407,6 +407,17 @@ var Test2 = (function () {
         }
         stats.forwardMs = performance.now() - t1;
         stats.forwardFrames = target - from;
+        forceRender();
+        requestAnimationFrame(() => { if (!playing) forceRender(); });
+    }
+
+    // Draw the emulator picture now. The emulator page's GPU path skips a
+    // frame whose number it has drawn already, and after a restore the same
+    // number comes back, so reset its "last drawn" number first. Drawn once
+    // more on the next refresh, in case the page cleared its canvas after a
+    // restore (it does so when it gets the restore's video format message).
+    function forceRender() {
+        try { W.eval('if (typeof frameNr !== "undefined") frameNr = -2;'); } catch (e) { /* software path */ }
         if (typeof W.render_frame === 'function') W.render_frame(performance.now());
     }
 
