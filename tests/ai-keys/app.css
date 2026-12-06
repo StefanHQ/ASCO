@@ -141,3 +141,9 @@ select.field { padding: 2px 4px; }
 .ai-lock { position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; cursor: wait; }
 .ai-box { display: flex; align-items: center; gap: var(--space-3); background: var(--panel-2); border: 1px solid var(--line);
   border-radius: var(--radius); box-shadow: 0 8px 28px rgba(0,0,0,.5); padding: 12px 16px; cursor: default; }
+/* info bar: selectable, so its text can be copied; AI results by kind */
+.infobar, .infobar * { -webkit-user-select: text; user-select: text; cursor: text; }
+.ai-msg.ok { color: var(--fg); }
+.ai-msg.warn { color: var(--key); }
+.ai-msg.error { color: var(--hot); }
+.ai-msg.info { color: var(--muted); }
