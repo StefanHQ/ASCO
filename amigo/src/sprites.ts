@@ -39,8 +39,9 @@ export function spriteWords(img: Uint8Array): number[] {
 /** SPRxPOS / SPRxCTL for a sprite whose top-left pixel is at screen x, y. */
 export function spritePosCtl(x: number, y: number): [number, number] {
     const vstart = FIRST_LINE + y, vstop = vstart + SPRITE_SIZE, hstart = 0x80 + x;
-    return [((vstart & 0xFF) << 8) | ((hstart >> 1) & 0xFF),
-            ((vstop & 0xFF) << 8) | ((vstart >> 8) << 2) | ((vstop >> 8) << 1) | (hstart & 1)];
+    // masked bit by bit, exactly as amigo/asm/player.s does (16-bit words, also for negative x / y)
+    return [(((vstart & 0xFF) << 8) | ((hstart >> 1) & 0xFF)) & 0xFFFF,
+            (((vstop & 0xFF) << 8) | (((vstart >> 8) & 1) << 2) | (((vstop >> 8) & 1) << 1) | (hstart & 1)) & 0xFFFF];
 }
 
 /** Display setup; call once, in vertical blank, then turn DMA on with startSpriteScreen. */

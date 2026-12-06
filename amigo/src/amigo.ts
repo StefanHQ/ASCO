@@ -21,6 +21,8 @@ export const MAP = {
     BLANK_SPR:   0x03F000,  // empty sprite (two zero words)
     COPPER_A:    0x07C000,  // copper list, double buffered
     COPPER_B:    0x07D000,
+    PLAYER:      0x060000,  // asm player code (amigo/asm/player.s)
+    PDATA:       0x062000,  // its scene: header, ease tables, images, key tracks
     BLIT_LIST:   0x07E000,  // CPU blit list read by the host
     HOST:        0x07F000,  // host code (host/host.s)
     STATUS:      0x07F800,  // status block written by the host
@@ -29,7 +31,8 @@ export const PLANE_BYTES = 40 * 256;   // one lores 320x256 bitplane
 export const LINES_PER_FRAME = 313;
 
 // Status block offsets (host/host.s)
-export const ST = { MAGIC: 0, FRAME: 4, MODE: 8, LIST: 10, START: 14, END: 16, COPEND: 18, STARTAT: 20 } as const;
+export const ST = { MAGIC: 0, FRAME: 4, MODE: 8, LIST: 10, START: 14, END: 16, COPEND: 18, STARTAT: 20,
+    HOOK: 22, HSTART: 26, HEND: 30 } as const;
 const MAGIC = 0x414D474F;       // 'AMGO'
 
 export const REG = {
