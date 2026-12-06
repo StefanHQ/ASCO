@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Eng from './engine';
-import { useEngine } from './App';
+import { useEngine, useTick } from './App';
 import { IMG_NAMES, type ImgName } from './images';
 import type { Pos, Track } from './keys';
 import { Picker, css12, hex3 } from './Picker';
@@ -48,7 +48,7 @@ function Field({ value, cls, width, parse, onCommit }: { value: string; cls: str
 }
 
 export function Inspector() {
-    useEngine();
+    useEngine(); useTick();
     const s = Eng.selectedSprite();
     const [picker, setPicker] = useState<{ pair: number; k: number; anchor: DOMRect } | null>(null);
     const closePicker = useCallback(() => setPicker(null), []);

@@ -49,6 +49,13 @@ export function subscribe(fn: () => void): () => void { listeners.add(fn); retur
 export function getVersion(): number { return version; }
 export function changed(): void { version++; for (const fn of listeners) fn(); }
 
+// time ticks: panels that show values at time t (inspector, info bar) follow every frame
+let tick = 0;
+const tickListeners = new Set<() => void>();
+export function subscribeTick(fn: () => void): () => void { tickListeners.add(fn); return () => tickListeners.delete(fn); }
+export function getTick(): number { return tick; }
+function ticked(): void { tick++; for (const fn of tickListeners) fn(); }
+
 // --- scene edits ------------------------------------------------------------
 /** Sprites on a pair, in channel order: the first gets 2*pair, the second 2*pair+1. */
 export function spritesOnPair(pair: number): Sprite[] { return scene.sprites.filter(s => s.pair === pair); }
@@ -157,6 +164,7 @@ function dropHot(): void { if (hot.size) { hot.clear(); changed(); } }
 // --- time ---------------------------------------------------------------------
 export function play(on: boolean): void {
     time.playing = on;
+    if (on) mode.compare = '';                          // only the result of the current pause is shown
     if (mode.asm && W) Player.setPlayerTime(W.vAmigaHook, time.t, on, time.loop);
     if (!on) seek(time.t);
     changed();
@@ -302,6 +310,7 @@ export function start(w: EmuWindow): void {
                 mode.cost = Player.hookCost(E) / Player.FRAME_CLOCKS * 100;
                 if (p.t !== time.t || p.playing !== time.playing) { time.t = p.t; if (p.playing !== time.playing) { time.playing = p.playing; changed(); } }
                 if (time.playing) { pictureDirty = true; mode.compare = ''; }
+                ticked();
                 return;
             }
             if (time.playing) {
@@ -310,6 +319,7 @@ export function start(w: EmuWindow): void {
                 else if (time.loop) time.t = 0;
                 else { time.playing = false; changed(); }
                 pictureDirty = true;
+                ticked();
             }
             Spr.writeSpriteFrame(E, frameAt());
         });
