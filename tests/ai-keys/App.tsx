@@ -65,7 +65,7 @@ function InfoLine() {
     const m = Eng.mode;
     return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · {m.asm
         ? <>asm mode · player {m.cost.toFixed(1)}% of the frame{m.compare ? ' · this frame: ' + m.compare : ''}</>
-        : 'god mode'}{Eng.ai.msg ? ' · ' + Eng.ai.msg : ''}</span>;
+        : 'god mode'}{Eng.ai.msg && <> · <span className={'ai-msg ' + Eng.ai.kind}>{Eng.ai.msg}</span></>}</span>;
 }
 
 /** ⚙: the Claude API key for AI keys. Kept in this browser only. */

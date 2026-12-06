@@ -1,7 +1,8 @@
 /*
  * AI keys (object level, one shot): one call to the Claude API writes all the
  * keys of one sprite. No dialogue: the model gets a context packet (what it may
- * know) plus the prompt, and must answer by filling in one tool, set_keys.
+ * know) plus the prompt, and must answer with one JSON object in a fixed shape
+ * (structured outputs: the API holds the answer to the schema).
  * The answer is then checked against the same rules the editor uses (screen,
  * 12-bit colours, timeline) before it touches the scene.
  *
@@ -44,7 +45,7 @@ export interface Context {
 const hex = (c: number) => '#' + c.toString(16).toUpperCase().padStart(3, '0');
 
 const SYSTEM = `You animate one hardware sprite in ASCO, an editor for the Amiga 500 (OCS, PAL).
-You answer once, only by calling the tool set_keys. There is no dialogue and no feedback.
+You answer once, only with one JSON object in the given shape. There is no dialogue and no feedback.
 
 The world:
 - Screen: ${Amigo.PIC_W} x ${Amigo.PIC_H} pixels, x to the right, y down. 50 frames a second.
@@ -86,27 +87,25 @@ function userText(c: Context, prompt: string): string {
 }
 
 // --- the one tool: the shape of the answer ---------------------------------------------
-const tKey = { type: 'integer', description: 'frame' };
+// (rules the API may not take in a schema, such as minItems or a pattern, are in
+// the descriptions; check() below enforces them anyway)
+const tKey = { type: 'integer', description: 'frame, 0 .. last frame' };
 const easeProp = { type: 'string', enum: EASES };
 const colTrack = (n: number) => ({
-    type: 'array', minItems: 1, description: `keys of colour ${n}`,
+    type: 'array', description: `keys of colour ${n}, at least one`,
     items: { type: 'object', required: ['t', 'rgb', 'ease'], additionalProperties: false,
-        properties: { t: tKey, rgb: { type: 'string', pattern: '^#[0-9A-Fa-f]{3}$' }, ease: easeProp } },
+        properties: { t: tKey, rgb: { type: 'string', description: '12-bit colour as #RGB, e.g. #6AE' }, ease: easeProp } },
 });
-const TOOL = {
-    name: 'set_keys',
-    description: 'Sets all keys of the sprite. Replaces its current keys.',
-    input_schema: {
-        type: 'object', required: ['pos', 'col1', 'col2', 'col3', 'img'], additionalProperties: false,
-        properties: {
-            pos: { type: 'array', minItems: 1, description: 'position keys',
-                items: { type: 'object', required: ['t', 'x', 'y', 'ease'], additionalProperties: false,
-                    properties: { t: tKey, x: { type: 'integer' }, y: { type: 'integer' }, ease: easeProp } } },
-            col1: colTrack(1), col2: colTrack(2), col3: colTrack(3),
-            img: { type: 'array', minItems: 1, description: 'image keys (always hold)',
-                items: { type: 'object', required: ['t', 'img'], additionalProperties: false,
-                    properties: { t: tKey, img: { type: 'string', enum: IMG_NAMES } } } },
-        },
+const SCHEMA = {
+    type: 'object', required: ['pos', 'col1', 'col2', 'col3', 'img'], additionalProperties: false,
+    properties: {
+        pos: { type: 'array', description: 'position keys, at least one',
+            items: { type: 'object', required: ['t', 'x', 'y', 'ease'], additionalProperties: false,
+                properties: { t: tKey, x: { type: 'integer' }, y: { type: 'integer' }, ease: easeProp } } },
+        col1: colTrack(1), col2: colTrack(2), col3: colTrack(3),
+        img: { type: 'array', description: 'image keys (always hold), at least one',
+            items: { type: 'object', required: ['t', 'img'], additionalProperties: false,
+                properties: { t: tKey, img: { type: 'string', enum: IMG_NAMES } } } },
     },
 };
 
@@ -169,13 +168,13 @@ export async function run(c: Context, prompt: string, signal: AbortSignal): Prom
         },
         body: JSON.stringify({
             model: MODEL, max_tokens: MAX_TOKENS, system: SYSTEM,
-            tools: [TOOL], tool_choice: { type: 'tool', name: TOOL.name },
+            output_config: { format: { type: 'json_schema', schema: SCHEMA } },
             messages: [{ role: 'user', content: userText(c, prompt) }],
         }),
     });
     const body = await res.json().catch(() => null) as {
         error?: { message?: string }; stop_reason?: string;
-        content?: { type: string; name?: string; input?: unknown }[];
+        content?: { type: string; text?: string }[];
         usage?: { input_tokens?: number; output_tokens?: number };
     } | null;
     if (!res.ok) {
@@ -183,10 +182,12 @@ export async function run(c: Context, prompt: string, signal: AbortSignal): Prom
         throw new Error(res.status === 401 ? 'API key rejected (' + msg + ')' : 'API ' + res.status + ': ' + msg);
     }
     if (body?.stop_reason === 'max_tokens') throw new Error('answer too long (more than ' + MAX_TOKENS + ' tokens): try fewer keys');
-    const use = body?.content?.find(b => b.type === 'tool_use' && b.name === TOOL.name);
-    if (!use) throw new Error('no set_keys answer');
+    if (body?.stop_reason === 'refusal') throw new Error('the model refused this prompt');
+    const text = body?.content?.find(b => b.type === 'text')?.text;
+    let answer: unknown;
+    try { answer = JSON.parse(text ?? ''); } catch { throw new Error('the answer is not JSON: ' + (text ?? '(empty)').slice(0, 120)); }
     return {
-        checked: check(use.input, c.frames),
+        checked: check(answer, c.frames),
         inTokens: body?.usage?.input_tokens ?? 0, outTokens: body?.usage?.output_tokens ?? 0,
     };
 }

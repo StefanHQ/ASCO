@@ -43,7 +43,9 @@ export const ui = { selected: null as number | null, status: 'starting', running
     key: null as { tr: Track<unknown>; t: number } | null };          // selected key in the timeline
 let nextId = 1;
 /** AI keys: busy = a call is running and the editor is locked; revert = the keys from before the last run. */
-export const ai = { busy: false, started: 0, msg: '',
+/** msg kinds: ok = keys written, warn = written but values had to be fixed, error = nothing written, info = cancelled / reverted. */
+export type AiMsgKind = 'ok' | 'warn' | 'error' | 'info';
+export const ai = { busy: false, started: 0, msg: '', kind: 'info' as AiMsgKind,
     revert: null as { id: number; pair: number; pos: Track<Pos>; img: Track<ImgName>; cols: Track<number>[] } | null };
 /** No edits in asm mode (read only) or while the AI works. */
 export const locked = (): boolean => mode.asm || ai.busy;
@@ -355,7 +357,7 @@ export async function aiRun(s: Sprite): Promise<void> {
     const cols = scene.pairColours[s.pair];
     const partner = spritesOnPair(s.pair).find(o => o !== s);
     hot.clear(); ui.key = null;
-    ai.busy = true; ai.started = performance.now(); ai.msg = '';
+    ai.busy = true; ai.started = performance.now(); ai.msg = ''; ai.kind = 'info';
     aiAbort = new AbortController();
     changed();
     try {
@@ -374,8 +376,11 @@ export async function aiRun(s: Sprite): Promise<void> {
         const n = k.pos.length + k.img.length + k.cols.reduce((a, c) => a + c.length, 0);
         const secs = ((performance.now() - ai.started) / 1000).toFixed(1);
         ai.msg = `AI: ${n} keys in ${secs} s · ${r.inTokens} + ${r.outTokens} tokens` + (r.checked.fixes ? ` · ${r.checked.fixes} values fixed` : '');
+        ai.kind = r.checked.fixes ? 'warn' : 'ok';
     } catch (e) {
-        ai.msg = 'AI: ' + ((e as Error).name === 'AbortError' ? 'cancelled' : (e as Error).message);
+        const cancelled = (e as Error).name === 'AbortError';
+        ai.msg = 'AI: ' + (cancelled ? 'cancelled' : (e as Error).message);
+        ai.kind = cancelled ? 'info' : 'error';
     } finally {
         ai.busy = false; aiAbort = null;
         refresh();
@@ -389,7 +394,7 @@ export function aiRevert(): void {
     if (locked() || !r || !s) return;
     setTrack(s.pos, r.pos); setTrack(s.img, r.img);
     scene.pairColours[r.pair].forEach((tr, i) => setTrack(tr, r.cols[i]));
-    ai.revert = null; ai.msg = 'AI: reverted';
+    ai.revert = null; ai.msg = 'AI: reverted'; ai.kind = 'info';
     hot.clear(); ui.key = null;
     refresh();
 }
