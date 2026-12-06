@@ -37,6 +37,9 @@ export function Timeline() {
     return (
         <section className="timeline">
             <div className="transport">
+                <button className={'btn mode' + (Eng.mode.asm ? ' on' : '')} disabled={off}
+                    title="God: JS writes every frame, you edit. Asm: the 68000 player runs the scene, you watch."
+                    onClick={() => void Eng.setAsm(!Eng.mode.asm)}>{Eng.mode.asm ? 'asm' : 'god'}</button>
                 <label className="len" title="Timeline length (1-60 s)">
                     <input className="field mono" value={len} onChange={e => setLen(e.target.value)}
                         onBlur={() => Eng.setLength(parseFloat(len) || 10)}
@@ -49,7 +52,7 @@ export function Timeline() {
                 <button className="btn icon" disabled={off} title="One frame forward" onClick={() => { Eng.play(false); Eng.seek(T.t + 1); }}><Svg d={ICON.fwd} /></button>
                 <button className="btn icon" disabled={off} title="Go to the end" onClick={() => { Eng.play(false); Eng.seek(end); }}><Svg d={ICON.end} /></button>
                 <span className="gap" />
-                <button className={'btn icon rec' + (T.autokey ? ' on' : '')} title="Autokey: every change sets a key"
+                <button className={'btn icon rec' + (T.autokey ? ' on' : '')} disabled={Eng.mode.asm} title="Autokey: every change sets a key"
                     onClick={() => Eng.setAutokey(!T.autokey)}><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="6" fill="currentColor" /></svg></button>
                 <button className={'btn icon' + (T.loop ? ' on' : '')} title="Loop the timeline" onClick={() => Eng.setLoop(!T.loop)}><Svg d={ICON.loop} /></button>
             </div>

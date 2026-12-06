@@ -16,9 +16,9 @@ export function Outliner() {
                 {Eng.scene.sprites.length === 0 && <div className="hint">No sprites yet.</div>}
             </div>
             <div className="actions">
-                <button className="btn" disabled={full || !Eng.ui.running} onClick={Eng.addSprite}
+                <button className="btn" disabled={full || !Eng.ui.running || Eng.mode.asm} onClick={Eng.addSprite}
                     title={full ? 'All 8 hardware sprites are in use' : 'Add a 16 x 16 sprite'}>+ Sprite</button>
-                <button className="btn" disabled={sel === null} onClick={() => sel !== null && Eng.deleteSprite(sel)}>Delete</button>
+                <button className="btn" disabled={sel === null || Eng.mode.asm} onClick={() => sel !== null && Eng.deleteSprite(sel)}>Delete</button>
             </div>
         </aside>
     );

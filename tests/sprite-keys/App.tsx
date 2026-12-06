@@ -57,5 +57,8 @@ export function App() {
 function InfoLine() {
     useEngine();
     const n = Eng.scene.sprites.length;
-    return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · god mode</span>;
+    const m = Eng.mode;
+    return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · {m.asm
+        ? <>asm mode · player {m.cost.toFixed(1)}% of the frame{m.compare ? ' · this frame: ' + m.compare : ''}</>
+        : 'god mode'}</span>;
 }
