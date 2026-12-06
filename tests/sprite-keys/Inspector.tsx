@@ -14,7 +14,7 @@ const stateClass = (tr: Track<unknown>): string =>
 
 function Diamond({ tr }: { tr: Track<unknown> }) {
     const here = Eng.hasKeyHere(tr) && !Eng.isHot(tr);
-    return <button className={'diamond' + (here ? ' here' : '') + (tr.keys.length ? ' keyed' : '')}
+    return <button disabled={Eng.mode.asm} className={'diamond' + (here ? ' here' : '') + (tr.keys.length ? ' keyed' : '')}
         title={here ? 'Delete the key on this frame' : 'Set a key on this frame (K)'}
         onClick={() => Eng.toggleKey(tr)}>{here ? '◆' : '◇'}</button>;
 }
@@ -22,6 +22,7 @@ function Diamond({ tr }: { tr: Track<unknown> }) {
 /** Drag a label left / right to change a value: steps of 4, Shift 8, Alt 1. */
 function ScrubLabel({ text, onStep }: { text: string; onStep: (d: number) => void }) {
     const drag = useRef<{ x: number } | null>(null);
+    if (Eng.mode.asm) return <span className="lbl-ro">{text}</span>;
     return <span className="scrub-label"
         onPointerDown={e => { drag.current = { x: e.clientX }; (e.target as HTMLElement).setPointerCapture(e.pointerId); e.preventDefault(); }}
         onPointerMove={e => {
@@ -39,7 +40,7 @@ function Field({ value, cls, width, parse, onCommit }: { value: string; cls: str
     const [text, setText] = useState(value), [focus, setFocus] = useState(false);
     useEffect(() => { if (!focus) setText(value); }, [value, focus]);
     const commit = () => { if (parse(text)) onCommit(text); else setText(value); };
-    return <input className={'field mono' + cls} style={{ width }} value={focus ? text : value}
+    return <input className={'field mono' + cls} style={{ width }} value={focus ? text : value} readOnly={Eng.mode.asm}
         onFocus={() => { setFocus(true); setText(value); }}
         onBlur={() => { setFocus(false); commit(); }}
         onChange={e => setText(e.target.value)}
@@ -61,14 +62,14 @@ export function Inspector() {
     const isHex = (t: string) => /^#?[0-9a-f]{3}$/i.test(t.trim());
 
     return (
-        <aside className="panel inspector">
-            <div className="ph">Inspector</div>
+        <aside className={'panel inspector' + (Eng.mode.asm ? ' ro' : '')}>
+            <div className="ph">Inspector{Eng.mode.asm ? ' · asm: read only' : ''}</div>
             <div className="head">{s.name} <span className="muted">· sprite · spr{Eng.channelOf(s)}</span></div>
 
             <div className="sec">Pair</div>
             <div className="pairs">
                 {[0, 1, 2, 3].map(p => (
-                    <button key={p} className={'btn' + (p === s.pair ? ' on' : '')} disabled={p !== s.pair && others(p).length >= 2}
+                    <button key={p} className={'btn' + (p === s.pair ? ' on' : '')} disabled={Eng.mode.asm || (p !== s.pair && others(p).length >= 2)}
                         onClick={() => Eng.setPair(s, p)}>{p + 1}</button>
                 ))}
             </div>
@@ -97,7 +98,7 @@ export function Inspector() {
                         <span className="hash">#</span>
                         <Field value={hex3(c)} cls={stateClass(tr as Track<unknown>)} width={46} parse={isHex}
                             onCommit={t => Eng.edit(tr, parseInt(t.trim().replace('#', ''), 16))} />
-                        <button className="swatch" style={{ background: css12(c) }} title="Colour picker"
+                        <button className="swatch" disabled={Eng.mode.asm} style={{ background: css12(c) }} title="Colour picker"
                             onClick={e => setPicker({ pair: s.pair, k, anchor: (e.target as HTMLElement).getBoundingClientRect() })} />
                         <span className="spacer" />
                         <Diamond tr={tr as Track<unknown>} />
@@ -108,7 +109,7 @@ export function Inspector() {
             <div className="sec">Image</div>
             <div className="prop">
                 <span className="lbl">img</span>
-                <select className={'field' + stateClass(imgT)} value={Eng.shown(s.img)} onChange={e => Eng.edit(s.img, e.target.value as ImgName)}>
+                <select className={'field' + stateClass(imgT)} disabled={Eng.mode.asm} value={Eng.shown(s.img)} onChange={e => Eng.edit(s.img, e.target.value as ImgName)}>
                     {IMG_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
                 </select>
                 <span className="spacer" />

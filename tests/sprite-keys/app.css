@@ -45,6 +45,7 @@ button, input, select { font: inherit; color: inherit; }
 .viewport iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 /* covers the emulator page (it keeps running underneath: a hidden page may be slowed down) */
 .viewport .cover { position: absolute; inset: 0; background: #000; }
+.viewport.asm::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--asm); pointer-events: none; }
 .viewport.autokey::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--rec); pointer-events: none; }
 .viewport .picture { position: absolute; left: 0; top: 0; transform-origin: 0 0; image-rendering: pixelated; background: #000; }
 .viewport .overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -119,3 +120,11 @@ select.field { padding: 2px 4px; }
 .pk-sl input { width: 100%; margin: 0; }
 .pk-sl span { text-align: right; }
 .pk-sl .gap { grid-column: 1 / -1; height: 1px; background: var(--line); margin: 3px 0; }
+
+/* asm mode: the inspector only shows data */
+.btn.mode { width: 46px; }
+.inspector.ro .field, .inspector.ro select.field { border-color: transparent; background: transparent; }
+.inspector.ro select.field { -webkit-appearance: none; appearance: none; opacity: 1; color: var(--fg); }
+.inspector.ro .diamond:disabled, .inspector.ro .swatch:disabled { cursor: default; }
+.inspector.ro .btn:disabled { opacity: .5; }
+.lbl-ro { color: var(--fg); padding: 2px; }

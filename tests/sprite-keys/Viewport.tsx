@@ -144,7 +144,7 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
     }, []);
 
     return (
-        <div className={'viewport' + (Eng.time.autokey ? ' autokey' : '')} ref={box}>
+        <div className={'viewport' + (Eng.mode.asm ? ' asm' : Eng.time.autokey ? ' autokey' : '')} ref={box}>
             <iframe ref={iframe} title="vAmigaHook" />
             <div className="cover" />
             <canvas ref={pic} width={PW} height={PH} className="picture" />
