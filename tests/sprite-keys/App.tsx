@@ -13,6 +13,8 @@ export const TEST_NAME = '03-sprite-keys';
 
 /** Re-renders the component when the engine reports a change. */
 export function useEngine(): number { return useSyncExternalStore(Eng.subscribe, Eng.getVersion); }
+/** Re-renders the component every frame time moves (for values shown at time t). */
+export function useTick(): number { return useSyncExternalStore(Eng.subscribeTick, Eng.getTick); }
 
 export function App() {
     useEngine();
@@ -55,7 +57,7 @@ export function App() {
 }
 
 function InfoLine() {
-    useEngine();
+    useEngine(); useTick();
     const n = Eng.scene.sprites.length;
     const m = Eng.mode;
     return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · {m.asm
