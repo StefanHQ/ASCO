@@ -66,7 +66,8 @@ Keys:
 
 Your answer:
 - Return all five tracks: pos, col1, col2, col3, img. Each needs at least one key.
-- A track that should stay as it is: one key at t 0 with its current value.
+- A track that should stay as it is: copy its current keys exactly (same t, value and ease).
+  A track with a static value (no keys): one key at t 0 with that value.
 - The context below gives the sprite's current tracks and the timeline length.`;
 
 /** The user message: the context packet, then the prompt. */
