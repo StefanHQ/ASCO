@@ -30,6 +30,7 @@ export default defineConfig({
                 blits: resolve(__dirname, 'tests/01-blits.html'),
                 godScrub: resolve(__dirname, 'tests/02-god-scrub.html'),
                 spriteKeys: resolve(__dirname, 'tests/03-sprite-keys.html'),
+                aiKeys: resolve(__dirname, 'tests/04-ai-keys.html'),
             },
         },
     },

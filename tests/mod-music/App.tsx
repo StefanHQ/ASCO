@@ -1,0 +1,115 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import * as AI from './ai';
+import * as Amigo from '../../amigo/src/amigo';
+import * as Eng from './engine';
+import { Viewport } from './Viewport';
+import { Outliner } from './Outliner';
+import { Inspector } from './Inspector';
+import { Timeline } from './Timeline';
+import { ContextMenuHost } from './ContextMenu';
+import * as Song from './song';
+
+declare const __BUILD_SHA__: string;
+declare const __BUILD_DATE__: string;
+export const TEST_NAME = '05-mod-music';
+
+/** Re-renders the component when the engine reports a change. */
+export function useEngine(): number { return useSyncExternalStore(Eng.subscribe, Eng.getVersion); }
+/** Re-renders the component every frame time moves (for values shown at time t). */
+export function useTick(): number { return useSyncExternalStore(Eng.subscribeTick, Eng.getTick); }
+
+export function App() {
+    useEngine();
+    const iframe = useRef<HTMLIFrameElement>(null);
+    useEffect(() => {
+        if (!iframe.current) return;
+        Amigo.boot(iframe.current, 'host.adf', Eng.setStatus)
+            .then((w) => { Eng.start(w); Eng.setStatus('running'); })
+            .catch((e: Error) => { Eng.setStatus('ERROR ' + e.message); console.error(e); });
+        // the test song, from the site
+        fetch(Song.defaultSongUrl).then(r => r.arrayBuffer()).then(b => Eng.loadSong(b, 'elysium.mod'))
+            .catch((e: Error) => { Song.song.msg = 'song: ' + e.message; });
+        // K keys the selected sprite's changes (see Eng.keySelected)
+        const onKey = (e: KeyboardEvent) => {
+            const t = e.target as HTMLElement;
+            if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'k' || e.key === 'K') Eng.keySelected();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+    return (
+        <div className="app">
+            <header className="toolbar">
+                <span className="logo">ASCO</span>
+                <span className="spacer" />
+                <KeyButton />
+                <span className="build mono">{TEST_NAME} · {__BUILD_SHA__} · {__BUILD_DATE__}</span>
+            </header>
+            <main className="work">
+                <Outliner />
+                <Viewport iframe={iframe} />
+                <Inspector />
+            </main>
+            <Timeline />
+            <footer className="statusbar">
+                <span>click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key · tracks: double-click adds a key, drag retimes, Del deletes, right-click for easing</span>
+                <span className="muted">{Eng.ui.status}</span>
+            </footer>
+            <footer className="infobar mono"><InfoLine /></footer>
+            <ContextMenuHost />
+            {Eng.ai.busy && <AiWorking />}
+        </div>
+    );
+}
+
+function InfoLine() {
+    useEngine(); useTick();
+    const n = Eng.scene.sprites.length;
+    const m = Eng.mode;
+    return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · {m.asm
+        ? <>asm mode · player {m.cost.toFixed(1)}% of the frame{m.compare ? ' · this frame: ' + m.compare : ''}</>
+        : 'god mode'}{Song.song.render && <> · song {Song.song.msg}</>}{Eng.ai.msg && <> · <span className={'ai-msg ' + Eng.ai.kind}>{Eng.ai.msg}</span></>}</span>;
+}
+
+/** ⚙: the Claude API key for AI keys. Kept in this browser only. */
+function KeyButton() {
+    const [open, setOpen] = useState(false), [text, setText] = useState('');
+    const has = !!AI.getApiKey();
+    const save = (k: string) => { AI.setApiKey(k.trim()); setText(''); setOpen(false); };
+    return (
+        <span className="keybox">
+            <button className={'btn' + (has ? '' : ' warn')} title="Claude API key for AI keys"
+                onClick={() => setOpen(!open)}>⚙ {has ? 'API key set' : 'API key'}</button>
+            {open && (
+                <div className="keypop">
+                    <div className="muted">Claude API key (Console → API keys). Stays in this browser only.</div>
+                    <input className="field mono" type="password" autoComplete="off" placeholder="sk-ant-..." value={text}
+                        onChange={e => setText(e.target.value)}
+                        onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter' && text.trim()) save(text); if (e.key === 'Escape') setOpen(false); }} />
+                    <div className="prop">
+                        <button className="btn" disabled={!text.trim()} onClick={() => save(text)}>Save</button>
+                        <button className="btn" disabled={!has} onClick={() => save('')}>Remove</button>
+                        <span className="spacer" />
+                        <button className="btn" onClick={() => setOpen(false)}>Close</button>
+                    </div>
+                </div>
+            )}
+        </span>
+    );
+}
+
+/** Working mode: the whole editor is locked until the AI answers (or Cancel). */
+function AiWorking() {
+    const [, setN] = useState(0);
+    useEffect(() => { const id = setInterval(() => setN(n => n + 1), 250); return () => clearInterval(id); }, []);
+    const secs = ((performance.now() - Eng.ai.started) / 1000).toFixed(0);
+    return (
+        <div className="ai-lock">
+            <div className="ai-box">
+                <div>AI working… <span className="mono muted">{secs} s · {AI.MODEL}</span></div>
+                <button className="btn" onClick={() => Eng.aiCancel()}>Cancel</button>
+            </div>
+        </div>
+    );
+}
