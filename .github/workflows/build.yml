@@ -1,4 +1,4 @@
-# Assembles the Amigo host boot block with vasm into a bootable .adf, fetches
+# Takes the prebuilt Amigo host disk and player (amigo/prebuilt/), fetches
 # the emulator, type-checks and builds the test pages with Vite (site/tests/).
 # Pushes to main are deployed to GitHub Pages. archive/ is not built.
 name: Build and deploy
@@ -19,20 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build vasm (68000, Motorola syntax)
+      # host.adf and player.bin come from vasm, whose source can no longer be downloaded
+      # in CI (the mirror was purged in Dec 2026). CI uses the files kept in amigo/prebuilt/;
+      # after an asm change, rebuild them locally and commit them (see CLAUDE.md).
+      - name: Use the prebuilt host and player
         run: |
-          # The vasm site refuses GitHub runners, so build from a mirror of its source
-          git clone --depth 1 https://github.com/mbitsnbites/vasm-mirror.git vasm
-          make -C vasm CPU=m68k SYNTAX=mot -j"$(nproc)" > /dev/null
-          vasm/vasmm68k_mot 2>&1 | head -1 || true
-
-      - name: Assemble host and player
-        run: |
-          mkdir -p build public
-          vasm/vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s
-          node amigo/tools/mkadf.mjs build/host.bin public/host.adf
-          vasm/vasmm68k_mot -quiet -Fbin -m68000 -o public/player.bin amigo/asm/player.s
-          ls -l public/player.bin
+          mkdir -p public
+          cp amigo/prebuilt/host.adf amigo/prebuilt/player.bin public/
+          ls -l public/host.adf public/player.bin
 
       # The emulator goes into public/emu; Vite copies public/ as it is.
       - name: Bundle the emulator (vAmigaHook)

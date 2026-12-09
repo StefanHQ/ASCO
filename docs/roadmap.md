@@ -96,6 +96,9 @@ Approach: **prototype → learn → rebuild clean.** Rewriting is cheap with AI;
 - Upstream PR to vAmiga for the SortedRingBuffer equal-key fix.
 - Scrubbing: settle to real snapshots when the scrubber rests.
 - The emulator's "newer version available" note.
+- **CI and vasm (Dec 9):** vasm's source is no longer public (the GitHub mirror was purged Dec 8), so CI can't build host.adf / player.bin. Today CI uses the prebuilt files in `amigo/prebuilt/`; asm changes need a local rebuild + commit. Later: a Linux vasm binary in the repo (owner says OK), or port the asm to GNU as.
+- **Music (test 05):** check the MOD audio against the real emulator clock (only tested with a simulated 50 Hz clock; audio restarts if it drifts more than 60 ms).
+- **Music, next slices:** asm mode with LSP (converter lspx or LSPConvert, player asm, Paula DMA cost shown in the profiler); song control track and triggers (keys start music, music triggers keys); parked: mute button, sound while scrubbing.
 
 ## Where to work
 | Where | For |
