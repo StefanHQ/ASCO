@@ -69,6 +69,32 @@ Approach: **prototype → learn → rebuild clean.** Rewriting is cheap with AI;
 - **Machine:** set by Amigo at every boot: ECS chipset, 2 MB chip, no slow RAM, 2 MB fast, 68000, AROS ROM. The editor should later warn about data above 512K chip.
 - **Builds:** GitHub Actions on every PR; merging to `main` deploys to GitHub Pages. PR builds are not deployed, so live checks happen after the merge.
 
+## Code levels and restructure passes (vision, 2026-12-09 / 10)
+How code is made and kept in sync in ASCO. Not built yet; tried out test by test.
+
+1. **Levels.** TS (god mode and editor only, never on the Amiga), C (logic, runs on the Amiga), asm (hot loops). You can enter at any level. Two paths per function:
+   - **fast path:** TS → asm (AI), for the frame budget's hot spots
+   - **logic path:** TS → C → asm (gcc), optional, for big logic that changes often (game states, rules, menus)
+
+   A function can move from the logic path to the fast path when profiling shows it costs too much.
+2. **A declaration file per function** is the interface for all levels: name, inputs and outputs (registers, types), the registers it changes, the memory and custom registers it may read and write. The interface only changes through the declaration; creating one makes an empty stub at every level.
+3. **One owner level per function at a time.** The other levels are derived from it and flagged stale when it changes. Each level has a state: empty, AI-made, hand-made, verified.
+4. **No free editing.** The inline editor shows one function's scope, even when a file holds several. Interface breaks are warnings; writes outside the declared memory or registers are flagged at run time in the emulator.
+5. **Hand edits are pinned.** An update from above (TS → C → asm) never overwrites them; the pinned level is marked stale with a diff, and the user decides.
+6. **AI diff review** after a change: it suggests where an optimisation can move between levels, but never applies it by itself.
+7. **Conversion.** TS → C by our own converter for a restricted TS (integers, fixed arrays, no objects), no AI. C → asm by gcc. AI only for hand-tuned asm.
+8. **Compare per function.** Same inputs, outputs compared byte for byte: that is what marks a level verified.
+9. **Integration.** Test a component in isolation first, then together. Components declare what they use (copper lines, registers, sprites, DMA, blitter, chip RAM, CPU % of the frame). The editor shows conflicts before running; Amigo builds the copper list from the declarations; the AI gets the conflict list as context. Breaking at first is expected: the fix comes from a restructure pass. No separate simulator: the emulator is the truth, and "not possible" means not possible on the real hardware.
+10. **Top layer.** Work is mostly prompts, state machines and animation controllers; code is rarely touched by hand.
+11. **Restructure edits and passes.** The big step: a scene-level "director" on top of reusable parts.
+    - **A special class of edit:** anything that changes how parts fit into a frame (call order, frame timing, copper list structure, blit queue order, small patches). Human or AI, it is logged the same way: who (person or agent, with the prompt or pass), what (the diff), why, and what it affects.
+    - **Restructure pass per scene:** an agent finds the conflicts, makes the restructure edits and writes a summary of what it found, changed and could not do. God mode checks the display side (lines, registers, colours; the copper list mostly carries over); asm mode checks the timing (the CPU and blitter against the beam), where the 68k scheduling is rewritten from finished asm functions.
+    - **Shared debug data:** conflicts from the declarations, a beam timeline per frame (what ran when, cost in % of the frame), hot colouring in the viewport and inspector. The same data for the user and the AI.
+    - **Incremental reruns:** each decision records what it depended on; when keys or a routine change, only the decisions that depended on them are checked again.
+    - **Rejected options are kept with their constraint and numbers** ("per-line copper bars need ~X% more bus time; the C2P blit holds it"). When a dependency improves (a faster C2P), the rerun re-checks them and reports what became possible.
+    - **Patch objects:** generated code is its own object, not reusable, and marked as generated. It can hold copied or merged code (e.g. a C2P loop interleaved with copper writes) instead of calling the original. It records its sources and their versions, inherits their declarations, is flagged when a source changes, and is checked by the frame compare (god vs asm picture and memory).
+    - **Locks:** components, functions, key tracks and restructure edits can be locked. No pass changes a locked item; if a fix needs it, the agent stops and reports.
+
 ## Decisions so far (2026-11-06), still valid unless noted
 - **Out of scope for now:** hires, interlace, audio.
 - **The ladder (how close to real hardware):** 1 sim only · 2 emulator + sim drawn on top · 3 emulator does the hardware, editor feeds it data (**where we are**) · 4 Amiga does it all (in emulator) · 5 real hardware.
