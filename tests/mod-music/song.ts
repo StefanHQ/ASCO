@@ -18,9 +18,15 @@ export const song = {
     /** Timeline frame where the song starts (can be negative: the song then started before the timeline). */
     offset: 0,
     msg: '',
+    /** Sound while scrubbing: dragging the time slider plays short bits of the song. */
+    scrub: false,
+    mute: false,
 };
 
 let ctx: AudioContext | null = null, buf: AudioBuffer | null = null, src: AudioBufferSourceNode | null = null, base = 0;
+let master: GainNode | null = null;                                  // everything goes through it: the mute switch
+let grain: { s: AudioBufferSourceNode; g: GainNode } | null = null;   // the short bit played while scrubbing
+const GRAIN = 0.12, FADE = 0.008;                                      // seconds
 
 /** Browsers keep audio silent until the page gets a click or key. */
 function unlock(): void { if (ctx && ctx.state !== 'running') void ctx.resume(); }
@@ -39,7 +45,7 @@ export function loadSong(data: ArrayBuffer, name: string): void {
     stopSrc();
     const mod = parseMod(data);
     const r = renderMod(mod, 44100);
-    if (!ctx) ctx = new AudioContext();
+    if (!ctx) { ctx = new AudioContext(); master = ctx.createGain(); master.gain.value = song.mute ? 0 : 1; master.connect(ctx.destination); }
     buf = ctx.createBuffer(2, Math.max(1, r.frames), r.rate);
     buf.copyToChannel(r.left, 0);
     buf.copyToChannel(r.right, 1);
@@ -62,6 +68,7 @@ export function rowAt(t: number): { visit: number; order: number; row: number; p
 export function follow(t: number, playing: boolean): void {
     if (!ctx || !buf) return;
     if (!playing) { stopSrc(); return; }
+    stopGrain();
     const sec = secOf(t);
     if (sec >= buf.duration) { stopSrc(); return; }
     if (ctx.state !== 'running') { stopSrc(); return; }            // silent until the first click; the next frame tries again
@@ -69,9 +76,38 @@ export function follow(t: number, playing: boolean): void {
     stopSrc();
     const s = ctx.createBufferSource();
     s.buffer = buf;
-    s.connect(ctx.destination);
+    s.connect(master!);
     base = ctx.currentTime - sec;                                   // audio position = currentTime - base
     s.start(ctx.currentTime + Math.max(0, -sec), Math.max(0, sec));
     s.onended = () => { if (src === s) src = null; };
     src = s;
+}
+
+export function setMute(on: boolean): void {
+    song.mute = on;
+    if (master) master.gain.value = on ? 0 : 1;
+}
+
+function stopGrain(): void {
+    if (!grain || !ctx) return;
+    const { s, g } = grain; grain = null;
+    const now = ctx.currentTime;
+    g.gain.cancelScheduledValues(now); g.gain.setValueAtTime(g.gain.value, now); g.gain.linearRampToValueAtTime(0, now + FADE);
+    try { s.stop(now + FADE + 0.002); } catch { /* already over */ }
+}
+
+/** Sound while scrubbing: a short bit of the song from frame t (the one before it fades out). */
+export function scrubTo(t: number): void {
+    if (!song.scrub || !ctx || !buf || !master || ctx.state !== 'running') return;
+    stopGrain();
+    const sec = secOf(t);
+    if (sec < 0 || sec >= buf.duration) return;
+    const now = ctx.currentTime, s = ctx.createBufferSource(), g = ctx.createGain();
+    s.buffer = buf;
+    g.gain.setValueAtTime(0, now); g.gain.linearRampToValueAtTime(1, now + FADE);
+    g.gain.setValueAtTime(1, now + GRAIN - FADE); g.gain.linearRampToValueAtTime(0, now + GRAIN);
+    s.connect(g); g.connect(master);
+    s.start(now, sec); s.stop(now + GRAIN + 0.002);
+    s.onended = () => { s.disconnect(); g.disconnect(); if (grain?.s === s) grain = null; };
+    grain = { s, g };
 }

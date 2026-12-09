@@ -3,13 +3,13 @@
  * (four channels side by side, the row being played highlighted and following
  * the scrubber). Read only: the pattern is not edited here.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Eng from './engine';
 import * as Song from './song';
 import { useEngine, useTick } from './App';
 import { noteName, MOD_ROWS, type Cell } from '../../amigo/src/mod';
 
-const HALF = 8;                                   // rows shown above and below the current one
+const ROWH = 17, CURH = 25;                       // row height, and the row being played (more padding above and below)
 const hex = (n: number, w: number) => n.toString(16).toUpperCase().padStart(w, '0');
 
 function CellText({ c }: { c: Cell }) {
@@ -21,33 +21,44 @@ function CellText({ c }: { c: Cell }) {
     </span>;
 }
 
+/** The classic pattern view: as many rows as the panel has room for, the row being played in the middle. */
 function PatternView() {
     useTick();                                    // follows time while it plays
+    const box = useRef<HTMLDivElement>(null);
+    const [half, setHalf] = useState(8);          // rows shown above and below the current one
+    useLayoutEffect(() => {
+        const el = box.current;
+        if (!el) return;
+        const fit = () => setHalf(Math.max(1, Math.floor((el.clientHeight - CURH) / (2 * ROWH))));
+        fit();
+        const ro = new ResizeObserver(fit);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
     const at = Song.rowAt(Eng.time.t), mod = Song.song.mod!;
     // the rows only change when the row being played does
     const rows = useMemo(() => {
         if (!at) return null;
         const pat = mod.patterns[at.pattern], list: React.ReactNode[] = [];
-        for (let r = at.row - HALF; r <= at.row + HALF; r++) {
-            if (r < 0 || r >= MOD_ROWS) { list.push(<div key={r} className="prow">&nbsp;</div>); continue; }
+        for (let r = at.row - half; r <= at.row + half; r++) {
+            const ok = r >= 0 && r < MOD_ROWS;
             list.push(
                 <div key={r} className={'prow' + (r === at.row ? ' cur' : '')}>
-                    <span className="prn">{hex(r, 2)}</span>
-                    {[0, 1, 2, 3].map(c => <span key={c} className="pc"><CellText c={pat[r * 4 + c]} /></span>)}
+                    <span className="prn">{ok ? hex(r, 2) : '\u00a0'}</span>
+                    {[0, 1, 2, 3].map(c => <span key={c} className={'pc' + (c ? ' sep' : '')}>{ok ? <CellText c={pat[r * 4 + c]} /> : '\u00a0'}</span>)}
                 </div>);
         }
         return list;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [at?.visit, mod]);
-    if (!at || !rows) {
-        const s = Song.secOf(Eng.time.t);
-        return <div className="hint">{s < 0 ? `The song starts in ${(-s).toFixed(2)} s.` : 'The song has ended.'}</div>;
-    }
+    }, [at?.visit, mod, half]);
+    const s = Song.secOf(Eng.time.t);
     return (
-        <>
-            <div className="muted pat-head mono">order {hex(at.order, 2)} · pattern {hex(at.pattern, 2)} · row {hex(at.row, 2)}</div>
-            <div className="pat mono">{rows}</div>
-        </>
+        <div className="patwrap">
+            {at
+                ? <div className="muted pat-head mono">order {hex(at.order, 2)} · pattern {hex(at.pattern, 2)} · row {hex(at.row, 2)}</div>
+                : <div className="hint">{s < 0 ? `The song starts in ${(-s).toFixed(2)} s.` : 'The song has ended.'}</div>}
+            <div className="pat mono" ref={box}>{rows}</div>
+        </div>
     );
 }
 
@@ -69,24 +80,22 @@ export function SongPanel() {
     const file = useRef<HTMLInputElement>(null);
     const { mod, render } = Song.song;
     const load = async (f: File | undefined) => { if (f) Eng.loadSong(await f.arrayBuffer(), f.name); };
+    const failed = Song.song.msg.startsWith('song:');           // the last load failed: say why where the name goes
     return (
         <aside className={'panel inspector wide' + (Eng.mode.asm ? ' ro' : '')}>
             <div className="ph">Inspector</div>
-            <div className="head">Song <span className="muted">· {mod ? mod.title || Song.song.name : 'none'}</span></div>
             <div className="prop">
                 <button className="btn" disabled={Eng.mode.asm} onClick={() => file.current?.click()}>Load MOD…</button>
                 <input ref={file} type="file" accept=".mod,.MOD" style={{ display: 'none' }}
                     onChange={e => { void load(e.target.files?.[0]); e.target.value = ''; }} />
-                <span className="muted pat-head">{Song.song.msg}</span>
+                <span className={failed ? 'ai-msg error' : 'muted'}>{failed ? Song.song.msg : Song.song.name.replace(/\.[^.]*$/, '')}</span>
             </div>
             {mod && render && (
                 <>
-                    <div className="prop">
+                    <div className="prop" title="Where the song starts on the timeline, in seconds (negative: it started before)">
                         <span className="lbl">start</span>
-                        <OffsetField /> <span className="muted">s on the timeline</span>
+                        <OffsetField />
                     </div>
-                    <div className="muted pat-head">{mod.songLen} orders · {mod.patterns.length} patterns · {(mod.samples.reduce((a, s) => a + s.data.length, 0) / 1024).toFixed(0)} KB samples</div>
-                    <div className="sec">Pattern</div>
                     <PatternView />
                 </>
             )}

@@ -152,15 +152,22 @@ select.field { padding: 2px 4px; }
 .ph.globals { margin-top: var(--space-3); }
 .inspector.wide { width: 380px; }
 .pat-head { font-size: var(--font-small); }
-.pat { font-size: 11px; line-height: 17px; white-space: pre; }
-.prow { display: flex; height: 17px; padding: 0 2px; }
-.prow.cur { background: var(--on); color: #fff; }
+.patwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: var(--space-2); }
+.pat { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center;
+  font-size: 11px; line-height: 17px; white-space: pre; padding-bottom: var(--space-2); }
+.prow { display: flex; flex: none; height: 17px; padding: 0 2px; }
+.prow.cur { background: var(--on); color: #fff; height: 25px; line-height: 25px; }
 .prn { width: 22px; color: var(--muted); }
 .prow.cur .prn { color: #fff; }
-.pc { margin-right: 8px; }
+.pc { flex: 1; padding: 0 8px; }
+.pc.sep { border-left: 1px solid #2d3240; }
+.prow.cur .pc.sep { border-left-color: transparent; }
 .pn { color: var(--fg); }
 .ps { color: var(--sel); }
 .pf { color: var(--muted); }
 .pe { color: var(--dim); }
 .prow.cur .pn, .prow.cur .ps, .prow.cur .pf, .prow.cur .pe { color: #fff; }
-.tracks { height: 202px; }
+.tracks { height: 226px; }
+.track-name.root { color: var(--fg); cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-name .arrow { display: inline-block; width: 12px; cursor: pointer; color: var(--muted); }
+.track-name .arrow:hover { color: var(--fg); }

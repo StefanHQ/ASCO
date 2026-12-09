@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as Eng from './engine';
 import { useEngine } from './App';
 import { Tracks } from './Tracks';
+import * as Song from './song';
 
 const ICON: Record<string, string> = {
     start: 'M5 4h2v16H5zM19 4v16L8 12z',
@@ -11,6 +12,8 @@ const ICON: Record<string, string> = {
     fwd: 'M8 4v16l10-8z',
     end: 'M17 4h2v16h-2zM5 4v16l11-8z',
     loop: 'M7 7h10v3l4-4-4-4v3H5v6h2zM17 17H7v-3l-4 4 4 4v-3h12v-6h-2z',
+    wave: 'M3 10h2v4H3zM7 6h2v12H7zM11 3h2v18h-2zM15 7h2v10h-2zM19 10h2v4h-2z',
+    speaker: 'M3 9v6h4l5 5V4L7 9H3z',
 };
 const Svg = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="16" height="16"><path d={d} fill="currentColor" /></svg>;
 
@@ -55,12 +58,19 @@ export function Timeline() {
                 <button className={'btn icon rec' + (T.autokey ? ' on' : '')} disabled={Eng.mode.asm} title="Autokey: every change sets a key"
                     onClick={() => Eng.setAutokey(!T.autokey)}><svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="6" fill="currentColor" /></svg></button>
                 <button className={'btn icon' + (T.loop ? ' on' : '')} title="Loop the timeline" onClick={() => Eng.setLoop(!T.loop)}><Svg d={ICON.loop} /></button>
+                <button className={'btn icon' + (Song.song.scrub ? ' on' : '')} title="Sound while scrubbing: dragging the time slider plays the song"
+                    onClick={() => Eng.setSongScrub(!Song.song.scrub)}><Svg d={ICON.wave} /></button>
+                <button className={'btn icon' + (Song.song.mute ? ' on' : '')} title="Mute the song"
+                    onClick={() => Eng.setSongMute(!Song.song.mute)}>
+                    <svg viewBox="0 0 24 24" width="16" height="16"><path d={ICON.speaker} fill="currentColor" />
+                        {Song.song.mute ? <path d="M15 8l7 8M22 8l-7 8" stroke="currentColor" strokeWidth="2" fill="none" /> : <path d="M15.5 8.5a5 5 0 010 7" stroke="currentColor" strokeWidth="2" fill="none" />}</svg></button>
             </div>
             <div className="scrub">
                 <span className="track-names-gap muted">time</span>
                 <input type="range" className="slider" min={0} max={end} step={1} value={t} disabled={off}
-                    onPointerDown={() => { resume.current = T.playing; if (T.playing) Eng.play(false); }}
-                    onPointerUp={() => { if (resume.current) Eng.play(true); }}
+                    onPointerDown={() => { Eng.setScrubbing(true); resume.current = T.playing; if (T.playing) Eng.play(false); }}
+                    onPointerUp={() => { Eng.setScrubbing(false); if (resume.current) Eng.play(true); }}
+                    onPointerCancel={() => Eng.setScrubbing(false)}
                     onChange={e => Eng.seek(+e.target.value)} />
                 <span className="when mono">{(t / Eng.FPS).toFixed(2)} / {((end + 1) / Eng.FPS).toFixed(2)} s</span>
             </div>
