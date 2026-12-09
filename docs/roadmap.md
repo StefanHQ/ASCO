@@ -1,19 +1,21 @@
 # Amiga Creator Studio — Roadmap & decisions
 
-_Last updated: 2026-12-06_
+_Last updated: 2026-12-10_
 
 ## The goal in one line
 An "Amiga Game Maker": a **scene graph + timeline editor** that drives the **real (emulated) Amiga chipset** through the Amigo core, with god-mode extras drawn on top, and a path down to **real Amiga code** running in vAmiga and on real hardware.
 _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emulator first" below.)_
 
-## Status (2026-12-06)
+## Status (2026-12-10)
 - **Two repos.** StefanHQ/ASCO is the monorepo (editor, Amigo core, tests, docs, archive). StefanHQ/vAmigaHook is the emulator fork. The old Amigo repo is merged into ASCO and deleted (a zip backup is kept).
 - **Stack:** TypeScript (strict) + Vite for everything; React for the editor panels; plain TS for everything that runs per frame. Licence: GPL v3 (same as the emulator).
 - **Test pages** (`https://stefanhq.github.io/ASCO/tests/`, `index.html` is always the newest):
   - **01-blits:** dual playfield, JS-drawn torus copied by the real blitter: CPU-driven **11.8%** of the frame, copper-driven **8.9%**; sprite clock; copper bar.
   - **02-god-scrub:** tiny editor: select, drag, inspector, edit log, transport; **god scrubbing** (JS re-simulates from saved scene states, ~1 KB/s) and **real scrubbing** (emulator snapshots, ~11 MB each). God and real frames match.
-  - **03-sprite-keys** (newest): editor layout rebuilt in React: toolbar, outliner, viewport, inspector, timeline. Up to 8 hardware sprites (16 × 16, 3 colours) on 4 colour pairs; keyframe position, pair colours and image; easing; autokey; timeline tracks with colour strips. The viewport reads the emulator's picture straight from its memory (pixel-sharp zoom). Sprite cost on a real A500: close to 0% of the frame.
-- **Next:** a brute-force pass of features (placeholders welcome), then a design review and tighter specs from the product owner.
+  - **03-sprite-keys:** editor layout rebuilt in React: toolbar, outliner, viewport, inspector, timeline. Up to 8 hardware sprites (16 × 16, 3 colours) on 4 colour pairs; keyframe position, pair colours and image; easing; autokey; timeline tracks with colour strips. The viewport reads the emulator's picture straight from its memory (pixel-sharp zoom). Sprite cost on a real A500: close to 0% of the frame. **God / asm toggle:** a 68000 player plays the same keys (integer tween, same maths in JS and asm), pixel-identical to god mode; player cost ~4–5% of the frame for one sprite. Asm mode is read only (watch, scrub, profile).
+  - **04-ai-keys:** an AI prompt box per sprite (object level, one shot): one call to the Claude API (Sonnet, structured outputs) writes all the sprite's keys; the editor locks while it works; Revert AI; results by kind in the info bar. API key kept in the browser. A run costs ~2–3 cents.
+  - **05-mod-music** (newest): a Song node with a MOD parser and offline renderer in Amigo (god mode only): pattern view in the inspector, note lanes on the timeline, WebAudio playback that follows the timeline.
+- **Next:** a test for the code levels (see below): one function with its declaration, a TS twin, an asm twin and the compare. Figma (path 2) is pushed back; the UI stays small and brute for now.
 
 ---
 
