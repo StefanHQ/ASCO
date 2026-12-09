@@ -18,8 +18,8 @@ import { noteName, visitAt } from '../../amigo/src/mod';
 
 const ROW = 22, X0 = 4, KEY_HIT = 6;          // X0: half the scrubber thumb, so frames line up with it
 const EASE_MENU: [Ease, string][] = [['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['inOut', 'Ease in-out']];
-/** A sprite track (tr), or a song lane (lane = MOD channel 0-3). */
-interface Row { label: string; tr?: Track<unknown>; lane?: number; }
+/** A sprite track (tr), the MOD root track (root: its bar moves the song), or a song lane (lane = MOD channel 0-3). */
+interface Row { label: string; tr?: Track<unknown>; lane?: number; root?: boolean; }
 
 function rowsFor(s: Eng.Sprite | null): Row[] {
     const rows: Row[] = [];
@@ -29,12 +29,15 @@ function rowsFor(s: Eng.Sprite | null): Row[] {
             ...cols.map((tr, k) => ({ label: 'Col' + Eng.pairColourReg(s.pair, k), tr: tr as Track<unknown> })),
             { label: 'img', tr: s.img as Track<unknown> });
     }
-    if (Song.song.render) for (let c = 0; c < 4; c++) rows.push({ label: 'Ch' + (c + 1), lane: c });
+    if (Song.song.render) {
+        rows.push({ label: 'MOD ' + Song.song.name.replace(/\.[^.]*$/, ''), root: true });
+        if (Eng.ui.songOpen) for (let c = 0; c < 4; c++) rows.push({ label: 'Ch' + (c + 1), lane: c });
+    }
     return rows;
 }
 
-/** One MOD channel: a tick at each note start, its name when there is room before the channel's next note; a faint line at each pattern start. */
-function drawLane(ctx: CanvasRenderingContext2D, ch: number, y0: number, cy: number, fx: (f: number) => number, ppf: number, end: number,
+/** One MOD channel: a tick at each note start, its name when there is room before the channel's next note. */
+function drawLane(ctx: CanvasRenderingContext2D, ch: number, cy: number, fx: (f: number) => number, ppf: number, end: number,
     C: { fg: string; note: string; mono: string }): void {
     const R = Song.song.render, mod = Song.song.mod;
     if (!R || !mod) return;
@@ -45,7 +48,6 @@ function drawLane(ctx: CanvasRenderingContext2D, ch: number, y0: number, cy: num
         if (f > end) break;
         if (f < 0) continue;
         const x = fx(f);
-        if (R.visitRow[i] === 0) { ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(Math.round(x), y0, 1, ROW - 1); }
         const cell = mod.patterns[mod.orders[R.visitOrder[i]]][R.visitRow[i] * 4 + ch];
         if (!cell.period) continue;
         ctx.fillStyle = C.note; ctx.fillRect(Math.round(x) - 1, cy - 6, 2, 12);
@@ -54,6 +56,26 @@ function drawLane(ctx: CanvasRenderingContext2D, ch: number, y0: number, cy: num
         while (j < n && j < i + 64 && !mod.patterns[mod.orders[R.visitOrder[j]]][R.visitRow[j] * 4 + ch].period) j++;
         const gap = j < n ? (R.visitSec[j] - R.visitSec[i]) * Song.FPS * ppf : 1e9;
         if (gap >= 24) { ctx.fillStyle = C.fg; ctx.fillText(noteName(cell.period), x + 3, cy + 0.5); }
+    }
+}
+
+/** The MOD root track: a bar for the whole song, dragged to move it on the timeline. */
+function drawBar(ctx: CanvasRenderingContext2D, y0: number, fx: (f: number) => number, w: number): void {
+    const R = Song.song.render;
+    if (!R) return;
+    const x0 = Math.max(0, fx(Song.song.offset)), x1 = Math.min(w, fx(Song.song.offset + R.seconds * Song.FPS));
+    if (x1 > x0) { ctx.fillStyle = '#1a3250'; ctx.fillRect(Math.round(x0), y0 + 4, Math.round(x1 - x0), ROW - 9); }
+}
+
+/** A grey line through the MOD tracks at every pattern start, so it is easy to see where a pattern ends. */
+function drawPatternStarts(ctx: CanvasRenderingContext2D, y0: number, y1: number, fx: (f: number) => number, end: number): void {
+    const R = Song.song.render;
+    if (!R) return;
+    ctx.fillStyle = 'rgba(160,165,175,.4)';
+    for (let i = Math.max(0, visitAt(R, Song.secOf(0))); i < R.visitSec.length; i++) {
+        const f = Song.song.offset + R.visitSec[i] * Song.FPS;
+        if (f > end) break;
+        if (f >= 0 && R.visitRow[i] === 0) ctx.fillRect(Math.round(fx(f)), y0, 1, y1 - y0);
     }
 }
 
@@ -71,7 +93,7 @@ export function Tracks() {
     useEffect(() => {
         const c = cv.current!, el = wrap.current!;
         let raf = 0, lastT = -1, lastV = -1, lastW = -1;
-        const C = { panel: cssVar('--panel'), line: cssVar('--line'), key: cssVar('--key'), fg: cssVar('--fg'), play: '#1e88ff', band: '157,180,216', note: cssVar('--accent'), mono: cssVar('--mono') };
+        const C = { panel: cssVar('--panel'), line: cssVar('--line'), key: cssVar('--key'), fg: cssVar('--fg'), play: '#1e88ff', band: '157,180,216', note: '#808080', mono: cssVar('--mono') };
         const draw = () => {
             raf = requestAnimationFrame(draw);
             const w = el.clientWidth, t = Eng.time.t, v = Eng.getVersion();
@@ -96,7 +118,8 @@ export function Tracks() {
             };
             rs.forEach((r, i) => {
                 const cy = i * ROW + ROW / 2;
-                if (r.lane !== undefined) { drawLane(ctx, r.lane, i * ROW, cy, fx, ppf, end, C); return; }
+                if (r.root) { drawBar(ctx, i * ROW, fx, w); return; }
+                if (r.lane !== undefined) { drawLane(ctx, r.lane, cy, fx, ppf, end, C); return; }
                 const tr = r.tr!;
                 if (tr.keys.length && tr.kind === 'colour') {                 // the colour, frame by frame
                     for (let f = 0; f <= end; f += stepF) { ctx.fillStyle = css12(valueAt(tr as Track<number>, f)); ctx.fillRect(fx(f) - ppf * stepF / 2, cy - 4, ppf * stepF + .6, 8); }
@@ -114,6 +137,8 @@ export function Tracks() {
                     diamond(fx(k.t), cy, sel ? 6.5 : 5, sel ? C.fg : C.key, sel ? C.key : '#1d1503');
                 }
             });
+            const root = rs.findIndex(r => r.root);
+            if (root >= 0) drawPatternStarts(ctx, root * ROW, rs.length * ROW, fx, end);
             const px = Math.round(fx(t)) + .5;                               // time cursor, in line with the scrubber
             ctx.strokeStyle = C.play; ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
         };
@@ -138,22 +163,44 @@ export function Tracks() {
     const rowAt = (y: number): Row | undefined => rows[Math.floor(y / ROW)];
     const hitKey = (r: Row | undefined, x: number) => r?.tr?.keys.find(k => Math.abs(X0 + k.t * view.current.ppf - x) <= KEY_HIT);
     const drag = useRef<{ tr: Track<unknown>; t: number } | null>(null);
+    const songDrag = useRef<{ x: number; offset: number } | null>(null);
+    /** Is x on the MOD bar (the part of the song that shows on the timeline)? */
+    const onBar = (r: Row | undefined, x: number): boolean => {
+        const R = Song.song.render;
+        if (!r?.root || !R) return false;
+        const f = (x - X0) / view.current.ppf;
+        return f >= Song.song.offset && f <= Song.song.offset + R.seconds * Song.FPS;
+    };
 
     const onDown = (e: React.PointerEvent) => {
         if (e.button !== 0) return;
         const { x, y } = local(e), r = rowAt(y), k = hitKey(r, x);
+        if (onBar(r, x)) {                                   // drag the song on the timeline
+            if (Eng.mode.asm) return;
+            songDrag.current = { x, offset: Song.song.offset };
+            cv.current!.style.cursor = 'grabbing';
+            (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            return;
+        }
         if (!r?.tr || !k) { Eng.selectKey(null); return; }
         Eng.selectKey(r.tr, k.t);
         drag.current = { tr: r.tr, t: k.t };
         (e.target as HTMLElement).setPointerCapture(e.pointerId);
     };
     const onMove = (e: React.PointerEvent) => {
+        const sd = songDrag.current;
+        if (sd) {                                            // whole frames, kept within reach of the timeline
+            const R = Song.song.render!, { x } = local(e);
+            const f = sd.offset + Math.round((x - sd.x) / view.current.ppf);
+            Eng.setSongOffset(Math.max(1 - Math.round(R.seconds * Song.FPS), Math.min(Eng.time.end, f)) / Song.FPS);
+            return;
+        }
         const d = drag.current;
-        if (!d) return;
+        if (!d) { const { x, y } = local(e); cv.current!.style.cursor = onBar(rowAt(y), x) && !Eng.mode.asm ? 'grab' : ''; return; }
         const to = toFrame(local(e).x);
         if (to !== d.t && Eng.retimeKey(d.tr, d.t, to)) d.t = to;
     };
-    const onUp = () => { drag.current = null; };
+    const onUp = () => { drag.current = null; if (songDrag.current) { songDrag.current = null; cv.current!.style.cursor = 'grab'; } };
     const onDbl = (e: React.MouseEvent) => {
         const { x, y } = local(e), r = rowAt(y);
         if (!r?.tr || hitKey(r, x)) return;
@@ -180,7 +227,10 @@ export function Tracks() {
     return (
         <div className="tracks">
             <div className="track-names">
-                {rows.map(r => <div key={r.label} className="track-name">{r.label}</div>)}
+                {rows.map(r => r.root
+                    ? <div key="root" className="track-name root" title="Double-click to open or close" onDoubleClick={() => Eng.toggleSongOpen()}>
+                        <span className="arrow" onClick={() => Eng.toggleSongOpen()}>{Eng.ui.songOpen ? '▼' : '▶'}</span>{r.label}</div>
+                    : <div key={r.label} className="track-name">{r.label}</div>)}
                 {!rows.length && <div className="hint">Select a sprite to see its tracks.</div>}
             </div>
             <div className="track-area" ref={wrap}>

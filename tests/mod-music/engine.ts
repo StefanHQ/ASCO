@@ -37,11 +37,13 @@ export const scene: Scene = {
     sprites: [],
     pairColours: PAIR_DEFAULTS.map(cs => cs.map(c => track<number>('colour', c))),
 };
-export const time = { t: 0, end: 10 * FPS - 1, playing: true, loop: false, autokey: false };
+export const time = { t: 0, end: 10 * FPS - 1, playing: false, loop: false, autokey: false };
 /** god: JS (Amigo) writes every frame. asm: the 68000 player runs the scene; the editor only watches. */
 export const mode = { asm: false, cost: 0, compare: '' };
 export const ui = { selected: null as number | null, songSel: false, status: 'starting', running: false,
-    key: null as { tr: Track<unknown>; t: number } | null };          // selected key in the timeline
+    key: null as { tr: Track<unknown>; t: number } | null,            // selected key in the timeline
+    songOpen: true,                                                    // the MOD root track shows its four note lanes
+    scrubbing: false };                                                // the time slider is being dragged
 let nextId = 1;
 /** AI keys: busy = a call is running and the editor is locked; revert = the keys from before the last run. */
 /** msg kinds: ok = keys written, warn = written but values had to be fixed, error = nothing written, info = cancelled / reverted. */
@@ -199,6 +201,7 @@ export function seek(t: number): void {
     time.t = Math.max(0, Math.min(time.end, Math.round(t)));
     if (mode.asm) asmFrame(); else godFrame();
     Song.follow(time.t, time.playing);
+    if (ui.scrubbing && !time.playing) Song.scrubTo(time.t);
     changed();
 }
 
@@ -351,6 +354,11 @@ export function loadSong(data: ArrayBuffer, name: string): void {
     Song.follow(time.t, time.playing);
     changed();
 }
+export function toggleSongOpen(): void { ui.songOpen = !ui.songOpen; changed(); }
+/** The time slider is held: with "sound while scrubbing" on, every move plays a short bit of the song. */
+export function setScrubbing(on: boolean): void { ui.scrubbing = on; }
+export function setSongScrub(on: boolean): void { Song.song.scrub = on; changed(); }
+export function setSongMute(on: boolean): void { Song.setMute(on); changed(); }
 /** Moves the song on the timeline (seconds; negative = it started before the timeline). */
 export function setSongOffset(seconds: number): void {
     if (!isFinite(seconds)) return;

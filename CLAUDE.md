@@ -15,7 +15,7 @@ Roadmap and decisions: `docs/roadmap.md`.
 - Short, scannable answers. When introducing a new term or file: one line each of what / why / how.
 - Performance is reported as **% of the A500 frame budget**, not ms.
 - Hardware-first, demoscene mindset: every feature should map to something a real 68000 + OCS can do.
-- Never push to `main`. Work on a feature branch, open a PR (ready, not draft), ask **"Merge?"**; merge only after his go.
+- Never push to `main`. Work on a feature branch and open a PR (ready, not draft). After a **major change** merge it yourself once the build is green, so he can test it in the browser; if something breaks, fix it later or roll back. Smaller or risky changes (asm, CI, rules): ask **"Merge?"** first.
 
 ## Layers (each talks only downwards)
 ```
