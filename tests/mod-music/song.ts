@@ -5,7 +5,7 @@
  * plays, restarted when the two drift apart (the emulator's frame clock and the
  * audio clock are not the same clock). Plain TypeScript, no React.
  */
-import { parseMod, renderMod, visitAt, type Mod, type Render } from '../../amigo/src/mod';
+import { parseMod, renderMod, visitAt, encodeMod, PAULA_PAL, type Mod, type Render, type Cell } from '../../amigo/src/mod';
 import defaultUrl from './elysium.mod?url';
 
 export const FPS = 50;
@@ -21,6 +21,15 @@ export const song = {
     /** Sound while scrubbing: dragging the time slider plays short bits of the song. */
     scrub: false,
     mute: false,
+    /** The file the song came from: Save writes it back with the pattern data as it is now. */
+    data: null as ArrayBuffer | null,
+    /** The pattern was edited since it was loaded or saved. */
+    dirty: false,
+    /** Pattern editing: the sample a new note gets (1-31), and the keyboard's low octave (1 or 2). */
+    sample: 1,
+    octave: 1,
+    /** Called when the song was rendered again after an edit, with the render it replaces. */
+    onRender: null as ((before: Render) => void) | null,
 };
 
 let ctx: AudioContext | null = null, buf: AudioBuffer | null = null, src: AudioBufferSourceNode | null = null, base = 0;
@@ -40,17 +49,83 @@ function stopSrc(): void {
     s.disconnect();
 }
 
-/** Parses and renders a MOD (about a quarter of a second for 4 minutes). Throws on a file it can't play. */
-export function loadSong(data: ArrayBuffer, name: string): void {
-    stopSrc();
-    const mod = parseMod(data);
-    const r = renderMod(mod, 44100);
+function setRender(r: Render): void {
     if (!ctx) { ctx = new AudioContext(); master = ctx.createGain(); master.gain.value = song.mute ? 0 : 1; master.connect(ctx.destination); }
     buf = ctx.createBuffer(2, Math.max(1, r.frames), r.rate);
     buf.copyToChannel(r.left, 0);
     buf.copyToChannel(r.right, 1);
-    song.mod = mod; song.render = r; song.name = name;
-    song.msg = `${name}: ${r.seconds.toFixed(1)} s`;
+    song.render = r;
+    song.msg = `${song.name}${song.dirty ? ' (edited)' : ''}: ${r.seconds.toFixed(1)} s`;
+}
+
+/** Parses and renders a MOD (about a quarter of a second for 4 minutes). Throws on a file it can't play. */
+export function loadSong(data: ArrayBuffer, name: string): void {
+    const mod = parseMod(data), r = renderMod(mod, 44100);
+    stopSrc(); clearTimeout(later); pending = false;
+    song.mod = mod; song.name = name; song.data = data; song.dirty = false;
+    song.sample = mod.patterns[mod.orders[0]].find(c => c.sample > 0 && c.sample <= 31)?.sample ?? 1;   // the song's first sample
+    setRender(r);
+}
+
+// --- editing ---------------------------------------------------------------------
+let later = 0, pending = false;
+
+/** Renders the song again now, if an edit is waiting for it. */
+export function flush(): void {
+    clearTimeout(later);
+    if (!pending || !song.mod) return;
+    pending = false;
+    stopSrc();
+    const before = song.render!;
+    setRender(renderMod(song.mod, 44100));
+    song.onRender?.(before);
+}
+
+/**
+ * Writes one pattern cell. The pattern view and the note lanes show it at once; the sound and the waveforms
+ * follow a moment later (a render takes about a quarter of a second, so fast typing waits for a pause).
+ */
+export function setCell(pattern: number, index: number, cell: Cell): void {
+    if (!song.mod) return;
+    song.mod.patterns[pattern][index] = cell;
+    song.dirty = true; pending = true;
+    clearTimeout(later);
+    later = window.setTimeout(flush, 250);
+}
+
+/** The song as a MOD file (the loaded file with today's pattern data). */
+export function fileBytes(): ArrayBuffer | null {
+    return song.mod && song.data ? encodeMod(song.mod, song.data) : null;
+}
+
+/** The file was saved: the song is no longer "edited". */
+export function markSaved(): void {
+    song.dirty = false;
+    if (song.render) song.msg = `${song.name}: ${song.render.seconds.toFixed(1)} s`;
+}
+
+/** Timeline frame where row visit i starts (the first whole frame inside the row); null when it is off the song. */
+export function frameOfVisit(i: number): number | null {
+    const r = song.render;
+    if (!r || i < 0 || i >= r.visitSec.length) return null;
+    let f = Math.ceil(song.offset + r.visitSec[i] * FPS - 1e-6);
+    if (visitAt(r, secOf(f)) !== i) f++;
+    return visitAt(r, secOf(f)) === i ? f : null;
+}
+
+/** Plays one note of a sample (1-31), as typing it in the pattern does. */
+export function audition(sample: number, period: number): void {
+    const s = song.mod?.samples[sample - 1];
+    if (!ctx || !master || ctx.state !== 'running' || !s || s.data.length < 2 || period <= 0) return;
+    const b = ctx.createBuffer(1, s.data.length, 44100), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = s.data[i] / 128;
+    const src1 = ctx.createBufferSource(), g = ctx.createGain(), now = ctx.currentTime;
+    src1.buffer = b; src1.playbackRate.value = PAULA_PAL / period / 44100;
+    if (s.loopLen > 0) { src1.loop = true; src1.loopStart = s.loopStart / 44100; src1.loopEnd = (s.loopStart + s.loopLen) / 44100; }
+    g.gain.setValueAtTime(s.volume / 64 * 0.5, now); g.gain.setValueAtTime(s.volume / 64 * 0.5, now + 0.45); g.gain.linearRampToValueAtTime(0, now + 0.5);
+    src1.connect(g); g.connect(master);
+    src1.start(now); src1.stop(now + 0.52);
+    src1.onended = () => { src1.disconnect(); g.disconnect(); };
 }
 
 export const secOf = (t: number): number => (t - song.offset) / FPS;

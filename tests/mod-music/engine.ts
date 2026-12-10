@@ -16,6 +16,7 @@ import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
 import * as Player from '../../amigo/src/player';
 import { EASE_IDS, type IntKey } from '../../amigo/src/tween';
 import { IMAGES, IMG_NAMES, type ImgName } from './images';
+import { visitAt, type Cell } from '../../amigo/src/mod';
 import { track, valueAt, keyAt, setKey, deleteKey, moveKey, type Track, type Pos, type Ease, type Key } from './keys';
 import * as AI from './ai';
 import * as Song from './song';
@@ -44,6 +45,7 @@ export const ui = { selected: null as number | null, songSel: false, status: 'st
     key: null as { tr: Track<unknown>; t: number } | null,            // selected key in the timeline
     songOpen: true,                                                    // the MOD root track shows its four note lanes
     songTall: false,                                                   // tall MOD tracks: waveform, volume curve, effects
+    pat: { ch: 0, col: 0 },                                            // pattern cursor: channel 0-3, column 0-5 (note, sample x2, effect x3)
     scrubbing: false };                                                // the time slider is being dragged
 let nextId = 1;
 /** AI keys: busy = a call is running and the editor is locked; revert = the keys from before the last run. */
@@ -177,6 +179,7 @@ function dropHot(): void { if (hot.size) { hot.clear(); changed(); } }
 
 // --- time ---------------------------------------------------------------------
 export function play(on: boolean): void {
+    if (on) Song.flush();                                // an edit still waiting for its render
     time.playing = on;
     if (on) mode.compare = '';                          // only the result of the current pause is shown
     if (mode.asm && W) Player.setPlayerTime(W.vAmigaHook, time.t, on, time.loop);
@@ -350,9 +353,68 @@ export function setStatus(s: string): void { ui.status = s; changed(); }
 // --- song (music) ---------------------------------------------------------------------
 /** Loads a MOD file's bytes as the song. A file that can't be played leaves the old song and says why. */
 export function loadSong(data: ArrayBuffer, name: string): void {
-    try { Song.loadSong(data, name); }
+    try { Song.loadSong(data, name); undo.length = 0; }
     catch (e) { Song.song.msg = 'song: ' + (e as Error).message; }
     Song.follow(time.t, time.playing);
+    changed();
+}
+// The song was rendered again after an edit. An edit to the song's speed or jumps moves rows in time:
+// stay on the row that was being played (or the nearest one that is still played).
+Song.song.onRender = (before) => {
+    const now = Song.song.render!, i = visitAt(before, Song.secOf(time.t));
+    if (i >= 0 && !time.playing) {
+        const is = (v: number) => v >= 0 && v < now.visitSec.length && now.visitOrder[v] === before.visitOrder[i] && now.visitRow[v] === before.visitRow[i];
+        let v = Math.min(i, now.visitSec.length - 1);
+        for (let d = 0; d < now.visitSec.length; d++) { if (is(i + d)) { v = i + d; break; } if (is(i - d)) { v = i - d; break; } }
+        const f = Song.frameOfVisit(v);
+        if (f !== null && f !== time.t && f >= 0 && f <= time.end) { seek(f); return; }
+    }
+    Song.follow(time.t, time.playing);
+    changed();
+};
+
+// Pattern editing. Only while paused and in god mode; every write can be undone (Ctrl+Z in the pattern view).
+const undo: { pattern: number; index: number; before: Cell }[] = [];
+export const canEditSong = (): boolean => !locked() && !time.playing && !!Song.song.mod;
+/** Changes fields of one pattern cell (index = row * 4 + channel). */
+export function editCell(pattern: number, index: number, patch: Partial<Cell>): boolean {
+    const mod = Song.song.mod;
+    if (!canEditSong() || !mod) return false;
+    const before = mod.patterns[pattern][index], after = { ...before, ...patch };
+    if (after.period === before.period && after.sample === before.sample && after.effect === before.effect && after.param === before.param) return false;
+    undo.push({ pattern, index, before });
+    if (undo.length > 500) undo.shift();
+    Song.setCell(pattern, index, after);
+    changed();
+    return true;
+}
+export function undoSongEdit(): void {
+    const mod = Song.song.mod, u = undo.pop();
+    if (!canEditSong() || !mod || !u) { if (u) undo.push(u); return; }
+    Song.setCell(u.pattern, u.index, u.before);
+    changed();
+}
+/** Moves time to the start of a played row (visit = index in the render's row list). False when that is off the timeline. */
+export function seekVisit(visit: number): boolean {
+    const f = Song.frameOfVisit(visit);
+    if (f === null || f < 0 || f > time.end) return false;
+    if (time.playing) play(false);
+    seek(f);
+    return true;
+}
+export function setPatCursor(ch: number, col: number): void { ui.pat = { ch: (ch + 4) % 4, col: Math.max(0, Math.min(5, col)) }; changed(); }
+export function setSongSample(n: number): void { Song.song.sample = Math.max(1, Math.min(31, n)); changed(); }
+export function setSongOctave(n: number): void { Song.song.octave = n <= 1 ? 1 : 2; changed(); }
+/** Downloads the song as a MOD file, with the pattern data as it is now. */
+export function saveSong(): void {
+    Song.flush();
+    const bytes = Song.fileBytes();
+    if (!bytes) return;
+    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    a.href = url; a.download = Song.song.name.replace(/\.[^.]*$/, '') + '.mod';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    Song.markSaved();
     changed();
 }
 export function toggleSongOpen(): void { ui.songOpen = !ui.songOpen; changed(); }
