@@ -110,6 +110,20 @@ export function setPair(s: Sprite, pair: number): boolean {
     return true;
 }
 
+/** Puts another scene in place (opening a scene file). Not in asm mode or while the AI works. */
+export function replaceScene(sprites: Sprite[], pairColours: Track<number>[][], end: number): boolean {
+    if (locked()) return false;
+    hot.clear();
+    scene.sprites = sprites; scene.pairColours = pairColours;
+    nextId = Math.max(0, ...sprites.map(s => s.id)) + 1;
+    ui.selected = null; ui.key = null; ui.songSel = false; ai.revert = null; ai.msg = '';
+    time.end = Math.max(FPS - 1, Math.min(60 * FPS - 1, end));
+    time.playing = false;
+    seek(Math.min(time.t, time.end));
+    return true;
+}
+export const defaultPairColours = (): Track<number>[][] => PAIR_DEFAULTS.map(cs => cs.map(c => track<number>('colour', c)));
+
 // --- editing values: keys, hot changes, autokey ------------------------------
 /*
  * A track without keys: an edit changes its value for the whole timeline.

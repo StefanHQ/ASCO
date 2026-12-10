@@ -5,6 +5,7 @@
  *   proto/           sources: paint documents (.paint), sounds. The demo never reads these.
  *   demo/img/        pictures exported from proto for god mode (derived: rebuilt, never edited)
  *   demo/scenes/     demo scenes (.scene)
+ *   demo/snd/        songs the demo plays (.mod)
  *   disk/            what the Amiga loads in asm mode (later)
  * The folder is remembered: on the next visit it opens again, or after one click when
  * the browser asks for permission again.
@@ -18,7 +19,7 @@ type Picker = (o?: { id?: string; mode?: 'readwrite' }) => Promise<Dir>;
 const picker = (): Picker | undefined => (window as unknown as { showDirectoryPicker?: Picker }).showDirectoryPicker;
 const entries = (d: Dir) => (d as unknown as { values(): AsyncIterable<FileSystemHandle> }).values();
 
-export const LAYOUT = ['proto', 'demo', 'demo/img', 'demo/scenes', 'disk'];
+export const LAYOUT = ['proto', 'demo', 'demo/img', 'demo/scenes', 'demo/snd', 'disk'];
 export interface Entry { path: string; name: string; kind: 'file' | 'dir'; depth: number; }
 
 export const proj = {

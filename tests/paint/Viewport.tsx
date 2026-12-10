@@ -124,9 +124,12 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
             octx.setTransform(dpr, 0, 0, dpr, 0, 0);
             octx.clearRect(0, 0, w, h);
             if (P.st.overlay.on) {                                               // the sketch, over the picture: follows zoom and pan
-                octx.globalAlpha = P.st.overlay.alpha / 100; octx.imageSmoothingEnabled = false;
-                octx.drawImage(sketchAt(Eng.time.t), v.ox, v.oy, PW * v.zoom, PH * v.zoom);
-                octx.globalAlpha = 1;
+                const sk = sketchAt(Eng.time.t);
+                if (sk) {
+                    octx.globalAlpha = P.st.overlay.alpha / 100; octx.imageSmoothingEnabled = false;
+                    octx.drawImage(sk, v.ox, v.oy, PW * v.zoom, PH * v.zoom);
+                    octx.globalAlpha = 1;
+                }
             }
             const s = Eng.selectedSprite();
             if (s) {

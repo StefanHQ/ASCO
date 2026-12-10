@@ -8,6 +8,8 @@ import { Inspector } from './Inspector';
 import { Timeline } from './Timeline';
 import { ContextMenuHost } from './ContextMenu';
 import * as Song from './song';
+import * as S from './sceneio';
+import { SceneToolbar, SketchPicker, AskDialog, useScene } from './ScenePanels';
 import * as P from './pstore';
 import { PaintView } from './PaintView';
 import { ProjectPanel, ProjectDialog, left, useProject } from './ProjectPanel';
@@ -23,7 +25,7 @@ export function useEngine(): number { return useSyncExternalStore(Eng.subscribe,
 export function useTick(): number { return useSyncExternalStore(Eng.subscribeTick, Eng.getTick); }
 
 export function App() {
-    useEngine(); usePaint(); useProject();
+    useEngine(); usePaint(); useProject(); useScene();
     const paint = P.st.mode === 'paint', proj = (paint ? left.paint : left.demo) === 'project';
     const iframe = useRef<HTMLIFrameElement>(null);
     useEffect(() => {
@@ -31,15 +33,16 @@ export function App() {
         Amigo.boot(iframe.current, 'host.adf', Eng.setStatus)
             .then((w) => { Eng.start(w); Eng.setStatus('running'); })
             .catch((e: Error) => { Eng.setStatus('ERROR ' + e.message); console.error(e); });
-        // the test song, from the site
-        fetch(Song.defaultSongUrl).then(r => r.arrayBuffer()).then(b => Eng.loadSong(b, 'elysium.mod'))
-            .catch((e: Error) => { Song.song.msg = 'song: ' + e.message; });
         // K keys the selected sprite's changes (see Eng.keySelected)
         const onKey = (e: KeyboardEvent) => {
             const t = e.target as HTMLElement;
             if (P.st.mode === 'paint') return;                                  // paint mode has its own keys
             if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.altKey) return;
-            if (e.ctrlKey || e.metaKey) { if (e.key.toLowerCase() === 'z') { Eng.undoSongEdit(); e.preventDefault(); } return; }   // song edits (pattern, volume curve)
+            if (e.ctrlKey || e.metaKey) {
+                if (e.key.toLowerCase() === 'z') { Eng.undoSongEdit(); e.preventDefault(); }   // song edits (pattern, volume curve)
+                if (e.key.toLowerCase() === 's') { void S.saveScene(); e.preventDefault(); }
+                return;
+            }
             if (e.key === 'k' || e.key === 'K') Eng.keySelected();
         };
         window.addEventListener('keydown', onKey);
@@ -49,7 +52,7 @@ export function App() {
         <div className="app">
             <header className="toolbar">
                 <span className="logo">ASCO</span>
-                {paint ? <PaintToolbar /> : <><span className="spacer" /><KeyButton /></>}
+                {paint ? <PaintToolbar /> : <><SceneToolbar /><span className="spacer" /><KeyButton /></>}
                 <span className="build mono">{TEST_NAME} · {__BUILD_SHA__} · {__BUILD_DATE__}</span>
             </header>
             <main className="work">
@@ -61,6 +64,7 @@ export function App() {
                         <span className="spacer" />
                         {!paint && <span className="tb-group sketch">
                             <button className={'btn' + (P.st.overlay.on ? ' on' : '')} title="Lay the paint sketch over the demo, at the demo's time. It is only a picture on top." onClick={() => P.setOverlay({ on: !P.st.overlay.on })}>Sketch</button>
+                            <SketchPicker />
                             <input type="range" className="slider" min={5} max={100} step={5} value={P.st.overlay.alpha} title={`Sketch opacity: ${P.st.overlay.alpha}%`}
                                 onChange={e => P.setOverlay({ alpha: +e.target.value })} />
                         </span>}
@@ -84,6 +88,7 @@ export function App() {
             <footer className="infobar mono">{paint ? <PaintInfo /> : <InfoLine />}</footer>
             <ImportDialog />
             <ProjectDialog />
+            <AskDialog />
             <ContextMenuHost />
             {Eng.ai.busy && <AiWorking />}
         </div>
@@ -94,7 +99,7 @@ function InfoLine() {
     useEngine(); useTick();
     const n = Eng.scene.sprites.length;
     const m = Eng.mode;
-    return <span className="muted">{n} of {Eng.MAX_SPRITES} sprites · {m.asm
+    return <span className="muted">{S.sc.file ?? S.sc.name + '.scene (not in the project)'}{S.isDirty() ? ' *' : ''} · {n} of {Eng.MAX_SPRITES} sprites · {m.asm
         ? <>asm mode · player {m.cost.toFixed(1)}% of the frame{m.compare ? ' · this frame: ' + m.compare : ''}</>
         : 'god mode'}{Song.song.render && <> · song {Song.song.msg}</>}{Eng.ai.msg && <> · <span className={'ai-msg ' + Eng.ai.kind}>{Eng.ai.msg}</span></>}</span>;
 }
