@@ -1,5 +1,5 @@
 // Makes the empty level files a declaration names (amigo/decl/*.json).
-// Only files that do not exist yet: it never overwrites code.
+// Only files that do not exist yet: it never overwrites code, and never touches a pinned level.
 // Usage: node amigo/tools/mkstubs.mjs        (from the repo root)
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -27,6 +27,7 @@ const MAKERS = { c: cStub };
 for (const f of readdirSync('amigo/decl').filter(f => f.endsWith('.json'))) {
     const d = JSON.parse(readFileSync('amigo/decl/' + f, 'utf8'));
     for (const [level, info] of Object.entries(d.levels)) {
+        if (info.pinned) { console.log(`${d.name}: ${level} is pinned, not touched`); continue; }
         if (existsSync(info.file)) continue;
         if (!MAKERS[level]) { console.log(`${d.name}: no stub maker for ${level} (${info.file} missing)`); continue; }
         mkdirSync(dirname(info.file), { recursive: true });

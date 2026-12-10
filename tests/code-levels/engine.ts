@@ -9,11 +9,12 @@ import * as Amigo from '../../amigo/src/amigo';
 import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
 import { loadBench, runBatch, checkBatch, BATCH_MAX, REG_NAMES, type AmigaLevel, type BenchCase } from '../../amigo/src/bench';
 import { FRAME_CLOCKS } from '../../amigo/src/player';
-import { tweenNumber } from '../../amigo/src/tween';
+import { ADAPTERS } from '../../amigo/src/adapters';
 import type { Declaration, Level } from '../../amigo/src/decl';
+import type { Layout } from '../../amigo/src/layout';
 import type { EmuWindow } from '../../amigo/src/vamigahook';
 import { edgeCases, randomCases, costCases } from './cases';
-import { scopeOf } from './scope';
+import { scopeOf, hashScope } from '../../amigo/src/scope';
 
 // --- declarations and sources (bundled as text) -------------------------------------
 const raw = (g: Record<string, unknown>) => g as Record<string, string>;
@@ -29,11 +30,33 @@ export function code(d: Declaration, level: Level): string {
     return src === undefined ? `(${info.file}: not found)` : scopeOf(src, level, info.scope);
 }
 
-/** Functions the bench can run: the TS twin of each. */
-const TS_TWIN: Record<string, (c: BenchCase) => number> = {
-    tween_num: c => tweenNumber(c.keys, c.t),
-};
-export const canCompare = (d: Declaration) => d.name in TS_TWIN;
+/** Functions the bench can run: those with a TS adapter and a track layout. */
+export const canCompare = (d: Declaration) => d.name in ADAPTERS && !!d.layouts?.track;
+
+// --- owner, stale, pinned: from the recorded stamps and the code's hashes ---------------
+/** The hash of a level's code (its scope) as the page has it now. */
+export const hashOf = (d: Declaration, level: Level) => hashScope(code(d, level));
+/**
+ * A level's status against its stamp. owner: the level the others come from.
+ * unverified: never stamped. changed: its own code changed since the stamp.
+ * stale: the owner's code changed since the stamp (it may need to be derived again).
+ * current: stamped, and neither changed since.
+ */
+export type Status = 'owner' | 'empty' | 'unverified' | 'changed' | 'stale' | 'current';
+export function status(d: Declaration, level: Level): Status {
+    const info = d.levels[level];
+    if (level === d.owner) return 'owner';
+    if (info.state === 'empty') return 'empty';
+    const st = info.verified;
+    if (!st) return 'unverified';
+    if (st.self !== hashOf(d, level)) return 'changed';
+    if (st.owner !== hashOf(d, d.owner)) return 'stale';
+    return 'current';
+}
+/** The stamp command for a level that passed the compare but whose stamp is missing or old. */
+export function stampCommand(d: Declaration, level: Level): string | null {
+    return verified(d, level) && status(d, level) !== 'current' ? `node amigo/tools/stamp.mjs ${d.name} ${level}` : null;
+}
 
 // --- state ---------------------------------------------------------------------------
 export const RANDOM_CASES = 2000;
@@ -100,8 +123,9 @@ export async function start(w: EmuWindow): Promise<void> {
 
 // --- compare -----------------------------------------------------------------------------
 function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelResult {
-    const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), twin = TS_TWIN[d.name];
-    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, level, dry ? 'dry' : 'run');
+    const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), adapter = ADAPTERS[d.name];
+    const layouts = d.layouts as Record<string, Layout>;
+    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, level, layouts.track, dry ? 'dry' : 'run');
     const diffs: Diff[] = [];
     let total = 0, equal = 0;
     let changedBits = 0, inputDiffs = 0;
@@ -112,14 +136,16 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
         for (let i = 0; i < cases.length; i += BATCH_MAX) {
             const part = cases.slice(i, i + BATCH_MAX);
             // first as a check run (registers, memory, hidden inputs), then the plain run
-            const k = checkBatch(E, step, part, level);
+            const k = checkBatch(E, step, part, level, layouts.track);
             const b = run(part);
             if (part.length === BATCH_MAX) { clocks += b.clocks; timed += BATCH_MAX; }
             changedBits |= k.changed;
             inputDiffs += k.results.filter((r, j) => r !== b.results[j]).length;
             for (const w of k.writes) if (writes.length < 8 && !writes.some(x => x.addr === w.addr)) writes.push(w);
             part.forEach((c, j) => {
-                const ts = (twin(c) << 16) >> 16;
+                // the TS level reads the very track the Amiga read, from chip RAM, through the layout
+                const at = b.trackAddr[j];
+                const ts = (adapter(layouts, i => E.read16(at + i * 2), c.t) << 16) >> 16;
                 total++;
                 if (ts === b.results[j]) equal++;
                 else if (diffs.length < 10) diffs.push({ n: total, c, ts, got: b.results[j] });

@@ -41,7 +41,10 @@ amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src
               asm/ (player.s, tween.s, bench.s = asm test runner, tween_num_c.s = shim from the declared registers to gcc's stack arguments),
               c/ (C level; tools/build-c.sh compiles it with gcc for the 68000), src/bench.ts (runs bench batches;
               check runs: do the registers and memory a function changes match its declaration?),
-              tools/mkstubs.mjs (makes missing level files from the declarations, never overwrites)
+              tools/mkstubs.mjs (makes missing level files from the declarations, never overwrites, skips pinned levels),
+              src/layout.ts (declared data layouts: pack / unpack), src/adapters.ts (TS level bindings: read inputs from memory),
+              src/scope.ts (one function's code out of a file + its hash), tools/stamp.mjs (records a passing compare in the
+              declaration: hashes of the level's and the owner's code; the page shows owner / stale / changed / pinned from them)
 tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
               older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. ui/tokens.css = design tokens
 docs/         roadmap.md

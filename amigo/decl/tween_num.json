@@ -3,14 +3,65 @@
   "summary": "Value of a number track (e.g. a position) at frame t: the integer tween between its keys.",
   "owner": "ts",
   "path": "fast",
+  "layouts": {
+    "track": {
+      "count": "u16",
+      "item": [
+        {
+          "name": "t",
+          "type": "u16",
+          "note": "frame, 0..32767"
+        },
+        {
+          "name": "v",
+          "type": "s16",
+          "note": "value, -16384..16383"
+        },
+        {
+          "name": "ease",
+          "type": "u16",
+          "note": "0..4: linear, in, out, inOut, hold"
+        }
+      ]
+    }
+  },
   "inputs": [
-    { "name": "track", "reg": "a0", "type": "track*", "note": "word n (1 or more keys), then n keys of: word t, word value, word ease; keys sorted by t, no two on the same frame" },
-    { "name": "t", "reg": "d7", "type": "u16", "note": "frame, 0..32767" },
-    { "name": "ease", "reg": "a4", "type": "s16*", "note": "ease tables: 5 x 256 words, each 0..256" }
+    {
+      "name": "track",
+      "reg": "a0",
+      "type": "track*",
+      "layout": "track",
+      "note": "1 or more keys, sorted by t, no two on the same frame"
+    },
+    {
+      "name": "t",
+      "reg": "d7",
+      "type": "u16",
+      "note": "frame, 0..32767"
+    },
+    {
+      "name": "ease",
+      "reg": "a4",
+      "type": "s16*",
+      "note": "ease tables: 5 x 256 words, each 0..256"
+    }
   ],
-  "output": { "reg": "d0", "type": "s16", "note": "low word; the high word is not defined" },
-  "changes": ["d1", "d2", "d3", "a0", "a1"],
-  "reads": ["track", "ease"],
+  "output": {
+    "reg": "d0",
+    "type": "s16",
+    "note": "low word; the high word is not defined"
+  },
+  "changes": [
+    "d1",
+    "d2",
+    "d3",
+    "a0",
+    "a1"
+  ],
+  "reads": [
+    "track",
+    "ease"
+  ],
   "writes": [],
   "limits": [
     "key t: 0..32767",
@@ -18,10 +69,59 @@
     "key ease: 0..4 (linear, in, out, inOut, hold)"
   ],
   "levels": {
-    "ts": { "file": "amigo/src/tween.ts", "symbol": "tweenNumber", "scope": ["factor", "lerp", "segment", "tweenNumber"], "state": "ai",
-            "note": "takes the keys as an array; the ease tables are the module's EASE_TABLES" },
-    "c": { "file": "amigo/c/tween_num.c", "symbol": "tween_num", "scope": ["tween_num"], "state": "ai",
-           "note": "compiled by gcc for the 68000 (amigo/tools/build-c.sh); called through a shim (amigo/asm/tween_num_c.s) that puts the declared registers on the stack; the divide is one inline divu" },
-    "asm": { "file": "amigo/asm/tween.s", "symbol": "tween_num", "scope": ["seg", "factor", "tween_num"], "state": "ai" }
+    "ts": {
+      "file": "amigo/src/tween.ts",
+      "symbol": "tweenNumber",
+      "scope": [
+        "factor",
+        "lerp",
+        "segment",
+        "tweenNumber"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/adapters.ts",
+        "note": "reads the track from memory through the \"track\" layout into a keys array; the ease tables are tween.ts's own"
+      }
+    },
+    "c": {
+      "file": "amigo/c/tween_num.c",
+      "symbol": "tween_num",
+      "scope": [
+        "tween_num"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "shim",
+        "file": "amigo/asm/tween_num_c.s",
+        "note": "pushes ease (a4), t (d7, zero-extended to a long) and track (a0) for gcc; result in d0"
+      },
+      "note": "compiled by gcc for the 68000 (amigo/tools/build-c.sh); the divide is one inline divu",
+      "verified": {
+        "owner": "04c97ea4",
+        "self": "c4ff00aa",
+        "date": "2026-12-10"
+      }
+    },
+    "asm": {
+      "file": "amigo/asm/tween.s",
+      "symbol": "tween_num",
+      "scope": [
+        "seg",
+        "factor",
+        "tween_num"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers, as they are"
+      },
+      "verified": {
+        "owner": "04c97ea4",
+        "self": "95d12b79",
+        "date": "2026-12-10"
+      }
+    }
   }
 }
