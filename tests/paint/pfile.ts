@@ -36,7 +36,7 @@ export function parse(text: string): Doc {
     return { colours, palette, layers, length: Math.max(1, Math.min(3000, num(j.length, 250))), nextId: Math.max(num(j.nextId, 1), ...layers.map(l => l.id + 1)) };
 }
 
-// --- the browser's own copy ---
+// --- the browser's own store (IndexedDB): the kept document, the remembered project folder ---
 function db(): Promise<IDBDatabase> {
     return new Promise((ok, fail) => {
         const r = indexedDB.open('asco-paint', 1);
@@ -44,14 +44,20 @@ function db(): Promise<IDBDatabase> {
         r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error);
     });
 }
-export async function keep(name: string, doc: Doc): Promise<void> {
+export async function kvSet(key: string, value: unknown): Promise<void> {
     const d = await db();
-    await new Promise<void>((ok, fail) => { const t = d.transaction('docs', 'readwrite'); t.objectStore('docs').put({ name, text: serialize(doc) }, 'current'); t.oncomplete = () => ok(); t.onerror = () => fail(t.error); });
+    await new Promise<void>((ok, fail) => { const t = d.transaction('docs', 'readwrite'); if (value === undefined) t.objectStore('docs').delete(key); else t.objectStore('docs').put(value, key); t.oncomplete = () => ok(); t.onerror = () => fail(t.error); });
     d.close();
 }
-export async function kept(): Promise<{ name: string; doc: Doc } | null> {
+export async function kvGet<T>(key: string): Promise<T | undefined> {
     const d = await db();
-    const v = await new Promise<{ name: string; text: string } | undefined>((ok, fail) => { const r = d.transaction('docs').objectStore('docs').get('current'); r.onsuccess = () => ok(r.result as { name: string; text: string } | undefined); r.onerror = () => fail(r.error); });
+    const v = await new Promise<T | undefined>((ok, fail) => { const r = d.transaction('docs').objectStore('docs').get(key); r.onsuccess = () => ok(r.result as T | undefined); r.onerror = () => fail(r.error); });
     d.close();
-    return v ? { name: v.name, doc: parse(v.text) } : null;
+    return v;
+}
+/** `file`: the document's path in the project folder, if it came from one. */
+export async function keep(name: string, file: string | null, dirty: boolean, doc: Doc): Promise<void> { await kvSet('current', { name, file, dirty, text: serialize(doc) }); }
+export async function kept(): Promise<{ name: string; file: string | null; dirty: boolean; doc: Doc } | null> {
+    const v = await kvGet<{ name: string; file?: string | null; dirty?: boolean; text: string }>('current');
+    return v ? { name: v.name, file: v.file ?? null, dirty: v.dirty ?? true, doc: parse(v.text) } : null;
 }

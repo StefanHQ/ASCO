@@ -9,6 +9,7 @@ import * as D from './pdoc';
 import type { Doc, Layer, Colours } from './pdoc';
 import { decodePicture, encodeIndexedPng, type Picture } from './png';
 import * as F from './pfile';
+import * as Pr from './project';
 
 export type Tool = 'move' | 'rect' | 'lasso' | 'draw' | 'line' | 'eraser' | 'fill' | 'picker' | 'grab';
 /** `gap`: a little space after it in the toolbar; `dash`: its icon is drawn dashed. */
@@ -32,6 +33,10 @@ export const st = {
     mode: 'demo' as 'demo' | 'paint',
     /** The document's name: its file is <name>.paint. */
     name: 'sketch',
+    /** Its file in the project folder (proto/<name>.paint), once it has been saved or opened there. */
+    file: null as string | null,
+    /** Changed since it was last saved or opened. */
+    dirty: false,
     doc: D.newDoc(),
     layer: 1,                                         // id of the layer being painted
     tool: 'draw' as Tool,
@@ -72,11 +77,14 @@ export function moved(x: number, y: number, inside: boolean): void {
 export const activeLayer = (): Layer | undefined => st.doc.layers.find(l => l.id === st.layer);
 
 // --- undo ---
-interface Snap { doc: Doc; layer: number; name: string; }
+interface Snap { doc: Doc; layer: number; name: string; file: string | null; }
+/** Counts changes to the document (the browser's copy is written when it moved). */
+let docVer = 0;
+function touchDoc(): void { st.dirty = true; docVer++; }
 const undoStack: Snap[] = [], redoStack: Snap[] = [];
-const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer, name: st.name });
+const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer, name: st.name, file: st.file });
 /** Call before any change to the document: the state as it is becomes an undo step. */
-export function checkpoint(): void { if (st.float) commitFloat(); undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+export function checkpoint(): void { if (st.float) commitFloat(); touchDoc(); undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
 /** Before drawing into a layer: its pixels become a copy, so the undo step keeps the old ones. */
 export function touch(l: Layer): void { l.px = l.px.slice(); }
 export const canUndo = () => undoStack.length > 0, canRedo = () => redoStack.length > 0;
@@ -85,7 +93,7 @@ function restore(from: Snap[], to: Snap[]): void {
     const s = from.pop();
     if (!s) return;
     to.push(snap());
-    st.doc = D.atTime(s.doc, Math.min(st.time.t, s.doc.length - 1)); st.name = s.name; st.sel = null;
+    st.doc = D.atTime(s.doc, Math.min(st.time.t, s.doc.length - 1)); st.name = s.name; st.file = s.file; st.sel = null; touchDoc();
     st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
     changed();
 }
@@ -174,7 +182,7 @@ export function setZoomShown(z: number): void { if (st.zoom !== z) { st.zoom = z
 // --- palette ---
 export function setPaletteColour(i: number, c: number): void {
     if (st.doc.palette[i] === (c & 0xFFF)) return;
-    st.doc.palette = st.doc.palette.slice(); st.doc.palette[i] = c & 0xFFF;
+    touchDoc(); st.doc.palette = st.doc.palette.slice(); st.doc.palette[i] = c & 0xFFF;
     changed();
 }
 /** Changes the number of colours. Going down, pixels of the colours that go are mapped to the nearest colour kept. */
@@ -282,7 +290,7 @@ export function setOverlay(patch: Partial<typeof st.overlay>): void { Object.ass
 export function seek(t: number): void { commitFloat(); st.time.t = Math.max(0, Math.min(st.doc.length - 1, Math.round(t))); st.doc = D.atTime(st.doc, st.time.t); changed(); }
 export function play(on: boolean): void { if (on) commitFloat(); st.time.playing = on; if (on && st.time.t >= st.doc.length - 1) st.time.t = 0; changed(); }
 export function setLoop(on: boolean): void { st.time.loop = on; changed(); }
-export function setLength(seconds: number): void { st.doc.length = Math.max(1, Math.min(60 * FPS, Math.round(seconds * FPS))); st.time.t = Math.min(st.time.t, st.doc.length - 1); changed(); }
+export function setLength(seconds: number): void { touchDoc(); st.doc.length = Math.max(1, Math.min(60 * FPS, Math.round(seconds * FPS))); st.time.t = Math.min(st.time.t, st.doc.length - 1); changed(); }
 let last = 0, acc = 0;
 function tick(now: number): void {
     requestAnimationFrame(tick);
@@ -351,39 +359,78 @@ export async function exportPng(): Promise<void> {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// --- the document as a file, and the browser's own copy ---
-function adopt(doc: Doc, name: string): void {
+// --- the document as a file: in the project folder (proto/), or as downloads without one ---
+function adopt(doc: Doc, name: string, file: string | null): void {
     st.float = null; st.sel = null; st.time.t = 0; st.time.playing = false;
-    st.doc = D.atTime(doc, 0); st.name = name; st.layer = doc.layers[doc.layers.length - 1].id; st.open = new Set([st.layer]);
+    st.doc = D.atTime(doc, 0); st.name = name; st.file = file; st.dirty = false; docVer++;
+    st.layer = doc.layers[doc.layers.length - 1].id; st.open = new Set([st.layer]);
     st.fg = Math.min(st.fg, doc.colours - 1); st.bg = Math.min(st.bg, doc.colours - 1);
 }
-/** A new, empty document (an undo step: undo brings the old one back). */
-export function newDocument(): void { checkpoint(); adopt(D.newDoc(), 'sketch'); st.msg = 'new document'; changed(); }
-/** Downloads the document as <name>.paint. */
-export function saveFile(): void {
-    commitFloat();
-    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([F.serialize(st.doc)], { type: 'application/json' }));
-    a.href = url; a.download = st.name + '.paint'; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    st.msg = 'saved ' + st.name + '.paint'; changed();
+const stem = (fileName: string) => fileName.replace(/\.[^.]*$/, '');
+/** A new, empty document (an undo step: undo brings the old one back). In a project it gets a name not taken in proto/. */
+export async function newDocument(): Promise<void> {
+    const name = Pr.proj.dir ? stem(await Pr.freeName('proto', 'sketch', '.paint')) : 'sketch';
+    checkpoint(); adopt(D.newDoc(), name, null); st.dirty = true;
+    st.msg = 'new document ' + name; changed();
 }
+/** Renames the document. In a project the file is renamed when it is saved next. */
+export function setDocName(name: string): void {
+    const n = name.trim().replace(/[^A-Za-z0-9 _.-]/g, '').replace(/\.paint$/i, '');
+    if (!n || n === st.name) return;
+    st.name = n; touchDoc(); changed();
+}
+/** Saves the document: into the project as proto/<name>.paint (renaming its old file), or as a download without a project. */
+export async function saveFile(): Promise<void> {
+    commitFloat();
+    if (!Pr.proj.dir) {
+        const a = document.createElement('a'), url = URL.createObjectURL(new Blob([F.serialize(st.doc)], { type: 'application/json' }));
+        a.href = url; a.download = st.name + '.paint'; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        st.dirty = false; st.msg = 'downloaded ' + st.name + '.paint'; changed();
+        return;
+    }
+    const path = 'proto/' + st.name + '.paint', old = st.file;
+    try {
+        if (path !== old && await Pr.exists(path)) { st.msg = path + ' is another document: rename this one first'; changed(); return; }
+        await Pr.writeFile(path, F.serialize(st.doc));
+        if (old && old !== path && old.startsWith('proto/') && await Pr.exists(old)) await Pr.removeFile(old);
+        st.file = path; st.dirty = false; docVer++;
+        st.msg = 'saved ' + path + (old && old !== path ? ' (was ' + old + ')' : '');
+        for (const fn of onSaved) await fn(path);
+    } catch (e) { st.msg = 'save: ' + (e as Error).message; }
+    changed();
+}
+const onSaved = new Set<(path: string) => Promise<void> | void>();
+/** Called after the document was saved into the project (exports are rebuilt from there). */
+export function whenSaved(fn: (path: string) => Promise<void> | void): void { onSaved.add(fn); }
 /** Opens a .paint file in place of the document (an undo step). */
 export async function openFile(file: File): Promise<void> {
     try {
         const doc = F.parse(await file.text());
-        checkpoint(); adopt(doc, file.name.replace(/\.[^.]*$/, ''));
+        checkpoint(); adopt(doc, stem(file.name), null);
         st.msg = 'opened ' + file.name;
     } catch (e) { st.msg = 'open: ' + (e as Error).message; }
     changed();
 }
+/** Opens a paint document from the project folder (an undo step). */
+export async function openProjectFile(path: string): Promise<void> {
+    try {
+        const doc = F.parse(await Pr.readText(path));
+        checkpoint(); adopt(doc, stem(path.slice(path.lastIndexOf('/') + 1)), path);
+        st.mode = 'paint'; st.msg = 'opened ' + path;
+    } catch (e) { st.msg = 'open ' + path + ': ' + (e as Error).message; }
+    changed();
+}
+// A document from another project (or a file gone meanwhile) is not that project's: its next save makes a new file.
+Pr.whenOpened(() => { if (st.file && !Pr.proj.dir) { st.file = null; changed(); } else if (st.file) Pr.exists(st.file).then(ok => { if (!ok) { st.file = null; changed(); } }); });
 // The browser keeps its own copy a moment after every change, and brings it back on the next visit.
 if (typeof indexedDB !== 'undefined') {
-    let timer = 0, ready = false;
-    F.kept().then(k => { if (k) { adopt(k.doc, k.name); changed(); } }).catch(() => { /* nothing kept, or it can't be read: start empty */ })
-        .finally(() => { ready = true; });
+    let timer = 0, ready = false, kept = -1;
+    F.kept().then(k => { if (k) { adopt(k.doc, k.name, k.file); st.dirty = k.dirty; changed(); } }).catch(() => { /* nothing kept, or it can't be read: start empty */ })
+        .finally(() => { ready = true; kept = docVer; });
     subscribe(() => {
-        if (!ready || st.float) return;
+        if (!ready || st.float || docVer === kept) return;
         clearTimeout(timer);
-        timer = window.setTimeout(() => { F.keep(st.name, st.doc).catch(() => { st.msg = 'the browser could not keep a copy of the sketch'; }); }, 800);
+        timer = window.setTimeout(() => { kept = docVer; F.keep(st.name, st.file, st.dirty, st.doc).catch(() => { st.msg = 'the browser could not keep a copy of the sketch'; }); }, 800);
     });
 }

@@ -10,6 +10,7 @@ import { ContextMenuHost } from './ContextMenu';
 import * as Song from './song';
 import * as P from './pstore';
 import { PaintView } from './PaintView';
+import { ProjectPanel, ProjectDialog, left, useProject } from './ProjectPanel';
 import { usePaint, PaintToolbar, LayersPanel, PaintInspector, PaintTimeline, PaintStatus, PaintInfo, ImportDialog } from './PaintPanels';
 
 declare const __BUILD_SHA__: string;
@@ -22,8 +23,8 @@ export function useEngine(): number { return useSyncExternalStore(Eng.subscribe,
 export function useTick(): number { return useSyncExternalStore(Eng.subscribeTick, Eng.getTick); }
 
 export function App() {
-    useEngine(); usePaint();
-    const paint = P.st.mode === 'paint';
+    useEngine(); usePaint(); useProject();
+    const paint = P.st.mode === 'paint', proj = (paint ? left.paint : left.demo) === 'project';
     const iframe = useRef<HTMLIFrameElement>(null);
     useEffect(() => {
         if (!iframe.current) return;
@@ -52,7 +53,7 @@ export function App() {
                 <span className="build mono">{TEST_NAME} · {__BUILD_SHA__} · {__BUILD_DATE__}</span>
             </header>
             <main className="work">
-                {paint ? <LayersPanel /> : <Outliner />}
+                {proj ? <ProjectPanel first={paint ? 'Layers' : 'Scene'} /> : paint ? <LayersPanel /> : <Outliner />}
                 <div className="centre">
                     <div className="tabs">
                         <button className={'tab' + (paint ? '' : ' on')} title="The demo: the emulated Amiga and its scene" onClick={() => P.setMode('demo')}>DEMO</button>
@@ -82,6 +83,7 @@ export function App() {
             </footer>
             <footer className="infobar mono">{paint ? <PaintInfo /> : <InfoLine />}</footer>
             <ImportDialog />
+            <ProjectDialog />
             <ContextMenuHost />
             {Eng.ai.busy && <AiWorking />}
         </div>
