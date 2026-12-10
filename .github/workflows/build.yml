@@ -1,4 +1,4 @@
-# Takes the prebuilt Amigo host disk and player (amigo/prebuilt/), fetches
+# Takes the prebuilt Amigo host disk, player and bench (amigo/prebuilt/), fetches
 # the emulator, type-checks and builds the test pages with Vite (site/tests/).
 # Pushes to main are deployed to GitHub Pages. archive/ is not built.
 name: Build and deploy
@@ -19,14 +19,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # host.adf and player.bin come from vasm, whose source can no longer be downloaded
+      # host.adf, player.bin and bench.bin come from vasm, whose source can no longer be downloaded
       # in CI (the mirror was purged in Dec 2026). CI uses the files kept in amigo/prebuilt/;
       # after an asm change, rebuild them locally and commit them (see CLAUDE.md).
-      - name: Use the prebuilt host and player
+      - name: Use the prebuilt host, player and bench
         run: |
           mkdir -p public
-          cp amigo/prebuilt/host.adf amigo/prebuilt/player.bin public/
-          ls -l public/host.adf public/player.bin
+          cp amigo/prebuilt/host.adf amigo/prebuilt/player.bin amigo/prebuilt/bench.bin public/
+          ls -l public/host.adf public/player.bin public/bench.bin
 
       # The emulator goes into public/emu; Vite copies public/ as it is.
       - name: Bundle the emulator (vAmigaHook)
