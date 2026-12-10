@@ -58,6 +58,7 @@ function Badges({ d, level }: { d: Declaration; level: Level }) {
         {d.owner === level && <span className="badge owner">owner</span>}
         <span className={'badge ' + info.state}>{STATE_NAME[info.state]}</span>
         {Eng.verified(d, level) && <span className="badge ok">verified</span>}
+        {Eng.breaksDecl(d, level) && <span className="badge bad">breaks declaration</span>}
         {info.stale && <span className="badge stale">stale</span>}
     </>;
 }
@@ -104,6 +105,11 @@ function Function({ d }: { d: Declaration }) {
 }
 
 const pct = (v: number) => v.toFixed(3) + '%';
+const hex6 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(6, '0');
+
+function Check({ ok, label, text }: { ok: boolean; label: string; text: React.ReactNode }) {
+    return <tr className={ok ? '' : 'bad'}><th>{label}</th><td className="mark">{ok ? '✓' : '✗'}</td><td>{text}</td></tr>;
+}
 
 /** Run compare, the result and the cost. */
 function Compare({ d }: { d: Declaration }) {
@@ -124,7 +130,7 @@ function Compare({ d }: { d: Declaration }) {
             {Eng.ui.error && <div className="res bad sel-text">ERROR {Eng.ui.error}</div>}
             {r && <>
                 <div className={'res sel-text ' + (r.equal === r.total ? 'ok' : 'bad')}>
-                    {r.equal === r.total ? `identical: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
+                    {r.equal === r.total ? `identical results: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
                     <span className="muted"> · seed {r.seed}</span>
                 </div>
                 {r.diffs.length > 0 && <>
@@ -139,6 +145,26 @@ function Compare({ d }: { d: Declaration }) {
                         </tbody>
                     </table>
                 </>}
+                <div className="ph sec">Declaration check (asm)</div>
+                <table className="declcheck sel-text">
+                    <tbody>
+                        <Check ok={!r.decl.undeclared.length} label="registers"
+                            text={r.decl.undeclared.length
+                                ? <>changes <b className="mono">{r.decl.undeclared.join(' ')}</b>: not in the declaration</>
+                                : <>changes <span className="mono">{r.decl.changed.join(' ') || 'nothing'}</span>: all declared</>} />
+                        {r.decl.unused.length > 0 && <Check ok label=""
+                            text={<span className="muted">declared but never changed: <span className="mono">{r.decl.unused.join(' ')}</span></span>} />}
+                        <Check ok={!r.decl.inputDiffs} label="inputs"
+                            text={r.decl.inputDiffs
+                                ? `${r.decl.inputDiffs} results change with the other registers: it reads a register that is not an input`
+                                : 'same results with a pattern in every other register'} />
+                        <Check ok={!r.decl.writes.length} label="memory"
+                            text={r.decl.writes.length
+                                ? <>writes chip RAM it did not declare: <span className="mono">{r.decl.writes.map(w => `${hex6(w.addr)} (${w.len} byte${w.len > 1 ? 's' : ''})`).join(', ')}</span></>
+                                : 'no chip RAM written besides the results'} />
+                    </tbody>
+                </table>
+                <div className="hint">Every case also runs with a pattern in the other registers, and all chip RAM is compared before and after. Not seen yet: a write of the value already there, custom registers, fast RAM.</div>
                 <div className="ph sec">Cost of one call (asm)</div>
                 <table className="costs sel-text">
                     <tbody>
