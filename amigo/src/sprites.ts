@@ -23,6 +23,10 @@ export interface SpriteFrame {
     planes?: number;
     /** Its colours from COLOR00 on ($RGB). Written before the pair colours: with 5 planes the sprites keep COLOR17-31. */
     colours?: readonly number[];
+    /** Register writes at the top of the frame, after the default plane pointers (a scrolling playfield sets its own). */
+    top?: readonly (readonly [number, number])[];
+    /** Register writes during the display: at the start of display line y (0-255), in line order. */
+    lines?: readonly { y: number; moves: readonly (readonly [number, number])[] }[];
 }
 
 /** Sprite DMA data from a 16 x 16 image (colour index 0-3 per pixel): per line plane A (bit 0), plane B (bit 1). */
@@ -68,9 +72,15 @@ export function setupSpriteScreen(E: VAmigaHook): void {
 }
 export function startSpriteScreen(E: VAmigaHook): void { E.pokeReg(REG.DMACON, 0x83A0); }  // DMA on: bitplanes, copper, sprites
 
-let back: number = MAP.COPPER_A;
-/** Writes one frame: sprite data and positions, a copper list with pointers and pair colours. */
-export function writeSpriteFrame(E: VAmigaHook, f: SpriteFrame): void {
+/** The plain screen's fetch, scroll and modulos (what setupSpriteScreen sets). */
+export const PLAIN_FETCH: readonly (readonly [number, number])[] = [[REG.DDFSTRT, 0x0038], [REG.BPLCON1, 0], [REG.BPL1MOD, 0], [REG.BPL2MOD, 0]];
+/** Sets the plain screen's fetch, scroll and modulos again (after frames that scrolled the playfield). */
+export function plainFetch(E: VAmigaHook): void { for (const [r, v] of PLAIN_FETCH) E.pokeReg(r, v); }
+let back = 0;                                            // which buffer of the pair is written: the other one is on show
+/** Copper list words a frame may use: the long buffers hold 2048 instructions. */
+export const MAX_COPPER_WORDS = 0x1000;
+/** Writes one frame: sprite data and positions, a copper list with pointers and pair colours. Returns the list's length in instructions. */
+export function writeSpriteFrame(E: VAmigaHook, f: SpriteFrame): number {
     const used = new Set<number>();
     for (const s of f.sprites) {
         used.add(s.ch);
@@ -83,9 +93,23 @@ export function writeSpriteFrame(E: VAmigaHook, f: SpriteFrame): void {
     f.colours?.forEach((c, i) => cop.move(REG.COLOR00 + i * 2, c));
     for (let ch = 0; ch < 8; ch++) cop.move32(REG.SPR0PTH + ch * 4, SPR_ADDR[ch]);
     for (let p = 0; p < 4; p++) for (let k = 0; k < 3; k++) cop.move(REG.COLOR00 + pairColourReg(p, k) * 2, f.pairColours[p][k]);
-    E.writeWords(back, cop.end().words);
-    E.pokeReg(REG.COP1LCH, back >>> 16);
-    E.pokeReg(REG.COP1LCL, back & 0xFFFF);
+    // a scrolling playfield changes the fetch, the scroll and the modulos: every frame starts from the plain screen's
+    for (const [r, v] of [...PLAIN_FETCH, ...(f.top ?? [])]) cop.move(r, v);
+    let wrapped = false;
+    for (const l of f.lines ?? []) {
+        const line = FIRST_LINE + l.y;
+        if (line > 255 && !wrapped) { cop.waitWrap(); wrapped = true; }
+        cop.waitPos(line);
+        for (const [r, v] of l.moves) cop.move(r, v);
+    }
+    const words = cop.end().words;
+    if (words.length > MAX_COPPER_WORDS) throw new Error(`copper list too long: ${words.length / 2} instructions (at most ${MAX_COPPER_WORDS / 2})`);
+    // short lists in the usual pair, long ones in the big pair; the index alternates, so the list on show is never written
+    const at = words.length <= 0x800 ? [MAP.COPPER_A, MAP.COPPER_B][back] : [MAP.COPPER_BIG_A, MAP.COPPER_BIG_B][back];
+    E.writeWords(at, words);
+    E.pokeReg(REG.COP1LCH, at >>> 16);
+    E.pokeReg(REG.COP1LCL, at & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
-    back = back === MAP.COPPER_A ? MAP.COPPER_B : MAP.COPPER_A;
+    back ^= 1;
+    return words.length / 2;
 }

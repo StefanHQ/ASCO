@@ -36,8 +36,15 @@ export interface ExportSettings {
     planes: 1 | 2 | 3 | 4 | 5; from: number; to: number;
     dither: 'none' | 'ordered' | 'fs';
     frame: number;
+    /** What is exported: 0 = the whole page, flattened at `frame`; a layer's id = that layer at its own size, with its animation. */
+    unit: number;
+    /** How a layer's animation is converted, per property (off: it stays as it is at `frame`). */
+    levels: AnimLevels;
 }
-export const defaultExport = (): ExportSettings => ({ on: false, sizeBy: 'percent', percent: 100, w: DOC_W, h: DOC_H, resample: 'nearest', planes: 4, from: 0, to: 15, dither: 'none', frame: 0 });
+/** Conversion levels: position by hardware scroll, visible by switching the planes, Y scale and skew by the copper per line. */
+export interface AnimLevels { pos: 'scroll' | 'off'; vis: 'switch' | 'off'; sy: 'copper' | 'off'; skew: 'copper' | 'off'; }
+export const defaultLevels = (): AnimLevels => ({ pos: 'scroll', vis: 'switch', sy: 'copper', skew: 'copper' });
+export const defaultExport = (): ExportSettings => ({ on: false, sizeBy: 'percent', percent: 100, w: DOC_W, h: DOC_H, resample: 'nearest', planes: 4, from: 0, to: 15, dither: 'none', frame: 0, unit: 0, levels: defaultLevels() });
 export interface Doc { colours: Colours; palette: number[]; layers: Layer[]; length: number; nextId: number; god: ExportSettings; }
 
 /** A 32-colour start palette ($RGB): a dark-to-light ramp family that reads well on an Amiga. */
