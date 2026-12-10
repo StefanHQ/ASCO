@@ -45,7 +45,7 @@ export function App() {
                 {d ? <><Function d={d} /><Compare d={d} /></> : <section className="panel fn">No declarations.</section>}
             </main>
             <footer className="statusbar">
-                <span>one function, its declaration and its levels · Run compare: the same inputs through the TS twin and the asm on the Amiga</span>
+                <span>one function, its declaration and its levels · Run compare: the same inputs through the TS twin and, on the Amiga, the asm and the C level</span>
                 <span className="muted">emulator: {Eng.ui.status}</span>
             </footer>
         </div>
@@ -111,13 +111,61 @@ function Check({ ok, label, text }: { ok: boolean; label: string; text: React.Re
     return <tr className={ok ? '' : 'bad'}><th>{label}</th><td className="mark">{ok ? '✓' : '✗'}</td><td>{text}</td></tr>;
 }
 
-/** Run compare, the result and the cost. */
+/** One level's result: identical or not, the first differences, the declaration check. */
+function LevelBlock({ level, r }: { level: Level; r: Eng.LevelResult }) {
+    const name = LEVEL_NAME[level];
+    return <div className="levelres" data-level={level}>
+        <div className={'res sel-text ' + (r.equal === r.total ? 'ok' : 'bad')}>
+            <span className="lv">{name}</span>
+            {r.equal === r.total ? `identical results: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
+        </div>
+        {r.diffs.length > 0 && <>
+            <div className="ph sec">First differences ({name})</div>
+            <table className="diffs mono sel-text">
+                <thead><tr><th>case</th><th>t</th><th>TS</th><th>{name}</th><th>keys (t, value, ease)</th></tr></thead>
+                <tbody>
+                    {r.diffs.map(x => (
+                        <tr key={x.n}><td>{x.n}</td><td>{x.c.t}</td><td>{x.ts} {hex4(x.ts)}</td><td>{x.got} {hex4(x.got)}</td>
+                            <td>{x.c.keys.map(k => `(${k.t}, ${k.v}, ${EASES[k.ease]})`).join(' ')}</td></tr>
+                    ))}
+                </tbody>
+            </table>
+        </>}
+        <table className="declcheck sel-text">
+            <tbody>
+                <Check ok={!r.decl.undeclared.length} label="registers"
+                    text={r.decl.undeclared.length
+                        ? <>changes <b className="mono">{r.decl.undeclared.join(' ')}</b>: not in the declaration</>
+                        : <>changes <span className="mono">{r.decl.changed.join(' ') || 'nothing'}</span>: all declared</>} />
+                {r.decl.unused.length > 0 && <Check ok label=""
+                    text={<span className="muted">declared but never changed: <span className="mono">{r.decl.unused.join(' ')}</span></span>} />}
+                <Check ok={!r.decl.inputDiffs} label="inputs"
+                    text={r.decl.inputDiffs
+                        ? `${r.decl.inputDiffs} results change with the other registers: it reads a register that is not an input`
+                        : 'same results with a pattern in every other register'} />
+                <Check ok={!r.decl.writes.length} label="memory"
+                    text={r.decl.writes.length
+                        ? <>writes chip RAM it did not declare: <span className="mono">{r.decl.writes.map(w => `${hex6(w.addr)} (${w.len} byte${w.len > 1 ? 's' : ''})`).join(', ')}</span></>
+                        : 'no chip RAM written besides the results'} />
+            </tbody>
+        </table>
+    </div>;
+}
+
+/** Run compare, the results per level and the cost. */
 function Compare({ d }: { d: Declaration }) {
     const r = Eng.ui.result && Eng.ui.result.name === d.name ? Eng.ui.result : null;
     const can = Eng.canCompare(d);
+    const ran = r ? Eng.AMIGA_LEVELS.filter(l => r.levels[l]) : [];
+    const asm = r?.levels.asm, c = r?.levels.c;
+    const times = (i: number | 'avg') => {
+        if (!asm || !c) return null;
+        const a = i === 'avg' ? asm.avgPct : asm.costs[i], b = i === 'avg' ? c.avgPct : c.costs[i];
+        return <td className="mono muted">× {(b / a).toFixed(2)}</td>;
+    };
     return (
         <aside className="panel compare">
-            <div className="ph">Compare · asm against {LEVEL_NAME[d.owner]}</div>
+            <div className="ph">Compare · asm and C against {LEVEL_NAME[d.owner]}</div>
             <div className="prop">
                 <button className="btn run" disabled={!Eng.ui.ready || Eng.ui.running || !can} onClick={() => Eng.runCompare()}>
                     {Eng.ui.running ? 'Running…' : 'Run compare'}
@@ -125,54 +173,24 @@ function Compare({ d }: { d: Declaration }) {
                 <label className="muted seed">seed <input className="field mono" type="number" min={0} value={Eng.ui.seed}
                     onChange={e => Eng.setSeed(e.target.valueAsNumber)} /></label>
             </div>
-            <div className="hint">Fixed edge cases, then {Eng.RANDOM_CASES} random cases from the seed (1–8 keys, every ease, frames before, on, between and after the keys). C: empty, nothing to compare.</div>
+            <div className="hint">Fixed edge cases, then {Eng.RANDOM_CASES} random cases from the seed (1–8 keys, every ease, frames before, on, between and after the keys), run on the Amiga at each level that has code.</div>
             {!can && <div className="hint">No test runner for this function yet.</div>}
             {Eng.ui.error && <div className="res bad sel-text">ERROR {Eng.ui.error}</div>}
             {r && <>
-                <div className={'res sel-text ' + (r.equal === r.total ? 'ok' : 'bad')}>
-                    {r.equal === r.total ? `identical results: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
-                    <span className="muted"> · seed {r.seed}</span>
-                </div>
-                {r.diffs.length > 0 && <>
-                    <div className="ph sec">First differences</div>
-                    <table className="diffs mono sel-text">
-                        <thead><tr><th>case</th><th>t</th><th>TS</th><th>asm</th><th>keys (t, value, ease)</th></tr></thead>
-                        <tbody>
-                            {r.diffs.map(x => (
-                                <tr key={x.n}><td>{x.n}</td><td>{x.c.t}</td><td>{x.ts} {hex4(x.ts)}</td><td>{x.asm} {hex4(x.asm)}</td>
-                                    <td>{x.c.keys.map(k => `(${k.t}, ${k.v}, ${EASES[k.ease]})`).join(' ')}</td></tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </>}
-                <div className="ph sec">Declaration check (asm)</div>
-                <table className="declcheck sel-text">
-                    <tbody>
-                        <Check ok={!r.decl.undeclared.length} label="registers"
-                            text={r.decl.undeclared.length
-                                ? <>changes <b className="mono">{r.decl.undeclared.join(' ')}</b>: not in the declaration</>
-                                : <>changes <span className="mono">{r.decl.changed.join(' ') || 'nothing'}</span>: all declared</>} />
-                        {r.decl.unused.length > 0 && <Check ok label=""
-                            text={<span className="muted">declared but never changed: <span className="mono">{r.decl.unused.join(' ')}</span></span>} />}
-                        <Check ok={!r.decl.inputDiffs} label="inputs"
-                            text={r.decl.inputDiffs
-                                ? `${r.decl.inputDiffs} results change with the other registers: it reads a register that is not an input`
-                                : 'same results with a pattern in every other register'} />
-                        <Check ok={!r.decl.writes.length} label="memory"
-                            text={r.decl.writes.length
-                                ? <>writes chip RAM it did not declare: <span className="mono">{r.decl.writes.map(w => `${hex6(w.addr)} (${w.len} byte${w.len > 1 ? 's' : ''})`).join(', ')}</span></>
-                                : 'no chip RAM written besides the results'} />
-                    </tbody>
-                </table>
-                <div className="hint">Every case also runs with a pattern in the other registers, and all chip RAM is compared before and after. Not seen yet: a write of the value already there, custom registers, fast RAM.</div>
-                <div className="ph sec">Cost of one call (asm)</div>
+                <div className="ph sec">Results and declaration check <span className="muted file">seed {r.seed}</span></div>
+                {ran.map(l => <LevelBlock key={l} level={l} r={r.levels[l]!} />)}
+                <div className="hint">Declaration check: every case also runs with a pattern in the other registers, and all chip RAM is compared before and after. Not seen yet: a write of the value already there, custom registers, fast RAM.</div>
+                <div className="ph sec">Cost of one call</div>
                 <table className="costs sel-text">
+                    <thead><tr><th />{ran.map(l => <th key={l}>{LEVEL_NAME[l]}</th>)}{asm && c && <th>C / asm</th>}</tr></thead>
                     <tbody>
-                        {r.costs.map(c => <tr key={c.name}><td>{c.name}</td><td className="mono">{pct(c.pct)}</td></tr>)}
-                        <tr><td>average of the random cases</td><td className="mono">{pct(r.avgPct)}</td></tr>
+                        {r.costNames.map((n, i) => (
+                            <tr key={n}><td>{n}</td>{ran.map(l => <td key={l} className="mono">{pct(r.levels[l]!.costs[i])}</td>)}{times(i)}</tr>
+                        ))}
+                        <tr><td>average of the random cases</td>{ran.map(l => <td key={l} className="mono">{pct(r.levels[l]!.avgPct)}</td>)}{times('avg')}</tr>
                     </tbody>
                 </table>
-                <div className="hint">% of one A500 frame, per call (call and return included). Measured with all DMA off: the best case.</div>
+                <div className="hint">% of one A500 frame, per call (call and return included; for C also the shim). Measured with all DMA off: the best case.</div>
             </>}
         </aside>
     );

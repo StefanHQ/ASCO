@@ -35,9 +35,11 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 ```
 amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/vamigahook.ts (emulator API types), host/host.s (boot block
               host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu),
-              prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble)
+              prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble;
+              tween_num_c.bin + .lst: the C level compiled by gcc, included by bench.s)
               decl/ (one declaration per function: its interface for the TS, C and asm levels; types in src/decl.ts),
-              asm/ (player.s, tween.s, bench.s = asm test runner), c/ (C level, stubs for now), src/bench.ts (runs bench batches;
+              asm/ (player.s, tween.s, bench.s = asm test runner, tween_num_c.s = shim from the declared registers to gcc's stack arguments),
+              c/ (C level; tools/build-c.sh compiles it with gcc for the 68000), src/bench.ts (runs bench batches;
               check runs: do the registers and memory a function changes match its declaration?),
               tools/mkstubs.mjs (makes missing level files from the declarations, never overwrites)
 tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
@@ -69,6 +71,7 @@ public/       not in git: host.adf and emu/, copied into the build as they are
   `vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s && node amigo/tools/mkadf.mjs build/host.bin amigo/prebuilt/host.adf`
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/player.bin amigo/asm/player.s`
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/bench.bin amigo/asm/bench.s`
+- **C changes:** after changing a file in `amigo/c/`, run `sh amigo/tools/build-c.sh` (needs `gcc-m68k-linux-gnu`), then rebuild `bench.bin` (it includes the C binary) and commit `amigo/prebuilt/`.
 - Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`.
 - When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).

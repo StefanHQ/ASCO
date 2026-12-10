@@ -1,0 +1,60 @@
+00000000 <tween_num>:
+   0:	movel %d3,%sp@-
+   2:	movel %d2,%sp@-
+   4:	moveal %sp@(12),%a1
+   8:	movel %sp@(16),%d2
+   c:	movew %d2,%d1
+   e:	cmpw %a1@(2),%d2
+  12:	blss 4a <tween_num+0x4a>
+  14:	moveal %a1,%a0
+  16:	movew %a0@+,%d0
+  18:	cmpiw #1,%d0
+  1c:	beqs 9a <tween_num+0x9a>
+  1e:	subqw #2,%d0
+  20:	andil #65535,%d0
+  26:	movel %d0,%d3
+  28:	addl %d0,%d3
+  2a:	addl %d3,%d0
+  2c:	addl %d0,%d0
+  2e:	lea %a1@(8,%d0:l),%a1
+  32:	movew %a0@(6),%d0
+  36:	cmpw %d0,%d1
+  38:	bcss 54 <tween_num+0x54>
+  3a:	addql #6,%a0
+  3c:	cmpal %a0,%a1
+  3e:	bnes 32 <tween_num+0x32>
+  40:	movew %a1@(2),%d0
+  44:	movel %sp@+,%d2
+  46:	movel %sp@+,%d3
+  48:	rts
+  4a:	movew %a1@(4),%d0
+  4e:	movel %sp@+,%d2
+  50:	movel %sp@+,%d3
+  52:	rts
+  54:	movew %a0@,%d1
+  56:	subw %d1,%d0
+  58:	subw %d1,%d2
+  5a:	andil #65535,%d2
+  60:	lsll #8,%d2
+  62:	divuw %d0,%d2
+  64:	movew %a0@(2),%d0
+  68:	moveq #0,%d1
+  6a:	movew %a0@(4),%d1
+  6e:	lsll #8,%d1
+  70:	andil #65535,%d2
+  76:	addl %d2,%d1
+  78:	addl %d1,%d1
+  7a:	movew %a0@(8),%d2
+  7e:	subw %d0,%d2
+  80:	moveal %sp@(20),%a0
+  84:	mulsw %a0@(0,%d1:l),%d2
+  88:	movel %d2,%d1
+  8a:	addil #128,%d1
+  90:	asrl #8,%d1
+  92:	addw %d1,%d0
+  94:	movel %sp@+,%d2
+  96:	movel %sp@+,%d3
+  98:	rts
+  9a:	moveal %a0,%a1
+  9c:	movew %a1@(2),%d0
+  a0:	bras 44 <tween_num+0x44>
