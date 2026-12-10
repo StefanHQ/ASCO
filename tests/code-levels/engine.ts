@@ -1,12 +1,13 @@
 /*
  * Test 6, code levels: one function (tween_num) with its declaration and its
  * levels (TS, C, asm). The compare runs the same inputs through the TS twin
- * (here) and the asm (on the emulated Amiga, via Amigo's bench) and checks
- * that every result is the same; it also measures what a call costs.
+ * (here) and through the asm and the C level (on the emulated Amiga, via
+ * Amigo's bench), checks that every result is the same and that each level
+ * keeps to the declaration, and measures what a call costs.
  */
 import * as Amigo from '../../amigo/src/amigo';
 import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
-import { loadBench, runBatch, checkBatch, BATCH_MAX, REG_NAMES, type BenchCase } from '../../amigo/src/bench';
+import { loadBench, runBatch, checkBatch, BATCH_MAX, REG_NAMES, type AmigaLevel, type BenchCase } from '../../amigo/src/bench';
 import { FRAME_CLOCKS } from '../../amigo/src/player';
 import { tweenNumber } from '../../amigo/src/tween';
 import type { Declaration, Level } from '../../amigo/src/decl';
@@ -36,8 +37,10 @@ export const canCompare = (d: Declaration) => d.name in TS_TWIN;
 
 // --- state ---------------------------------------------------------------------------
 export const RANDOM_CASES = 2000;
-export interface Diff { n: number; c: BenchCase; ts: number; asm: number; }
-/** The declaration check: what the asm did besides returning results. */
+/** The levels that run on the Amiga and are compared with the TS twin. */
+export const AMIGA_LEVELS: readonly AmigaLevel[] = ['asm', 'c'];
+export interface Diff { n: number; c: BenchCase; ts: number; got: number; }
+/** The declaration check: what a level did besides returning results. */
 export interface DeclCheck {
     changed: string[];          // registers a call changed (the output register too)
     undeclared: string[];       // changed, but neither the output nor in "changes"
@@ -46,26 +49,33 @@ export interface DeclCheck {
     writes: { addr: number; len: number }[];    // chip RAM written outside the results (the first places)
     ok: boolean;
 }
-export interface Result {
-    name: string; seed: number; total: number; equal: number; diffs: Diff[];     // the first differences
+/** One level's compare against the TS twin. */
+export interface LevelResult {
+    total: number; equal: number; diffs: Diff[];        // the first differences
     decl: DeclCheck;
-    costs: { name: string; pct: number }[];                                      // % of the frame for one call
-    avgPct: number;                                                              // over the random cases
+    costs: number[];                                    // % of the frame for one call, per cost case
+    avgPct: number;                                     // over the random cases
 }
+export interface Result { name: string; seed: number; costNames: string[]; levels: Partial<Record<AmigaLevel, LevelResult>>; }
 export const ui = {
     status: '', ready: false,
     selected: decls[0]?.name ?? '', level: 'ts' as Level,
     seed: 1, running: false, error: '', result: null as Result | null,
 };
 export const selected = (): Declaration | undefined => decls.find(d => d.name === ui.selected);
-/** A level is verified when the last compare of this function found no difference and it kept to the declaration. */
-export function breaksDecl(d: Declaration, level: Level): boolean {
+/** The last compare's result for one level of this function, if it ran. */
+export function resultOf(d: Declaration, level: Level): LevelResult | undefined {
     const r = ui.result;
-    return level === 'asm' && !!r && r.name === d.name && !r.decl.ok;
+    return r && r.name === d.name && level !== 'ts' ? r.levels[level] : undefined;
 }
+export function breaksDecl(d: Declaration, level: Level): boolean {
+    const r = resultOf(d, level);
+    return !!r && !r.decl.ok;
+}
+/** A level is verified when the last compare found no difference from the TS twin and it kept to the declaration. */
 export function verified(d: Declaration, level: Level): boolean {
-    const r = ui.result;
-    return level === 'asm' && !!r && r.name === d.name && r.equal === r.total && r.decl.ok;
+    const r = resultOf(d, level);
+    return !!r && r.equal === r.total && r.decl.ok;
 }
 
 let version = 0;
@@ -89,9 +99,9 @@ export async function start(w: EmuWindow): Promise<void> {
 }
 
 // --- compare -----------------------------------------------------------------------------
-function compare(d: Declaration, seed: number): Result {
+function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelResult {
     const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), twin = TS_TWIN[d.name];
-    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, dry ? 'dry' : 'run');
+    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, level, dry ? 'dry' : 'run');
     const diffs: Diff[] = [];
     let total = 0, equal = 0;
     let changedBits = 0, inputDiffs = 0;
@@ -102,7 +112,7 @@ function compare(d: Declaration, seed: number): Result {
         for (let i = 0; i < cases.length; i += BATCH_MAX) {
             const part = cases.slice(i, i + BATCH_MAX);
             // first as a check run (registers, memory, hidden inputs), then the plain run
-            const k = checkBatch(E, step, part);
+            const k = checkBatch(E, step, part, level);
             const b = run(part);
             if (part.length === BATCH_MAX) { clocks += b.clocks; timed += BATCH_MAX; }
             changedBits |= k.changed;
@@ -112,7 +122,7 @@ function compare(d: Declaration, seed: number): Result {
                 const ts = (twin(c) << 16) >> 16;
                 total++;
                 if (ts === b.results[j]) equal++;
-                else if (diffs.length < 10) diffs.push({ n: total, c, ts, asm: b.results[j] });
+                else if (diffs.length < 10) diffs.push({ n: total, c, ts, got: b.results[j] });
             });
         }
         return { clocks, timed };
@@ -134,10 +144,16 @@ function compare(d: Declaration, seed: number): Result {
         ok: !undeclared.length && !inputDiffs && !writes.length,
     };
     return {
-        name: d.name, seed, total, equal, diffs, decl,
-        costs: some.map(s => ({ name: s.name, pct: pct(run(fill(s.c)).clocks, BATCH_MAX) })),
+        total, equal, diffs, decl,
+        costs: some.map(s => pct(run(fill(s.c)).clocks, BATCH_MAX)),
         avgPct: pct(rnd.clocks, rnd.timed),
     };
+}
+/** Compares every level that has code (not the owner's own level, not an empty one). */
+function compare(d: Declaration, seed: number): Result {
+    const levels: Result['levels'] = {};
+    for (const l of AMIGA_LEVELS) if (d.levels[l].state !== 'empty') levels[l] = compareLevel(d, l, seed);
+    return { name: d.name, seed, costNames: costCases().map(c => c.name), levels };
 }
 
 /** Runs the compare for the selected function (the page shows "running" first). */

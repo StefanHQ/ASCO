@@ -2,13 +2,16 @@
  * Bench: runs an asm function on the Amiga over a batch of test cases
  * (amigo/asm/bench.s, called by the host's per-frame hook), so its results can
  * be compared with the TS twin and its cost measured. Function under test:
- * tween_num. Batch layout: see the header in bench.s.
+ * tween_num, at the asm level or the C level (gcc's code behind a shim).
+ * Batch layout: see the header in bench.s.
  */
 import { MAP, REG, ST } from './amigo';
 import { hookCost } from './player';
 import { EASE_TABLES, type IntKey } from './tween';
 import type { VAmigaHook } from './vamigahook';
 
+/** The levels that run on the Amiga. */
+export type AmigaLevel = 'asm' | 'c';
 export interface BenchCase { keys: readonly IntKey[]; t: number; }
 export interface Batch { results: number[]; clocks: number; }
 /** What a check run saw besides the results. */
@@ -20,7 +23,8 @@ export const REG_NAMES = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'a0', 
 
 /** Cases per batch: a batch must finish well inside one frame. */
 export const BATCH_MAX = 100;
-const B = { N: 0, FLAGS: 2, RUNS: 4, CHANGED: 6, EASE: 8, BEFORE: 12, CASES: 140 } as const;
+const B = { N: 0, FLAGS: 2, RUNS: 4, CHANGED: 6, EASE: 8, BEFORE: 12, TARGET: 140, CASES: 144 } as const;
+const FLAG = { dry: 1, check: 2, c: 4 } as const;
 const GUARD_END = 0x8000;                            // bytes from BDATA that a check run owns: batch, then guard pattern
 let guardSeed = 1;
 const STACK_TOP = 0x07F000, STACK_WATCH = 1024;     // the host's stack (host.s): it changes with every interrupt
@@ -41,13 +45,14 @@ const s16 = (v: number) => (v << 16) >> 16;
  * frame. mode 'dry': the same loop without the call, to time the loop itself.
  * Cases that share a keys array share one track.
  */
-export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], mode: 'run' | 'dry' = 'run'): Batch {
-    return run(E, step, cases, mode);
+export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, mode: 'run' | 'dry' = 'run'): Batch {
+    return run(E, step, cases, level, mode);
 }
 /** written(size): called when the batch (size bytes at BDATA) is in memory, just before it runs. */
-function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
+function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
     if (!cases.length || cases.length > BATCH_MAX) throw new Error('Amigo: a bench batch holds 1..' + BATCH_MAX + ' cases');
-    const w: number[] = [0, mode === 'dry' ? 1 : mode === 'check' ? 2 : 0, E.read16(MAP.BDATA + B.RUNS), 0];
+    const flags = (mode === 'dry' ? FLAG.dry : mode === 'check' ? FLAG.check : 0) | (level === 'c' ? FLAG.c : 0);
+    const w: number[] = [0, flags, E.read16(MAP.BDATA + B.RUNS), 0];
     while (w.length < B.CASES / 2 + cases.length * 3) w.push(0);
     const easeOff = w.length * 2;
     for (const v of EASE_TABLES) w.push(v & 0xFFFF);
@@ -89,9 +94,9 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], mode:
  * Not seen: a write of the value that was already there, custom registers,
  * fast RAM.
  */
-export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[]): Checked {
+export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel): Checked {
     let before = new Uint8Array(0);
-    const b = run(E, step, cases, 'check', size => {
+    const b = run(E, step, cases, level, 'check', size => {
         const guard = new Uint8Array(GUARD_END - size);
         for (let i = 0; i < guard.length; i++) { guardSeed = (Math.imul(guardSeed, 1664525) + 1013904223) >>> 0; guard[i] = guardSeed >>> 24; }
         E.writeBytes(MAP.BDATA + size, guard);

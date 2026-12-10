@@ -6,7 +6,8 @@
 ; batch at BDATA and sets B_N; the bench runs it once, writes every result
 ; next to its case and clears B_N. With B_N = 0 it does nothing.
 ;
-; Function under test: tween_num (tween.s, interface: amigo/decl/tween_num.json).
+; Function under test: tween_num (interface: amigo/decl/tween_num.json), at the
+; asm level (tween.s) or the C level (tween_num_c.s: gcc's code behind a shim).
 ;
 ; Assembled with vasm: vasmm68k_mot -Fbin -m68000. JS loads it at BENCH ($070000).
 ; ---------------------------------------------------------------------------
@@ -17,13 +18,15 @@ BDATA       equ $071000
 B_N         equ 0               ; word  cases to run; cleared by the bench when done
 B_FLAGS     equ 2               ; word  bit 0: dry run (the loop without the call, to time the overhead)
                                 ;       bit 1: check run (see .check)
+                                ;       bit 2: the C level instead of the asm level
 B_RUNS      equ 4               ; word  +1 for every batch run
 B_CHANGED   equ 6               ; word  check run: bit set = that register changed in a call
                                 ;       (bits 0-7 d0-d7, 8-14 a0-a6, 15 sp); JS clears it
 B_EASE      equ 8               ; long  ease tables: 5 x 256 words, 0..256
 B_BEFORE    equ 12              ; 16 longs: d0-d7, a0-a6, sp before the last checked call
 B_AFTER     equ 76              ; 16 longs: the same after it
-B_CASES     equ 140             ; per case 3 words: track (offset from BDATA), t, result
+B_TARGET    equ 140             ; long  the function this batch calls (set by the bench)
+B_CASES     equ 144             ; per case 3 words: track (offset from BDATA), t, result
 ; a track: word n, then n keys of word t, word value, word ease
 
 bench:      movem.l d0-d7/a0-a6,-(sp)
@@ -33,6 +36,11 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             subq.w  #1,d6
             move.w  B_FLAGS(a5),d5
             move.l  B_EASE(a5),a4       ; a4 = ease tables
+            lea     tween_num(pc),a2
+            btst    #2,d5
+            beq.s   .asm
+            lea     tween_num_c(pc),a2
+.asm:       move.l  a2,B_TARGET(a5)     ; a2 = the function under test
             lea     B_CASES(a5),a3
 .next:      move.w  (a3)+,d0
             lea     0(a5,d0.w),a0       ; a0 = track
@@ -41,7 +49,7 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             bne.s   .check
             btst    #0,d5               ; the dry run takes the same path up to here
             bne.s   .dry
-            bsr     tween_num
+            jsr     (a2)
 .dry:       move.w  d0,(a3)+            ; result
             dbf     d6,.next
             clr.w   B_N(a5)
@@ -54,18 +62,20 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
 ; after it, and each one that changed sets its bit in B_CHANGED. A result that
 ; differs from the plain run means the function reads a register that is not
 ; an input.
-.check:     movem.l d5-d6/a3/a5,-(sp)   ; the loop's own registers
+.check:     movem.l d5-d6/a2-a3/a5,-(sp) ; the loop's own registers
             swap    d7
             move.w  #$7D7D,d7           ; t is a word: pattern in the high word
             swap    d7
             movem.l .fill(pc),d0-d6/a1-a3/a5-a6
             movem.l d0-d7/a0-a6,BDATA+B_BEFORE
             move.l  sp,BDATA+B_BEFORE+60
-            bsr     tween_num
-            movem.l d0-d7/a0-a6,BDATA+B_AFTER
+            pea     .back(pc)           ; call the target without using a register
+            move.l  BDATA+B_TARGET,-(sp)
+            rts
+.back:      movem.l d0-d7/a0-a6,BDATA+B_AFTER
             move.l  sp,BDATA+B_AFTER+60
             move.l  BDATA+B_BEFORE+60,sp
-            movem.l (sp)+,d5-d6/a3/a5
+            movem.l (sp)+,d5-d6/a2-a3/a5
             lea     B_BEFORE(a5),a0
             lea     B_AFTER(a5),a1
             moveq   #0,d1               ; register number
@@ -85,3 +95,4 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             dc.l    $A1A15A5B,$A2A25A5B,$A3A35A5B,$A5A55A5B,$A6A65A5B
 
             include "tween.s"
+            include "tween_num_c.s"

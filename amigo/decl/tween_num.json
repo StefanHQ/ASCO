@@ -20,7 +20,8 @@
   "levels": {
     "ts": { "file": "amigo/src/tween.ts", "symbol": "tweenNumber", "scope": ["factor", "lerp", "segment", "tweenNumber"], "state": "ai",
             "note": "takes the keys as an array; the ease tables are the module's EASE_TABLES" },
-    "c": { "file": "amigo/c/tween_num.c", "symbol": "tween_num", "scope": ["tween_num"], "state": "empty" },
+    "c": { "file": "amigo/c/tween_num.c", "symbol": "tween_num", "scope": ["tween_num"], "state": "ai",
+           "note": "compiled by gcc for the 68000 (amigo/tools/build-c.sh); called through a shim (amigo/asm/tween_num_c.s) that puts the declared registers on the stack; the divide is one inline divu" },
     "asm": { "file": "amigo/asm/tween.s", "symbol": "tween_num", "scope": ["seg", "factor", "tween_num"], "state": "ai" }
   }
 }

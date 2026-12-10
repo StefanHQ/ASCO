@@ -69,7 +69,8 @@ table { border-collapse: collapse; }
 .res.ok { border-color: var(--ok); color: var(--ok); }
 .res.bad { border-color: var(--bad); color: var(--bad); }
 .costs td { padding: 2px var(--space-3) 2px 0; }
-.costs td:last-child { text-align: right; }
+.costs td + td, .costs th { text-align: right; padding-left: var(--space-3); }
+.costs th { font-weight: 400; color: var(--muted); }
 .diffs { font-size: var(--font-small); }
 .diffs th, .diffs td { text-align: left; padding: 1px var(--space-2) 1px 0; vertical-align: top; }
 .diffs th { color: var(--muted); font-weight: 400; }
@@ -81,3 +82,6 @@ table { border-collapse: collapse; }
 .declcheck td { padding: 2px var(--space-2) 2px 0; vertical-align: top; }
 .declcheck .mark { color: var(--ok); }
 .declcheck tr.bad td { color: var(--bad); }
+.levelres { margin-bottom: var(--space-2); }
+.res .lv { display: inline-block; min-width: 38px; }
+.compare { width: 440px; }
