@@ -43,6 +43,7 @@ export const mode = { asm: false, cost: 0, compare: '' };
 export const ui = { selected: null as number | null, songSel: false, status: 'starting', running: false,
     key: null as { tr: Track<unknown>; t: number } | null,            // selected key in the timeline
     songOpen: true,                                                    // the MOD root track shows its four note lanes
+    songTall: false,                                                   // tall MOD tracks: waveform, volume curve, effects
     scrubbing: false };                                                // the time slider is being dragged
 let nextId = 1;
 /** AI keys: busy = a call is running and the editor is locked; revert = the keys from before the last run. */
@@ -355,6 +356,7 @@ export function loadSong(data: ArrayBuffer, name: string): void {
     changed();
 }
 export function toggleSongOpen(): void { ui.songOpen = !ui.songOpen; changed(); }
+export function toggleSongTall(): void { ui.songTall = !ui.songTall; changed(); }
 /** The time slider is held: with "sound while scrubbing" on, every move plays a short bit of the song. */
 export function setScrubbing(on: boolean): void { ui.scrubbing = on; }
 export function setSongScrub(on: boolean): void { Song.song.scrub = on; changed(); }

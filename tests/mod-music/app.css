@@ -62,7 +62,7 @@ button, input, select { font: inherit; color: inherit; }
 .slider::-moz-range-thumb { width: 8px; height: 20px; background: #1e88ff; border: 0; border-radius: 0; }
 .when { width: 130px; padding-left: var(--space-3); }
 /* tracks: same columns as the scrub row, so frames line up with the scrubber */
-.track-names-gap, .track-names { width: 90px; flex: none; }
+.track-names-gap, .track-names { width: 124px; flex: none; }
 .track-names-gap { font-size: var(--font-small); }
 .tracks { display: flex; height: 130px; overflow-y: auto; padding: 0 var(--space-3); border-top: 1px solid var(--line); }
 .track-name { height: 22px; line-height: 22px; color: var(--muted); font-size: var(--font-small); font-family: var(--mono); }
@@ -168,6 +168,12 @@ select.field { padding: 2px 4px; }
 .pe { color: var(--dim); }
 .prow.cur .pn, .prow.cur .ps, .prow.cur .pf, .prow.cur .pe { color: #fff; }
 .tracks { height: 226px; }
-.track-name.root { color: var(--fg); cursor: default; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.track-name .arrow { display: inline-block; width: 12px; cursor: pointer; color: var(--muted); }
+.tracks.tall { height: 398px; }
+.track-name.root { color: var(--fg); cursor: default; display: flex; align-items: flex-start; padding-right: 6px; }
+.track-name.root .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-name .arrow { flex: none; width: 12px; cursor: pointer; color: var(--muted); }
 .track-name .arrow:hover { color: var(--fg); }
+.tall-btn { flex: none; width: 22px; height: 18px; margin-top: 2px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 1px solid transparent; border-radius: 3px; color: var(--muted); cursor: pointer; }
+.tall-btn:hover { color: var(--fg); border-color: var(--line); }
+.tall-btn.on { background: var(--on); border-color: var(--on); color: #fff; }

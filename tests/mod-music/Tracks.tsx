@@ -1,7 +1,10 @@
 /*
  * Timeline tracks for the selected sprite: Position, its pair's three colours, img.
- * Below them, when a song is loaded: one read-only lane per MOD channel (a tick at
- * each note, its name when there is room before the channel's next note).
+ * Below them, when a song is loaded: the MOD root track (its bar moves the song) and
+ * one lane per MOD channel (a tick at each note, its name when there is room before
+ * the channel's next note). Tall mode makes the MOD tracks four rows high: notes on
+ * top, the channel's waveform with its volume curve in the middle, effects below.
+ * Collapsed and tall, the root track shows the whole mix.
  * Keys are diamonds. Colour rows show the colour frame by frame, img rows a band
  * that changes shade at each new image, the position row only its keys.
  * Click a key: select. Drag: retime. Delete / Backspace: delete. Double-click: add a key.
@@ -14,31 +17,55 @@ import { valueAt, keyAt, type Track, type Ease } from './keys';
 import { css12 } from './Picker';
 import { openMenu, type MenuItem } from './ContextMenu';
 import * as Song from './song';
-import { noteName, visitAt } from '../../amigo/src/mod';
+import { noteName, visitAt, type Cell } from '../../amigo/src/mod';
 
-const ROW = 22, X0 = 4, KEY_HIT = 6;          // X0: half the scrubber thumb, so frames line up with it
+const ROW = 22, TALL = ROW * 4, X0 = 4, KEY_HIT = 6;   // X0: half the scrubber thumb, so frames line up with it
+const NOTES_H = 14, FX_H = 13;                         // tall lane: the note strip on top, the effect strip at the bottom
+const WAVE = '#46607f', VOL = '#f3c34f';
+/** Effect colours by what they act on: volume, pitch, the sample, the song's flow. */
+const FX_VOL = '#f3c34f', FX_PITCH = '#7ab8ff', FX_SMP = '#4fbf7f', FX_FLOW = '#e2894b';
+function fxColour(effect: number, param: number): string {
+    switch (effect) {
+        case 0xC: case 0xA: case 5: case 6: case 7: return FX_VOL;
+        case 0: case 1: case 2: case 3: case 4: return FX_PITCH;
+        case 9: return FX_SMP;
+        case 0xB: case 0xD: case 0xF: return FX_FLOW;
+    }
+    switch (param >> 4) {                            // Exy
+        case 0xA: case 0xB: case 0xC: return FX_VOL;
+        case 9: case 0xD: return FX_SMP;
+        case 6: case 0xE: return FX_FLOW;
+        default: return FX_PITCH;
+    }
+}
+const hex = (n: number, w: number) => n.toString(16).toUpperCase().padStart(w, '0');
 const EASE_MENU: [Ease, string][] = [['linear', 'Linear'], ['in', 'Ease in'], ['out', 'Ease out'], ['inOut', 'Ease in-out']];
 /** A sprite track (tr), the MOD root track (root: its bar moves the song), or a song lane (lane = MOD channel 0-3). */
-interface Row { label: string; tr?: Track<unknown>; lane?: number; root?: boolean; }
+interface Row { label: string; h: number; tr?: Track<unknown>; lane?: number; root?: boolean; }
 
 function rowsFor(s: Eng.Sprite | null): Row[] {
     const rows: Row[] = [];
     if (s) {
         const cols = Eng.scene.pairColours[s.pair];
-        rows.push({ label: 'Position', tr: s.pos as Track<unknown> },
-            ...cols.map((tr, k) => ({ label: 'Col' + Eng.pairColourReg(s.pair, k), tr: tr as Track<unknown> })),
-            { label: 'img', tr: s.img as Track<unknown> });
+        rows.push({ label: 'Position', h: ROW, tr: s.pos as Track<unknown> },
+            ...cols.map((tr, k) => ({ label: 'Col' + Eng.pairColourReg(s.pair, k), h: ROW, tr: tr as Track<unknown> })),
+            { label: 'img', h: ROW, tr: s.img as Track<unknown> });
     }
     if (Song.song.render) {
-        rows.push({ label: 'MOD ' + Song.song.name.replace(/\.[^.]*$/, ''), root: true });
-        if (Eng.ui.songOpen) for (let c = 0; c < 4; c++) rows.push({ label: 'Ch' + (c + 1), lane: c });
+        const open = Eng.ui.songOpen, tall = Eng.ui.songTall;
+        rows.push({ label: 'MOD ' + Song.song.name.replace(/\.[^.]*$/, ''), h: tall && !open ? TALL : ROW, root: true });
+        if (open) for (let c = 0; c < 4; c++) rows.push({ label: 'Ch' + (c + 1), h: tall ? TALL : ROW, lane: c });
     }
     return rows;
 }
+/** Top of every row, and the total height as the last entry. */
+function topsOf(rows: Row[]): number[] { const ys = [0]; for (const r of rows) ys.push(ys[ys.length - 1] + r.h); return ys; }
 
-/** One MOD channel: a tick at each note start, its name when there is room before the channel's next note. */
-function drawLane(ctx: CanvasRenderingContext2D, ch: number, cy: number, fx: (f: number) => number, ppf: number, end: number,
-    C: { fg: string; note: string; mono: string }): void {
+type Fx = (f: number) => number;
+interface Look { fg: string; muted: string; note: string; mono: string; }
+
+/** One MOD channel's notes: a tick at each note start, its name when there is room before the channel's next note. */
+function drawNotes(ctx: CanvasRenderingContext2D, ch: number, cy: number, tickH: number, fx: Fx, ppf: number, end: number, C: Look): void {
     const R = Song.song.render, mod = Song.song.mod;
     if (!R || !mod) return;
     ctx.font = '9px ' + C.mono; ctx.textBaseline = 'middle';
@@ -50,7 +77,7 @@ function drawLane(ctx: CanvasRenderingContext2D, ch: number, cy: number, fx: (f:
         const x = fx(f);
         const cell = mod.patterns[mod.orders[R.visitOrder[i]]][R.visitRow[i] * 4 + ch];
         if (!cell.period) continue;
-        ctx.fillStyle = C.note; ctx.fillRect(Math.round(x) - 1, cy - 6, 2, 12);
+        ctx.fillStyle = C.note; ctx.fillRect(Math.round(x) - 1, cy - tickH / 2, 2, tickH);
         // the name only when it fits before this channel's next note
         let j = i + 1;
         while (j < n && j < i + 64 && !mod.patterns[mod.orders[R.visitOrder[j]]][R.visitRow[j] * 4 + ch].period) j++;
@@ -59,16 +86,89 @@ function drawLane(ctx: CanvasRenderingContext2D, ch: number, cy: number, fx: (f:
     }
 }
 
-/** The MOD root track: a bar for the whole song, dragged to move it on the timeline. */
-function drawBar(ctx: CanvasRenderingContext2D, y0: number, fx: (f: number) => number, w: number): void {
+/** One MOD channel's effects: a coloured mark at each row that has one, its code (as in the pattern) when it fits before the next one. */
+function drawEffects(ctx: CanvasRenderingContext2D, ch: number, cy: number, fx: Fx, end: number, C: Look): void {
+    const R = Song.song.render, mod = Song.song.mod;
+    if (!R || !mod) return;
+    ctx.font = '8px ' + C.mono; ctx.textBaseline = 'middle';
+    const need = ctx.measureText('C40').width + 4;
+    const marks: { x: number; cell: Cell }[] = [];
+    for (let i = Math.max(0, visitAt(R, Song.secOf(0))); i < R.visitSec.length; i++) {
+        const f = Song.song.offset + R.visitSec[i] * Song.FPS;
+        if (f > end) break;
+        if (f < 0) continue;
+        const cell = mod.patterns[mod.orders[R.visitOrder[i]]][R.visitRow[i] * 4 + ch];
+        if (cell.effect || cell.param) marks.push({ x: Math.round(fx(f)), cell });
+    }
+    marks.forEach((m, i) => {
+        ctx.fillStyle = fxColour(m.cell.effect, m.cell.param);
+        ctx.fillRect(m.x, cy - 4, 1, 8);
+        if (i + 1 === marks.length || marks[i + 1].x - m.x >= need) ctx.fillText(hex(m.cell.effect, 1) + hex(m.cell.param, 2), m.x + 2.5, cy + 0.5);
+    });
+}
+
+/**
+ * A waveform with a volume curve over it, between y0 and y1: one bar per device pixel from the scope's peaks
+ * (lo, hi: -128..127), and the volume (0..64, bottom to top) as a stepped line.
+ */
+function drawScope(ctx: CanvasRenderingContext2D, lo: Int8Array, hi: Int8Array, vol: (b0: number, b1: number) => number,
+    y0: number, y1: number, fx: Fx, ppf: number, w: number): void {
+    const R = Song.song.render;
+    if (!R) return;
+    const sc = R.scope, d = window.devicePixelRatio || 1, mid = (y0 + y1) / 2, amp = (y1 - y0) / 2 / 128;
+    const xa = Math.max(0, fx(Song.song.offset)), xb = Math.min(w, fx(Song.song.offset + R.seconds * Song.FPS));
+    if (xb <= xa) return;
+    const bucketAt = (x: number) => Math.floor(((x - X0) / ppf - Song.song.offset) / Song.FPS * R.rate / sc.per);
+    ctx.fillStyle = 'rgba(255,255,255,.06)'; ctx.fillRect(xa, Math.round(mid), xb - xa, 1);
+    ctx.fillStyle = WAVE;
+    const px = 1 / d, line: number[] = [];
+    for (let x = Math.ceil(xa * d) / d; x < xb; x += px) {
+        const b0 = Math.max(0, bucketAt(x)), b1 = Math.min(sc.n, Math.max(b0 + 1, bucketAt(x + px)));
+        if (b0 >= sc.n) break;
+        let mn = 0, mx = 0;
+        for (let b = b0; b < b1; b++) { if (lo[b] < mn) mn = lo[b]; if (hi[b] > mx) mx = hi[b]; }
+        if (mn !== 0 || mx !== 0) ctx.fillRect(x, mid - mx * amp, px, Math.max(px, (mx - mn) * amp));
+        line.push(x, y1 - vol(b0, b1) / 64 * (y1 - y0));
+    }
+    ctx.strokeStyle = VOL; ctx.lineWidth = 1.25; ctx.lineJoin = 'round'; ctx.beginPath();
+    for (let i = 0; i < line.length; i += 2) {
+        if (i === 0) ctx.moveTo(line[0], line[1]);
+        else { if (line[i + 1] !== line[i - 1]) ctx.lineTo(line[i], line[i - 1]); ctx.lineTo(line[i], line[i + 1]); }
+    }
+    if (line.length) ctx.lineTo(xb, line[line.length - 1]);
+    ctx.stroke(); ctx.lineWidth = 1;
+}
+
+/** A tall MOD channel: notes on top, the waveform and its volume curve in the middle, effects at the bottom. */
+function drawTallLane(ctx: CanvasRenderingContext2D, ch: number, y0: number, fx: Fx, ppf: number, end: number, w: number, C: Look): void {
+    const R = Song.song.render;
+    if (!R) return;
+    const v = R.scope.vol[ch];
+    drawScope(ctx, R.scope.min[ch], R.scope.max[ch], b0 => v[b0], y0 + NOTES_H + 2, y0 + TALL - FX_H - 2, fx, ppf, w);
+    drawNotes(ctx, ch, y0 + NOTES_H / 2 + 1, 8, fx, ppf, end, C);
+    drawEffects(ctx, ch, y0 + TALL - FX_H / 2 - 1, fx, end, C);
+}
+
+/** The MOD root track: a bar for the whole song, dragged to move it on the timeline. Tall (and collapsed): the mix on it. */
+function drawBar(ctx: CanvasRenderingContext2D, y0: number, h: number, fx: Fx, ppf: number, w: number): void {
     const R = Song.song.render;
     if (!R) return;
     const x0 = Math.max(0, fx(Song.song.offset)), x1 = Math.min(w, fx(Song.song.offset + R.seconds * Song.FPS));
-    if (x1 > x0) { ctx.fillStyle = '#1a3250'; ctx.fillRect(Math.round(x0), y0 + 4, Math.round(x1 - x0), ROW - 9); }
+    if (x1 <= x0) return;
+    ctx.fillStyle = h > ROW ? '#152438' : '#1a3250'; ctx.fillRect(Math.round(x0), y0 + 4, Math.round(x1 - x0), h - 9);
+    if (h <= ROW) return;
+    // overall volume: the loudest channel that sounds
+    const sc = R.scope;
+    const loudest = (b0: number, b1: number) => {
+        let m = 0;
+        for (let b = b0; b < b1; b++) for (let k = 0; k < 4; k++) if ((sc.min[k][b] || sc.max[k][b]) && sc.vol[k][b] > m) m = sc.vol[k][b];
+        return m;
+    };
+    drawScope(ctx, sc.mixMin, sc.mixMax, loudest, y0 + 8, y0 + h - 9, fx, ppf, w);
 }
 
 /** A grey line through the MOD tracks at every pattern start, so it is easy to see where a pattern ends. */
-function drawPatternStarts(ctx: CanvasRenderingContext2D, y0: number, y1: number, fx: (f: number) => number, end: number): void {
+function drawPatternStarts(ctx: CanvasRenderingContext2D, y0: number, y1: number, fx: Fx, end: number): void {
     const R = Song.song.render;
     if (!R) return;
     ctx.fillStyle = 'rgba(160,165,175,.4)';
@@ -89,25 +189,23 @@ export function Tracks() {
     const view = useRef({ w: 600, ppf: 1 });
     const rowsRef = useRef(rows); rowsRef.current = rows;
 
-    // draw: on every change and whenever time moves
+    // draw: the tracks into a hidden canvas on every change (they do not depend on time), then that picture
+    // plus the time cursor whenever time moves
     useEffect(() => {
-        const c = cv.current!, el = wrap.current!;
-        let raf = 0, lastT = -1, lastV = -1, lastW = -1;
-        const C = { panel: cssVar('--panel'), line: cssVar('--line'), key: cssVar('--key'), fg: cssVar('--fg'), play: '#1e88ff', band: '157,180,216', note: '#808080', mono: cssVar('--mono') };
-        const draw = () => {
-            raf = requestAnimationFrame(draw);
-            const w = el.clientWidth, t = Eng.time.t, v = Eng.getVersion();
-            if (t === lastT && v === lastV && w === lastW) return;
-            lastT = t; lastV = v; lastW = w;
-            const rs = rowsRef.current, h = Math.max(rs.length, 1) * ROW, d = window.devicePixelRatio || 1, end = Eng.time.end;
-            if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); c.style.width = w + 'px'; c.style.height = h + 'px'; }
-            const ctx = c.getContext('2d')!;
+        const c = cv.current!, el = wrap.current!, still = document.createElement('canvas');
+        let raf = 0, lastT = -1, lastV = -1, lastW = -1, lastD = -1;
+        const C = { panel: cssVar('--panel'), line: cssVar('--line'), key: cssVar('--key'), fg: cssVar('--fg'), muted: cssVar('--muted'),
+            play: '#1e88ff', band: '157,180,216', note: '#808080', mono: cssVar('--mono') };
+        const drawStill = (w: number, h: number, d: number) => {
+            const rs = rowsRef.current, ys = topsOf(rs), end = Eng.time.end;
+            still.width = Math.round(w * d); still.height = Math.round(h * d);
+            const ctx = still.getContext('2d')!;
             ctx.setTransform(d, 0, 0, d, 0, 0);
             const ppf = (w - 2 * X0) / Math.max(1, end);
             view.current = { w, ppf };
             const fx = (f: number) => X0 + f * ppf;
             ctx.fillStyle = C.panel; ctx.fillRect(0, 0, w, h);
-            rs.forEach((_, i) => { ctx.fillStyle = i % 2 ? '#171a21' : C.panel; ctx.fillRect(0, i * ROW, w, ROW); ctx.fillStyle = '#1d2029'; ctx.fillRect(0, i * ROW + ROW - 1, w, 1); });
+            rs.forEach((r, i) => { ctx.fillStyle = i % 2 ? '#171a21' : C.panel; ctx.fillRect(0, ys[i], w, r.h); ctx.fillStyle = '#1d2029'; ctx.fillRect(0, ys[i] + r.h - 1, w, 1); });
             ctx.strokeStyle = 'rgba(255,255,255,.05)';                   // one line per second
             for (let f = 0; f <= end; f += Eng.FPS) { const x = Math.round(fx(f)) + .5; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
             const stepF = Math.max(1, Math.ceil(1 / ppf));
@@ -117,9 +215,13 @@ export function Tracks() {
                 if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); ctx.lineWidth = 1; }
             };
             rs.forEach((r, i) => {
-                const cy = i * ROW + ROW / 2;
-                if (r.root) { drawBar(ctx, i * ROW, fx, w); return; }
-                if (r.lane !== undefined) { drawLane(ctx, r.lane, cy, fx, ppf, end, C); return; }
+                const cy = ys[i] + r.h / 2;
+                if (r.root) { drawBar(ctx, ys[i], r.h, fx, ppf, w); return; }
+                if (r.lane !== undefined) {
+                    if (r.h > ROW) drawTallLane(ctx, r.lane, ys[i], fx, ppf, end, w, C);
+                    else drawNotes(ctx, r.lane, cy, 12, fx, ppf, end, C);
+                    return;
+                }
                 const tr = r.tr!;
                 if (tr.keys.length && tr.kind === 'colour') {                 // the colour, frame by frame
                     for (let f = 0; f <= end; f += stepF) { ctx.fillStyle = css12(valueAt(tr as Track<number>, f)); ctx.fillRect(fx(f) - ppf * stepF / 2, cy - 4, ppf * stepF + .6, 8); }
@@ -138,8 +240,21 @@ export function Tracks() {
                 }
             });
             const root = rs.findIndex(r => r.root);
-            if (root >= 0) drawPatternStarts(ctx, root * ROW, rs.length * ROW, fx, end);
-            const px = Math.round(fx(t)) + .5;                               // time cursor, in line with the scrubber
+            if (root >= 0) drawPatternStarts(ctx, ys[root], h, fx, end);
+        };
+        const draw = () => {
+            raf = requestAnimationFrame(draw);
+            const w = el.clientWidth, t = Eng.time.t, v = Eng.getVersion(), d = window.devicePixelRatio || 1;
+            if (t === lastT && v === lastV && w === lastW && d === lastD) return;
+            const rs = rowsRef.current, h = Math.max(topsOf(rs)[rs.length], ROW);
+            if (v !== lastV || w !== lastW || d !== lastD) drawStill(w, h, d);
+            lastT = t; lastV = v; lastW = w; lastD = d;
+            if (c.width !== still.width || c.height !== still.height) { c.width = still.width; c.height = still.height; c.style.width = w + 'px'; c.style.height = h + 'px'; }
+            const ctx = c.getContext('2d')!;
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(still, 0, 0);
+            ctx.setTransform(d, 0, 0, d, 0, 0);
+            const px = Math.round(X0 + t * view.current.ppf) + .5;          // time cursor, in line with the scrubber
             ctx.strokeStyle = C.play; ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
         };
         raf = requestAnimationFrame(draw);
@@ -160,7 +275,8 @@ export function Tracks() {
 
     const local = (e: React.MouseEvent) => { const b = cv.current!.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
     const toFrame = (x: number) => Math.max(0, Math.min(Eng.time.end, Math.round((x - X0) / view.current.ppf)));
-    const rowAt = (y: number): Row | undefined => rows[Math.floor(y / ROW)];
+    const tops = topsOf(rows);
+    const rowAt = (y: number): Row | undefined => rows.find((_, i) => y >= tops[i] && y < tops[i + 1]);
     const hitKey = (r: Row | undefined, x: number) => r?.tr?.keys.find(k => Math.abs(X0 + k.t * view.current.ppf - x) <= KEY_HIT);
     const drag = useRef<{ tr: Track<unknown>; t: number } | null>(null);
     const songDrag = useRef<{ x: number; offset: number } | null>(null);
@@ -225,12 +341,17 @@ export function Tracks() {
     };
 
     return (
-        <div className="tracks">
+        <div className={'tracks' + (Eng.ui.songTall && Eng.ui.songOpen && Song.song.render ? ' tall' : '')}>
             <div className="track-names">
                 {rows.map(r => r.root
-                    ? <div key="root" className="track-name root" title="Double-click to open or close" onDoubleClick={() => Eng.toggleSongOpen()}>
-                        <span className="arrow" onClick={() => Eng.toggleSongOpen()}>{Eng.ui.songOpen ? '▼' : '▶'}</span>{r.label}</div>
-                    : <div key={r.label} className="track-name">{r.label}</div>)}
+                    ? <div key="root" className="track-name root" style={{ height: r.h }}>
+                        <span className="arrow" onClick={() => Eng.toggleSongOpen()}>{Eng.ui.songOpen ? '▼' : '▶'}</span>
+                        <span className="name" title="Double-click to open or close" onDoubleClick={() => Eng.toggleSongOpen()}>{r.label}</span>
+                        <button className={'tall-btn' + (Eng.ui.songTall ? ' on' : '')} onClick={() => Eng.toggleSongTall()}
+                            title="Tall tracks: the waveform, the volume curve (yellow) and the effects (yellow: volume, blue: pitch, green: sample, orange: song flow)">
+                            <svg viewBox="0 0 16 12" width="16" height="12"><path d="M1 6h1.5M4 3v6M6.5 1v10M9 4v4M11.5 2v8M14 5v2" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" /></svg>
+                        </button></div>
+                    : <div key={r.label} className="track-name" style={{ height: r.h }}>{r.label}</div>)}
                 {!rows.length && <div className="hint">Select a sprite to see its tracks.</div>}
             </div>
             <div className="track-area" ref={wrap}>

@@ -6,6 +6,8 @@
  * sample, no interpolation, channels 0+3 left, 1+2 right) and keeping a
  * table of every row it played and when. Position at any time is then a
  * lookup, so scrubbing needs no replay. The 68000 twin is LSP (asm mode, later).
+ * While mixing it also keeps a scope per channel (waveform peaks and volume in
+ * small time buckets), which is what the timeline draws.
  *
  * Effects done: 0-7, 9, A-D, F and E1 E2 E4-E7 E9 EA-EE. Not done: E3 (glissando),
  * E8, funk repeat (EF). Finetune tables are the finetune-0 table scaled by 2^(-ft/96),
@@ -81,6 +83,17 @@ export function parseMod(buf: ArrayBuffer): Mod {
 }
 
 // --- renderer -----------------------------------------------------------------------
+/** What each channel did over time, in buckets of `per` PCM frames: enough to draw it, far smaller than the PCM. */
+export interface Scope {
+    per: number;                       // PCM frames per bucket
+    n: number;                         // buckets
+    min: Int8Array[];                  // [channel][bucket] lowest and highest output value (sample x volume, -128..127)
+    max: Int8Array[];
+    vol: Uint8Array[];                 // [channel][bucket] volume 0..64 (with tremolo)
+    mixMin: Int8Array;                 // the same for the whole mix (left + right)
+    mixMax: Int8Array;
+}
+
 export interface Render {
     rate: number;
     frames: number;                    // PCM frames
@@ -91,6 +104,7 @@ export interface Render {
     visitSec: Float64Array;
     visitOrder: Uint8Array;
     visitRow: Uint8Array;
+    scope: Scope;
 }
 
 interface Ch {
@@ -117,7 +131,7 @@ function wave(kind: number, pos: number): number {          // 0..255, sign hand
 }
 
 /** Sequences the song and, with `out`, mixes it. Returns the PCM length and the rows played. */
-function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: Float32Array } | null) {
+function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: Float32Array; scope: Scope } | null) {
     const chs = [newCh(), newCh(), newCh(), newCh()];
     const visited = new Set<number>();
     const vSec: number[] = [], vOrd: number[] = [], vRow: number[] = [];
@@ -147,26 +161,35 @@ function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: 
     };
 
     const mix = (n: number) => {
-        if (out) {
+        if (out && n > 0) {
+            const sc = out.scope, B = sc.per, b0 = (frames / B) | 0, b1 = ((frames + n - 1) / B) | 0;
             for (let k = 0; k < 4; k++) {
                 const c = chs[k], s = c.smp;
+                const v64 = Math.max(0, Math.min(64, c.vol + c.tremOut));
+                sc.vol[k].fill(v64, b0, b1 + 1);
                 if (!c.active || !s) continue;
                 let per = c.period;
                 if (c.cmd === 0 && c.par && c.noteIdx >= 0) per = periodFor(c.noteIdx + c.arpSemi, c.ft);
                 per = Math.max(28, per + c.vibOut);
                 const step = PAULA_PAL / (per * rate);
-                const vol = Math.max(0, Math.min(64, c.vol + c.tremOut)) / 64 * 0.5 / 128;
+                const vol = v64 / 64 * 0.5 / 128, vq = v64 / 64;
                 const dst = (k === 0 || k === 3) ? out.l : out.r;
                 const d = s.data, looping = s.loopLen > 0, end = looping ? s.loopStart + s.loopLen : d.length;
-                let pos = c.pos;
+                const sMin = sc.min[k], sMax = sc.max[k];
+                let pos = c.pos, b = b0, turn = (b0 + 1) * B - frames, lo = sMin[b], hi = sMax[b];   // turn: where the next bucket starts
                 for (let i = 0; i < n; i++) {
+                    if (i === turn) { sMin[b] = lo; sMax[b] = hi; b++; turn += B; lo = 0; hi = 0; }
                     if (pos >= end) {
                         if (!looping) { c.active = false; break; }
                         while (pos >= end) pos -= s.loopLen;
                     }
-                    dst[frames + i] += d[pos | 0] * vol;
+                    const x = d[pos | 0];
+                    dst[frames + i] += x * vol;
+                    const q = x * vq;
+                    if (q < lo) lo = q; else if (q > hi) hi = q;
                     pos += step;
                 }
+                sMin[b] = lo; sMax[b] = hi;
                 c.pos = pos;
             }
         }
@@ -277,9 +300,17 @@ function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: 
 export function renderMod(mod: Mod, rate = 44100, maxSec = 1200): Render {
     const scan = run(mod, rate, maxSec, null);               // pass 1: length and rows only, no mixing
     const left = new Float32Array(scan.frames), right = new Float32Array(scan.frames);
-    const r = run(mod, rate, maxSec, { l: left, r: right }); // pass 2: the same, with mixing
+    const per = Math.max(1, Math.round(rate / 400)), n = Math.ceil(scan.frames / per) + 1;
+    const scope: Scope = { per, n, min: [0, 1, 2, 3].map(() => new Int8Array(n)), max: [0, 1, 2, 3].map(() => new Int8Array(n)),
+        vol: [0, 1, 2, 3].map(() => new Uint8Array(n)), mixMin: new Int8Array(n), mixMax: new Int8Array(n) };
+    const r = run(mod, rate, maxSec, { l: left, r: right, scope }); // pass 2: the same, with mixing
+    for (let b = 0, i = 0; b < n; b++) {                     // the mix's own peaks
+        let lo = 0, hi = 0;
+        for (const e = Math.min(r.frames, i + per); i < e; i++) { const v = left[i] + right[i]; if (v < lo) lo = v; else if (v > hi) hi = v; }
+        scope.mixMin[b] = Math.max(-127, lo * 63.5); scope.mixMax[b] = Math.min(127, hi * 63.5);
+    }
     return { rate, frames: r.frames, seconds: r.frames / rate, left, right,
-        visitSec: Float64Array.from(r.vSec), visitOrder: Uint8Array.from(r.vOrd), visitRow: Uint8Array.from(r.vRow) };
+        visitSec: Float64Array.from(r.vSec), visitOrder: Uint8Array.from(r.vOrd), visitRow: Uint8Array.from(r.vRow), scope };
 }
 
 /** Index of the row being played at time `sec` (last row that started at or before it); -1 before the song. */
