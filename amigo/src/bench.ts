@@ -14,7 +14,13 @@ import type { VAmigaHook } from './vamigahook';
 /** The levels that run on the Amiga. */
 export type AmigaLevel = 'asm' | 'c';
 /** The functions the bench can call, with their numbers in bench.s (.funcs). All take a track and a frame. */
-export const BENCH_FUNCS: Record<string, number> = { tween_num: 0, tween_col: 1, 'tween_col.table': 2, 'tween_col.baked': 3, 'tween_col.nodiv': 4 };
+export const BENCH_FUNCS: Record<string, number> = {
+    tween_num: 0, tween_col: 1, 'tween_col.table': 2, 'tween_col.baked': 3, 'tween_col.nodiv': 4,
+    // call mode (amigo/src/benchcall.ts); ":go" = a blitter variant's start only (the CPU's share)
+    mem_fill: 5, 'mem_fill.movem': 6, 'mem_fill.blitter': 7, 'mem_fill.blitter:go': 8,
+    mem_copy: 9, 'mem_copy.movem': 10, 'mem_copy.blitter': 11, 'mem_copy.blitter:go': 12,
+    rand16: 13,
+};
 /**
  * The data a batch gives the function: how a track is packed (its declared layout,
  * or a variant's converter), words written right behind the ease tables, and
@@ -47,11 +53,12 @@ const GUARD_END = 0x8000;                            // bytes from BDATA that a 
 let guardSeed = 1;
 const STACK_TOP = 0x07F000, STACK_WATCH = 1024;     // the host's stack (host.s): it changes with every interrupt
 
-/** Loads the assembled bench, points the host's frame hook at it and turns all DMA off (the best case for timing). */
+/** Loads the assembled bench, points the host's frame hook at it and turns all DMA off but the blitter's (the best case for timing). */
 export function loadBench(E: VAmigaHook, code: Uint8Array): void {
     E.write16(MAP.BDATA + B.N, 0);
     E.writeBytes(MAP.BENCH, code);
     E.pokeReg(REG.DMACON, 0x7FFF);
+    E.pokeReg(REG.DMACON, 0x8240);          // DMA on, blitter only: for the library's blitter variants
     E.write32(MAP.STATUS + ST.HOOK, MAP.BENCH);
 }
 

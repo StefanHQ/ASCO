@@ -11,7 +11,11 @@
 ;     (tween_num_c.s: gcc's code behind a shim)
 ;   1 tween_col (amigo/decl/tween_col.json): asm level
 ;   2-4 its variants table, baked, nodiv (tween_var.s)
-; All take a0 = track, d7 = t, a4 = ease tables and return a word in d0.
+; These take a0 = track, d7 = t, a4 = ease tables and return a word in d0.
+; Call mode (bit 3), the library (lib/): any registers in, any out (see .call):
+;   5-8   mem_fill, its movem and blitter variants, the blitter's start only
+;   9-12  mem_copy, the same
+;   13    rand16
 ;
 ; Assembled with vasm: vasmm68k_mot -Fbin -m68000. JS loads it at BENCH ($070000).
 ; ---------------------------------------------------------------------------
@@ -23,6 +27,7 @@ B_N         equ 0               ; word  cases to run; cleared by the bench when 
 B_FLAGS     equ 2               ; word  bit 0: dry run (the loop without the call, to time the overhead)
                                 ;       bit 1: check run (see .check)
                                 ;       bit 2: the C level instead of the asm level
+                                ;       bit 3: call mode (see .call)
                                 ;       bits 8-15: the function's number
 B_RUNS      equ 4               ; word  +1 for every batch run
 B_CHANGED   equ 6               ; word  check run: bit set = that register changed in a call
@@ -55,6 +60,8 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             lea     0(a2,d0.w),a2
             move.l  a2,B_TARGET(a5)     ; a2 = the function under test
             lea     B_CASES(a5),a3
+            btst    #3,d5
+            bne     .call
 .next:      move.w  (a3)+,d0
             lea     0(a5,d0.w),a0       ; a0 = track
             move.w  (a3)+,d7            ; d7 = t
@@ -65,7 +72,7 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             jsr     (a2)
 .dry:       move.w  d0,(a3)+            ; result
             dbf     d6,.next
-            clr.w   B_N(a5)
+.end:       clr.w   B_N(a5)
             addq.w  #1,B_RUNS(a5)
 .out:       movem.l (sp)+,d0-d7/a0-a6
             rts
@@ -107,13 +114,61 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
 .fill:      dc.l    $D0D0A5A5,$D1D1A5A5,$D2D2A5A5,$D3D3A5A5,$D4D4A5A5,$D5D5A5A5,$D6D6A5A5
             dc.l    $A1A15A5B,$A2A25A5B,$A3A35A5B,$A5A55A5B,$A6A65A5B
 
+; Call mode: per case a record of 128 bytes at B_CASES:
+;   0    15 longs: d0-d7, a0-a6 loaded before the call (the inputs; JS puts a
+;        pattern in the other registers)
+;   60   15 longs: d0-d7, a0-a6 after the call
+;   120  long: the bench's sp before the call; 124: sp after it
+; The function may change any register, so the bench keeps its state in the
+; header. Dry run: the same loop calling a bare rts.
+B_CUR       equ 12              ; long  the current record
+B_LEFT      equ 16              ; word  records left - 1
+B_TMP       equ 20              ; long
+B_A6OUT     equ 24              ; long
+
+.call:      btst    #0,d5
+            beq.s   .cgo
+            lea     .nop(pc),a2
+            move.l  a2,B_TARGET(a5)
+.cgo:       move.w  d6,B_LEFT(a5)
+.cnext:     move.l  a3,BDATA+B_CUR
+            move.l  sp,120(a3)
+            movem.l (a3),d0-d7/a0-a6
+            pea     .cret(pc)
+            move.l  BDATA+B_TARGET,-(sp)
+            rts
+.cret:      move.l  sp,BDATA+B_TMP
+            move.l  a6,BDATA+B_A6OUT
+            move.l  BDATA+B_CUR,a6
+            movem.l d0-d7/a0-a5,60(a6)
+            move.l  BDATA+B_A6OUT,116(a6)
+            move.l  BDATA+B_TMP,124(a6)
+            move.l  120(a6),sp          ; the bench's stack, even if the function broke it
+            lea     128(a6),a3
+            lea     BDATA,a5
+            subq.w  #1,B_LEFT(a5)
+            bpl.s   .cnext
+            bra     .end
+.nop:       rts
+
 ; per function: its asm level, its C level (0 = none; JS never asks for it)
 .funcs:     dc.w    tween_num-.funcs,tween_num_c-.funcs
             dc.w    tween_col-.funcs,0
             dc.w    tween_col_tab-.funcs,0
             dc.w    tween_col_bk-.funcs,0
             dc.w    tween_col_nd-.funcs,0
+            dc.w    mem_fill-.funcs,0
+            dc.w    mem_fill_mv-.funcs,0
+            dc.w    mem_fill_bt-.funcs,0
+            dc.w    mem_fill_btgo-.funcs,0
+            dc.w    mem_copy-.funcs,0
+            dc.w    mem_copy_mv-.funcs,0
+            dc.w    mem_copy_bt-.funcs,0
+            dc.w    mem_copy_btgo-.funcs,0
+            dc.w    rand16-.funcs,0
 
             include "tween.s"
             include "tween_var.s"
+            include "lib/mem.s"
+            include "lib/rand.s"
             include "tween_num_c.s"

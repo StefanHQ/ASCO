@@ -1,0 +1,176 @@
+{
+  "name": "mem_fill",
+  "summary": "Fills len bytes at dst with one byte value.",
+  "owner": "ts",
+  "path": "fast",
+  "bench": "call",
+  "inputs": [
+    {
+      "name": "dst",
+      "reg": "a0",
+      "type": "u8*",
+      "note": "even address"
+    },
+    {
+      "name": "len",
+      "reg": "d0",
+      "type": "u16",
+      "note": "bytes, even, 0..65534 (low word)"
+    },
+    {
+      "name": "value",
+      "reg": "d1",
+      "type": "u8",
+      "note": "low byte"
+    }
+  ],
+  "changes": [
+    "d0",
+    "d1",
+    "d2",
+    "a0",
+    "a1"
+  ],
+  "reads": [],
+  "writes": [
+    "dst: len bytes"
+  ],
+  "limits": [
+    "dst even",
+    "len even, 0..65534"
+  ],
+  "levels": {
+    "ts": {
+      "file": "amigo/src/lib/mem.ts",
+      "symbol": "memFill",
+      "scope": [
+        "memFill"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/lib/twins.ts",
+        "note": "the registers in by name; works on a byte copy of chip RAM at the same addresses"
+      }
+    },
+    "c": {
+      "file": "amigo/c/mem_fill.c",
+      "symbol": "mem_fill",
+      "scope": [
+        "mem_fill"
+      ],
+      "state": "empty"
+    },
+    "asm": {
+      "file": "amigo/asm/lib/mem.s",
+      "symbol": "mem_fill",
+      "scope": [
+        "mem_fill"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers, as they are"
+      },
+      "verified": {
+        "owner": "5e82df0e",
+        "self": "be9e83e8",
+        "date": "2026-12-10"
+      }
+    }
+  },
+  "variants": {
+    "movem": {
+      "summary": "movem blocks of 48 bytes, from the end down.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/mem.ts",
+          "symbol": "memFill",
+          "scope": [
+            "memFill"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/mem.s",
+          "symbol": "mem_fill_mv",
+          "scope": [
+            "mem_fill_mv"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; d3-d7 and a2-a5 are used but saved on the stack"
+          },
+          "verified": {
+            "owner": "5e82df0e",
+            "self": "65001934",
+            "date": "2026-12-10"
+          }
+        }
+      }
+    },
+    "blitter": {
+      "summary": "The blitter fills (D = A, A off), rows of 64 words; the call waits until it is done.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [
+        {
+          "name": "blitter",
+          "short": "blitter",
+          "note": "the blitter is busy for the length of the fill; mem_fill_btgo starts it and returns (the CPU part)"
+        }
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/mem.ts",
+          "symbol": "memFill",
+          "scope": [
+            "memFill"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/mem.s",
+          "symbol": "mem_fill_bt",
+          "scope": [
+            "mem_fill_bt",
+            "blt_wait",
+            "mem_fill_btgo"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; a1 = custom base"
+          },
+          "verified": {
+            "owner": "5e82df0e",
+            "self": "b7c17eaa",
+            "date": "2026-12-10"
+          }
+        }
+      },
+      "limits": [
+        "dst even",
+        "len even, 0..65534",
+        "dst (and src) in chip RAM",
+        "blitter DMA on; the blitter is free or busy with a blit that ends"
+      ]
+    }
+  }
+}

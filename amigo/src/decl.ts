@@ -40,6 +40,7 @@ export interface Variant {
     inputs?: Param[];
     changes?: string[];
     limits?: string[];
+    writes?: string[];
     levels: Partial<Record<Level, LevelInfo>>;
 }
 export interface Declaration {
@@ -47,9 +48,10 @@ export interface Declaration {
     summary: string;
     owner: Level;                       // the other levels are derived from this one
     path: 'fast' | 'logic';             // fast: TS -> asm; logic: TS -> C -> asm (gcc)
+    bench?: 'call';                     // how the bench runs it: call mode (any registers, memory out), else the track mode
     layouts?: Record<string, Layout>;   // how input data sits in memory (inputs name theirs)
     inputs: Param[];
-    output: { reg: string; type: string; note?: string };
+    output?: { reg: string; type: string; note?: string };   // none: the function only writes memory
     changes: string[];                  // registers it may change, besides the output
     reads: string[];                    // memory it may read (input names)
     writes: string[];                   // memory it may write
@@ -75,7 +77,7 @@ export function units(d: Declaration): Declaration[] {
     for (const [v, x] of Object.entries(d.variants ?? {})) {
         out.push({
             ...d, name: `${d.name}.${v}`, base: d.name, variant: v, summary: x.summary, owner: 'ts',
-            layouts: x.layouts ?? d.layouts, inputs: x.inputs ?? d.inputs, changes: x.changes ?? d.changes,
+            layouts: x.layouts ?? d.layouts, inputs: x.inputs ?? d.inputs, changes: x.changes ?? d.changes, writes: x.writes ?? d.writes,
             limits: x.limits ?? d.limits, accuracy: x.accuracy, needs: x.needs, variants: undefined,
             levels: { ts: x.levels.ts ?? NO_LEVEL, c: x.levels.c ?? NO_LEVEL, asm: x.levels.asm ?? NO_LEVEL },
         });

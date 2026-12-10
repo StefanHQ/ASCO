@@ -1,0 +1,177 @@
+{
+  "name": "mem_copy",
+  "summary": "Copies len bytes from src to dst.",
+  "owner": "ts",
+  "path": "fast",
+  "bench": "call",
+  "inputs": [
+    {
+      "name": "src",
+      "reg": "a0",
+      "type": "const u8*",
+      "note": "even address"
+    },
+    {
+      "name": "dst",
+      "reg": "a1",
+      "type": "u8*",
+      "note": "even address; src and dst do not overlap"
+    },
+    {
+      "name": "len",
+      "reg": "d0",
+      "type": "u16",
+      "note": "bytes, even, 0..65534 (low word)"
+    }
+  ],
+  "changes": [
+    "d0",
+    "d1",
+    "d2",
+    "a0",
+    "a1"
+  ],
+  "reads": [
+    "src: len bytes"
+  ],
+  "writes": [
+    "dst: len bytes"
+  ],
+  "limits": [
+    "src and dst even, not overlapping",
+    "len even, 0..65534"
+  ],
+  "levels": {
+    "ts": {
+      "file": "amigo/src/lib/mem.ts",
+      "symbol": "memCopy",
+      "scope": [
+        "memCopy"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/lib/twins.ts",
+        "note": "the registers in by name; works on a byte copy of chip RAM at the same addresses"
+      }
+    },
+    "c": {
+      "file": "amigo/c/mem_copy.c",
+      "symbol": "mem_copy",
+      "scope": [
+        "mem_copy"
+      ],
+      "state": "empty"
+    },
+    "asm": {
+      "file": "amigo/asm/lib/mem.s",
+      "symbol": "mem_copy",
+      "scope": [
+        "mem_copy"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers, as they are"
+      },
+      "verified": {
+        "owner": "9b482a7c",
+        "self": "1a4f6842",
+        "date": "2026-12-10"
+      }
+    }
+  },
+  "variants": {
+    "movem": {
+      "summary": "movem pairs of 48 bytes.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/mem.ts",
+          "symbol": "memCopy",
+          "scope": [
+            "memCopy"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/mem.s",
+          "symbol": "mem_copy_mv",
+          "scope": [
+            "mem_copy_mv"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; d3-d7 and a2-a6 are used but saved on the stack"
+          },
+          "verified": {
+            "owner": "9b482a7c",
+            "self": "5c3c580e",
+            "date": "2026-12-10"
+          }
+        }
+      }
+    },
+    "blitter": {
+      "summary": "The blitter copies (D = A), rows of 64 words; the call waits until it is done.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [
+        {
+          "name": "blitter",
+          "short": "blitter",
+          "note": "the blitter is busy for the length of the copy; mem_copy_btgo starts it and returns (the CPU part)"
+        }
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/mem.ts",
+          "symbol": "memCopy",
+          "scope": [
+            "memCopy"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/mem.s",
+          "symbol": "mem_copy_bt",
+          "scope": [
+            "mem_copy_bt",
+            "mem_copy_btgo"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; custom registers by absolute address"
+          },
+          "verified": {
+            "owner": "9b482a7c",
+            "self": "0edaa32c",
+            "date": "2026-12-10"
+          }
+        }
+      },
+      "limits": [
+        "src and dst even, not overlapping",
+        "len even, 0..65534",
+        "dst (and src) in chip RAM",
+        "blitter DMA on; the blitter is free or busy with a blit that ends"
+      ]
+    }
+  }
+}

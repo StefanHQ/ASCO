@@ -16,6 +16,9 @@ import type { Layout } from '../../amigo/src/layout';
 import type { EmuWindow } from '../../amigo/src/vamigahook';
 import { CASES } from './cases';
 import { scopeOf, hashScope } from '../../amigo/src/scope';
+import { runCalls, heapStart, CALL_ROOM, RECORD, CALL_REGS, type CallCase } from '../../amigo/src/benchcall';
+import { CALL_TWINS } from '../../amigo/src/lib/twins';
+import { CALL_CASES, type CallPlan } from './callcases';
 
 // --- declarations and sources (bundled as text) -------------------------------------
 const raw = (g: Record<string, unknown>) => g as Record<string, string>;
@@ -36,7 +39,9 @@ export function code(d: Declaration, level: Level): string {
 }
 
 /** Functions the compare can run: in the bench, with a TS adapter, test inputs and a track layout. */
-export const canCompare = (d: Declaration) => d.name in BENCH_FUNCS && d.name in ADAPTERS && (d.base ?? d.name) in CASES && !!d.layouts?.track;
+export const canCompare = (d: Declaration) => d.bench === 'call'
+    ? d.name in BENCH_FUNCS && d.name in CALL_TWINS && (d.base ?? d.name) in CALL_CASES
+    : d.name in BENCH_FUNCS && d.name in ADAPTERS && (d.base ?? d.name) in CASES && !!d.layouts?.track;
 
 // --- owner, stale, pinned: from the recorded stamps and the code's hashes ---------------
 /** The hash of a level's code (its scope) as the page has it now. */
@@ -67,7 +72,8 @@ export function stampCommand(d: Declaration, level: Level): string | null {
 export const RANDOM_CASES = 2000;
 /** The levels that run on the Amiga and are compared with the TS twin. */
 export const AMIGA_LEVELS: readonly AmigaLevel[] = ['asm', 'c'];
-export interface Diff { n: number; c: BenchCase; ts: number; got: number; }
+/** A case whose result differs: what went in, the TS twin's result, the level's. */
+export interface Diff { n: number; input: string; ts: string; got: string; }
 /** The declaration check: what a level did besides returning results. */
 export interface DeclCheck {
     changed: string[];          // registers a call changed (the output register too)
@@ -189,7 +195,7 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
                 const ts = (adapter(layouts, i => E.read16(at + i * 2), c.t) << 16) >> 16;
                 total++;
                 if (ts === b.results[j]) equal++;
-                else if (diffs.length < 10) diffs.push({ n: total, c, ts, got: b.results[j] });
+                else if (diffs.length < 10) diffs.push({ n: total, input: `t ${c.t} · ` + c.keys.map(k => `(${k.t}, ${k.v}, ${k.ease})`).join(' '), ts: hex(ts), got: hex(b.results[j]) });
                 if (vs) {
                     const err = set.err(set.ref(c), b.results[j]);
                     vs.compared++;
@@ -203,7 +209,7 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
     check(set.edges());
     const rnd = check(set.random(seed, RANDOM_CASES));
     const changed = REG_NAMES.filter((_, i) => changedBits & (1 << i));
-    const allowed = new Set([d.output.reg, ...d.changes]);
+    const allowed = new Set([d.output?.reg ?? '', ...d.changes]);
     const undeclared = changed.filter(r => !allowed.has(r));
     const decl: DeclCheck = {
         changed, undeclared, unused: d.changes.filter(r => !changed.includes(r as typeof REG_NAMES[number])),
@@ -219,11 +225,112 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
         avgPct: pct(rnd.clocks, rnd.calls),
     };
 }
+const hex = (v: number) => `${v} $${(v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')}`;
+const hexAddr = (v: number) => '$' + v.toString(16).toUpperCase().padStart(6, '0');
+
+// --- compare, call mode (the library) -----------------------------------------------------
+/** The most a batch may process: one batch must end inside one frame. */
+const WORK_MAX = 6144;
+/** Splits plans into batches that fit in memory and in a frame. */
+function callBatches(plans: CallPlan[]): CallPlan[][] {
+    const list: CallPlan[][] = [];
+    let cur: CallPlan[] = [], heap = 0, work = 0;
+    const fits = (p: CallPlan) => 144 + (cur.length + 1) * RECORD + heap + p.heap + 16 <= CALL_ROOM && work + p.work <= WORK_MAX && cur.length < BATCH_MAX;
+    for (const p of plans) {
+        if (cur.length && !fits(p)) { list.push(cur); cur = []; heap = 0; work = 0; }
+        cur.push(p); heap += p.heap + 16; work += p.work;
+    }
+    if (cur.length) list.push(cur);
+    return list;
+}
+/**
+ * The cases of a batch at their addresses (16 free bytes after each case's memory: an overrun shows).
+ * records: how many records the batch has (more than the plans when one case is called many times).
+ */
+function place(plans: CallPlan[], records = plans.length): CallCase[] {
+    let at = heapStart(records);
+    return plans.map(p => { const c = p.build(at); at += (p.heap + 16 + 1) & ~1; return c; });
+}
+
+function compareCall(d: Declaration, level: AmigaLevel, seed: number): LevelResult {
+    if (level !== 'asm') throw new Error('call mode: asm level only');
+    const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), twin = CALL_TWINS[d.name], set = CALL_CASES[d.base ?? d.name];
+    const outMask = d.output ? (d.output.type.endsWith('16') ? 0xFFFF : d.output.type.endsWith('8') ? 0xFF : 0xFFFFFFFF) : 0;
+    const outIdx = d.output ? CALL_REGS.indexOf(d.output.reg as typeof CALL_REGS[number]) : -1;
+    const net = (() => {
+        const c = set.costs()[0].c, many = (n: number) => { const cs = place([c], n); return Array.from({ length: n }, () => cs[0]); };
+        const full = runCalls(E, step, many(BATCH_MAX), d.name, { dry: true }).clocks;
+        const small = runCalls(E, step, many(10), d.name, { dry: true }).clocks;
+        const perCall = (full - small) / (BATCH_MAX - 10), fixed = small - perCall * 10;
+        return (clocks: number, calls: number) => clocks - fixed - perCall * calls;
+    })();
+    const pct = (clocks: number, calls: number) => clocks / calls / FRAME_CLOCKS * 100;
+
+    const diffs: Diff[] = [];
+    let total = 0, equal = 0, changedBits = 0, inputDiffs = 0, stackBad = 0;
+    const writes: DeclCheck['writes'] = [];
+    /** Runs plans in batches and checks every case; returns the net clocks and calls. */
+    const check = (plans: CallPlan[]) => {
+        let clocks = 0, calls = 0;
+        for (const part of callBatches(plans)) {
+            const cases = place(part);
+            const a = runCalls(E, step, cases, d.name, { pattern: 0, check: true });
+            const b = runCalls(E, step, cases, d.name, { pattern: 1 });
+            clocks += net(a.clocks, cases.length); calls += cases.length;
+            for (const w of a.writes) if (writes.length < 8 && !writes.some(x => x.addr === w.addr)) writes.push(w);
+            // the TS twin, on a byte copy of the memory as the cases set it up
+            const mem = new Uint8Array(a.mem.length);
+            for (const c of cases) for (const blk of c.init) mem.set(blk.bytes, blk.addr);
+            cases.forEach((c, i) => {
+                a.regsIn[i].forEach((v, r) => { if (v !== a.regsOut[i][r]) changedBits |= 1 << r; });
+                if (!a.stackOk[i]) stackBad++;
+                const out = twin(mem, c.regs);
+                let bad = '';
+                if (outIdx >= 0 && ((a.regsOut[i][outIdx] & outMask) >>> 0) !== ((out ?? 0) & outMask) >>> 0)
+                    bad = `${d.output!.reg} ${hex(out ?? 0)} / ${hex(a.regsOut[i][outIdx])}`;
+                for (const o of c.out) for (let k = 0; k < o.len && !bad; k++)
+                    if (mem[o.addr + k] !== a.mem[o.addr + k]) bad = `byte ${k} at ${hexAddr(o.addr + k)}: $${mem[o.addr + k].toString(16)} / $${a.mem[o.addr + k].toString(16)}`;
+                // the same outputs with the other pattern in the other registers
+                const same = (outIdx < 0 || ((a.regsOut[i][outIdx] ^ b.regsOut[i][outIdx]) & outMask) === 0)
+                    && c.out.every(o => a.mem.subarray(o.addr, o.addr + o.len).every((v, k) => v === b.mem[o.addr + k]));
+                if (!same) inputDiffs++;
+                total++;
+                if (!bad) equal++;
+                else if (diffs.length < 10) {
+                    const [ts, got] = bad.includes(' / ') ? [bad.split(' / ')[0], bad.split(' / ')[1]] : [bad, ''];
+                    diffs.push({ n: total, input: part[i].label, ts, got });
+                }
+            });
+        }
+        return { clocks, calls };
+    };
+    check(set.edges());
+    const rnd = check(set.random(seed, RANDOM_CASES));
+    const changed = REG_NAMES.filter((_, i) => changedBits & (1 << i));
+    const allowed = new Set([d.output?.reg ?? '', ...d.changes]);
+    const undeclared: string[] = changed.filter(r => !allowed.has(r));
+    if (stackBad) undeclared.push(`sp (${stackBad} cases)`);
+    const decl: DeclCheck = {
+        changed, undeclared, unused: d.changes.filter(r => !changed.includes(r as typeof REG_NAMES[number])),
+        inputDiffs, writes, ok: !undeclared.length && !inputDiffs && !writes.length,
+    };
+    const costs = set.costs().map(cc => {
+        const cs = place([cc.c], cc.count);
+        const fn = cc.cpu && (d.name + ':go') in BENCH_FUNCS ? d.name + ':go' : d.name;
+        return pct(net(runCalls(E, step, Array.from({ length: cc.count }, () => cs[0]), fn).clocks, cc.count), cc.count);
+    });
+    const vsExact: VsExact | undefined = d.base && d.accuracy
+        ? { compared: total, differ: total - equal, maxErr: total === equal ? 0 : 1, limit: d.accuracy.max, ok: total === equal } : undefined;
+    return { total, equal, diffs, skipped: 0, vsExact, decl, costs, avgPct: pct(rnd.clocks, rnd.calls) };
+}
+
 /** Compares every level that has code (not the owner's own level, not an empty one). */
 function compare(d: Declaration, seed: number): Result {
     const levels: Result['levels'] = {};
-    for (const l of AMIGA_LEVELS) if (d.levels[l].state !== 'empty') levels[l] = compareLevel(d, l, seed);
-    return { name: d.name, seed, costNames: CASES[d.base ?? d.name].costs().map(c => c.name), levels };
+    for (const l of AMIGA_LEVELS) if (d.levels[l].state !== 'empty')
+        levels[l] = d.bench === 'call' ? compareCall(d, l, seed) : compareLevel(d, l, seed);
+    const names = d.bench === 'call' ? CALL_CASES[d.base ?? d.name].costs().map(c => c.name) : CASES[d.base ?? d.name].costs().map(c => c.name);
+    return { name: d.name, seed, costNames: names, levels };
 }
 
 /** Runs the compare for the selected function and its variants (the page shows "running" first). */

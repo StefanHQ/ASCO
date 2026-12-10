@@ -10,8 +10,6 @@ export const TEST_NAME = '06-code-levels';
 
 const LEVEL_NAME: Record<Level, string> = { ts: 'TS', c: 'C', asm: 'asm' };
 const STATE_NAME = { empty: 'empty', ai: 'AI-made', hand: 'hand-made' } as const;
-const hex4 = (v: number) => '$' + (v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
-const EASES = ['linear', 'in', 'out', 'inOut', 'hold'];
 
 export function App() {
     useSyncExternalStore(Eng.subscribe, Eng.getVersion);
@@ -101,7 +99,9 @@ function Function({ d }: { d: Declaration }) {
                         <tr key={p.name}><th>in</th><td className="mono">{p.name}</td><td className="mono">{p.reg}</td><td className="mono">{p.type}</td>
                             <td>{p.layout && <>layout <span className="mono">{p.layout}</span> · </>}{p.note}</td></tr>
                     ))}
-                    <tr><th>out</th><td /><td className="mono">{d.output.reg}</td><td className="mono">{d.output.type}</td><td>{d.output.note}</td></tr>
+                    {d.output
+                        ? <tr><th>out</th><td /><td className="mono">{d.output.reg}</td><td className="mono">{d.output.type}</td><td>{d.output.note}</td></tr>
+                        : <tr><th>out</th><td colSpan={4} className="muted">memory only (see writes)</td></tr>}
                     <tr><th>changes</th><td colSpan={4} className="mono">{d.changes.join(' ') || 'nothing'}</td></tr>
                     <tr><th>reads</th><td colSpan={4} className="mono">{d.reads.join(', ') || 'nothing'}</td></tr>
                     <tr><th>writes</th><td colSpan={4} className="mono">{d.writes.join(', ') || 'nothing'}</td></tr>
@@ -205,11 +205,10 @@ function LevelBlock({ level, r }: { level: Level; r: Eng.LevelResult }) {
         {r.diffs.length > 0 && <>
             <div className="ph sec">First differences ({name})</div>
             <table className="diffs mono sel-text">
-                <thead><tr><th>case</th><th>t</th><th>TS</th><th>{name}</th><th>keys (t, value, ease)</th></tr></thead>
+                <thead><tr><th>case</th><th>TS</th><th>{name}</th><th>input</th></tr></thead>
                 <tbody>
                     {r.diffs.map(x => (
-                        <tr key={x.n}><td>{x.n}</td><td>{x.c.t}</td><td>{x.ts} {hex4(x.ts)}</td><td>{x.got} {hex4(x.got)}</td>
-                            <td>{x.c.keys.map(k => `(${k.t}, ${k.v}, ${EASES[k.ease]})`).join(' ')}</td></tr>
+                        <tr key={x.n}><td>{x.n}</td><td>{x.ts}</td><td>{x.got}</td><td>{x.input}</td></tr>
                     ))}
                 </tbody>
             </table>
