@@ -34,12 +34,15 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 ```
 amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/vamigahook.ts (emulator API types), host/host.s (boot block
               host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu),
-              prebuilt/ (host.adf + player.bin, built locally with vasm and committed: CI does not assemble)
-tests/        test pages: index.html = always the newest test (now 05-mod-music, React, in mod-music/),
-              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html. ui/tokens.css = design tokens
+              prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble)
+              decl/ (one declaration per function: its interface for the TS, C and asm levels; types in src/decl.ts),
+              asm/ (player.s, tween.s, bench.s = asm test runner), c/ (C level, stubs for now), src/bench.ts (runs bench batches),
+              tools/mkstubs.mjs (makes missing level files from the declarations, never overwrites)
+tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
+              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. ui/tokens.css = design tokens
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
-.github/      build.yml: amigo/prebuilt → public/, emulator → public/emu, tsc + vite build → site/tests/,
+.github/      build.yml: amigo/prebuilt → public/ (host.adf, player.bin, bench.bin), emulator → public/emu, tsc + vite build → site/tests/,
               Pages deploy on main
 public/       not in git: host.adf and emu/, copied into the build as they are
 ```
@@ -59,10 +62,11 @@ public/       not in git: host.adf and emu/, copied into the build as they are
 - TypeScript (strict) + Vite. `npm run build` = type check (`tsc`) + Vite build; a type error stops CI.
 - Every change: branch → PR (GitHub Actions builds it) → merge → GitHub Pages. PR builds are not
   deployed, so live checks happen after the merge.
-- Local: `npm install`, `npm run emu` (emulator → public/emu), `npm run dev`. Copy `amigo/prebuilt/host.adf` and `player.bin` into `public/`.
-- **asm changes:** vasm's source is no longer public, so CI can't build it. After changing `amigo/host/host.s` or `amigo/asm/player.s`, rebuild locally and commit the results to `amigo/prebuilt/`:
+- Local: `npm install`, `npm run emu` (emulator → public/emu), `npm run dev`. Copy `amigo/prebuilt/host.adf`, `player.bin` and `bench.bin` into `public/`.
+- **asm changes:** vasm's source is no longer public, so CI can't build it. After changing `amigo/host/host.s` or a file in `amigo/asm/` (`tween.s` is included by both `player.s` and `bench.s`), rebuild locally and commit the results to `amigo/prebuilt/`:
   `vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s && node amigo/tools/mkadf.mjs build/host.bin amigo/prebuilt/host.adf`
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/player.bin amigo/asm/player.s`
-- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`.
+  `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/bench.bin amigo/asm/bench.s`
+- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`.
 - When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).

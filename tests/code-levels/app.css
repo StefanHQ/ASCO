@@ -1,0 +1,78 @@
+/* Test 6, code levels: brute layout. functions | declaration + code | compare */
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); font: var(--font-size)/1.35 var(--ui); overflow: hidden;
+  -webkit-user-select: none; user-select: none; }
+input { -webkit-user-select: text; user-select: text; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--sel); outline-offset: 1px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.spacer { flex: 1; }
+
+.app { height: 100%; display: flex; flex-direction: column; }
+.toolbar { height: var(--bar-h); flex: none; display: flex; align-items: center; gap: var(--space-3);
+  padding: 0 var(--space-3); background: var(--panel); border-bottom: 1px solid var(--line); }
+.logo { font-weight: 600; color: var(--accent); letter-spacing: .06em; }
+.build { font-size: var(--font-small); color: var(--dim); }
+.work { flex: 1; min-height: 0; display: flex; }
+.panel { background: var(--panel); padding: var(--space-2) var(--space-3); overflow: auto; display: flex; flex-direction: column; }
+.outliner { width: var(--side-w); flex: none; border-right: 1px solid var(--line); }
+.fn { flex: 1; min-width: 0; background: var(--bg); }
+.compare { width: 400px; flex: none; border-left: 1px solid var(--line); }
+.ph { font-size: var(--font-small); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: var(--space-2); }
+.ph.sec { margin-top: var(--space-3); }
+.ph .file { text-transform: none; letter-spacing: 0; margin-left: var(--space-2); }
+.head { font-weight: 600; font-size: 15px; }
+.list { flex: 1; }
+.row { display: flex; justify-content: space-between; padding: 3px 6px; border-radius: 3px; cursor: pointer; }
+.row:hover { background: var(--raise); }
+.row.sel { background: var(--sel); color: #08111f; }
+.row.sel .muted { color: #08111f; }
+.btn { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 10px; cursor: pointer; }
+.btn:hover:not(:disabled) { background: var(--raise); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.run { background: var(--on); border-color: var(--on); color: #fff; }
+.field { background: var(--field-bg); border: 1px solid var(--line); border-radius: 3px; padding: 2px 5px; }
+.prop { display: flex; align-items: center; gap: var(--space-2); }
+.seed input { width: 64px; }
+
+/* the emulator page: it only has to run, there is no picture in this test */
+.emu { width: 100%; height: 60px; border: 0; opacity: 0; pointer-events: none; flex: none; }
+
+/* declaration */
+table { border-collapse: collapse; }
+.decl th { text-align: left; font-weight: 400; color: var(--muted); padding: 2px var(--space-3) 2px 0; vertical-align: top; white-space: nowrap; }
+.decl td { padding: 2px var(--space-3) 2px 0; vertical-align: top; }
+.decl, .code, .sel-text, .codehead { -webkit-user-select: text; user-select: text; }
+
+/* level tabs and code */
+.tabs { display: flex; gap: var(--space-1); margin-top: var(--space-3); border-bottom: 1px solid var(--line); }
+.tab { display: flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--line); border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0; padding: 5px 10px; cursor: pointer; color: var(--muted); }
+.tab.on { background: var(--panel-2); color: var(--fg); }
+.tabname { font-weight: 600; }
+.badge { font-size: var(--font-small); border: 1px solid var(--line); border-radius: 8px; padding: 0 6px; color: var(--muted); }
+.badge.owner { border-color: var(--accent); color: var(--accent); }
+.badge.empty { color: var(--dim); }
+.badge.ok { border-color: var(--ok); color: var(--ok); }
+.badge.stale { border-color: var(--key); color: var(--key); }
+.codehead { padding: var(--space-2) 0 2px; }
+.codenote { padding-bottom: 2px; }
+.code { flex: 1; min-height: 120px; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-3); overflow: auto; tab-size: 4;
+  background: var(--field-bg); border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; line-height: 1.45; }
+
+/* compare */
+.hint { color: var(--dim); padding: var(--space-1) 0; }
+.res { margin-top: var(--space-2); padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--line); font-weight: 600; }
+.res.ok { border-color: var(--ok); color: var(--ok); }
+.res.bad { border-color: var(--bad); color: var(--bad); }
+.costs td { padding: 2px var(--space-3) 2px 0; }
+.costs td:last-child { text-align: right; }
+.diffs { font-size: var(--font-small); }
+.diffs th, .diffs td { text-align: left; padding: 1px var(--space-2) 1px 0; vertical-align: top; }
+.diffs th { color: var(--muted); font-weight: 400; }
+
+.statusbar { flex: none; height: 26px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3);
+  background: var(--panel); border-top: 1px solid var(--line); font-size: var(--font-small); color: var(--muted); }
+.statusbar > span:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

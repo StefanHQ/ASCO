@@ -23,6 +23,8 @@ export const MAP = {
     COPPER_B:    0x07D000,
     PLAYER:      0x060000,  // asm player code (amigo/asm/player.s)
     PDATA:       0x062000,  // its scene: header, ease tables, images, key tracks
+    BENCH:       0x070000,  // asm test runner (amigo/asm/bench.s)
+    BDATA:       0x071000,  // its batch: header, cases, ease tables, key tracks
     BLIT_LIST:   0x07E000,  // CPU blit list read by the host
     HOST:        0x07F000,  // host code (host/host.s)
     STATUS:      0x07F800,  // status block written by the host

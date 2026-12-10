@@ -1,0 +1,153 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import * as Amigo from '../../amigo/src/amigo';
+import { LEVELS, type Declaration, type Level } from '../../amigo/src/decl';
+import * as Eng from './engine';
+
+declare const __BUILD_SHA__: string;
+declare const __BUILD_DATE__: string;
+export const TEST_NAME = '06-code-levels';
+
+const LEVEL_NAME: Record<Level, string> = { ts: 'TS', c: 'C', asm: 'asm' };
+const STATE_NAME = { empty: 'empty', ai: 'AI-made', hand: 'hand-made' } as const;
+const hex4 = (v: number) => '$' + (v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0');
+const EASES = ['linear', 'in', 'out', 'inOut', 'hold'];
+
+export function App() {
+    useSyncExternalStore(Eng.subscribe, Eng.getVersion);
+    const iframe = useRef<HTMLIFrameElement>(null);
+    useEffect(() => {
+        if (!iframe.current) return;
+        Amigo.boot(iframe.current, 'host.adf', Eng.setStatus)
+            .then(w => Eng.start(w))
+            .catch((e: Error) => { Eng.setStatus('ERROR ' + e.message); console.error(e); });
+    }, []);
+    const d = Eng.selected();
+    return (
+        <div className="app">
+            <header className="toolbar">
+                <span className="logo">ASCO</span>
+                <span className="spacer" />
+                <span className="build mono">{TEST_NAME} · {__BUILD_SHA__} · {__BUILD_DATE__}</span>
+            </header>
+            <main className="work">
+                <aside className="panel outliner">
+                    <div className="ph">Functions</div>
+                    <div className="list">
+                        {Eng.decls.map(x => (
+                            <div key={x.name} className={'row' + (x.name === Eng.ui.selected ? ' sel' : '')} onClick={() => Eng.select(x.name)}>
+                                <span className="mono">{x.name}</span>
+                                <span className="muted">{x.path} path</span>
+                            </div>
+                        ))}
+                    </div>
+                    <iframe ref={iframe} className="emu" title="vAmigaHook" />
+                </aside>
+                {d ? <><Function d={d} /><Compare d={d} /></> : <section className="panel fn">No declarations.</section>}
+            </main>
+            <footer className="statusbar">
+                <span>one function, its declaration and its levels · Run compare: the same inputs through the TS twin and the asm on the Amiga</span>
+                <span className="muted">emulator: {Eng.ui.status}</span>
+            </footer>
+        </div>
+    );
+}
+
+function Badges({ d, level }: { d: Declaration; level: Level }) {
+    const info = d.levels[level];
+    return <>
+        {d.owner === level && <span className="badge owner">owner</span>}
+        <span className={'badge ' + info.state}>{STATE_NAME[info.state]}</span>
+        {Eng.verified(d, level) && <span className="badge ok">verified</span>}
+        {info.stale && <span className="badge stale">stale</span>}
+    </>;
+}
+
+/** The declaration and the code of one level. */
+function Function({ d }: { d: Declaration }) {
+    const level = Eng.ui.level, info = d.levels[level];
+    return (
+        <section className="panel fn">
+            <div className="head mono">{d.name}</div>
+            <div className="muted">{d.summary}</div>
+
+            <div className="ph sec">Declaration <span className="muted file mono">amigo/decl/{d.name}.json</span></div>
+            <table className="decl">
+                <tbody>
+                    {d.inputs.map(p => (
+                        <tr key={p.name}><th>in</th><td className="mono">{p.name}</td><td className="mono">{p.reg}</td><td className="mono">{p.type}</td><td>{p.note}</td></tr>
+                    ))}
+                    <tr><th>out</th><td /><td className="mono">{d.output.reg}</td><td className="mono">{d.output.type}</td><td>{d.output.note}</td></tr>
+                    <tr><th>changes</th><td colSpan={4} className="mono">{d.changes.join(' ') || 'nothing'}</td></tr>
+                    <tr><th>reads</th><td colSpan={4} className="mono">{d.reads.join(', ') || 'nothing'}</td></tr>
+                    <tr><th>writes</th><td colSpan={4} className="mono">{d.writes.join(', ') || 'nothing'}</td></tr>
+                    {d.limits.map((l, i) => <tr key={i}><th>{i ? '' : 'limits'}</th><td colSpan={4}>{l}</td></tr>)}
+                    <tr><th>owner</th><td colSpan={4}>{LEVEL_NAME[d.owner]} · the other levels are derived from it</td></tr>
+                    <tr><th>path</th><td colSpan={4}>{d.path === 'fast' ? 'fast: TS → asm' : 'logic: TS → C → asm (gcc)'}</td></tr>
+                </tbody>
+            </table>
+
+            <div className="tabs">
+                {LEVELS.map(l => (
+                    <button key={l} className={'tab' + (l === level ? ' on' : '')} onClick={() => Eng.setLevel(l)}>
+                        <span className="tabname">{LEVEL_NAME[l]}</span><Badges d={d} level={l} />
+                    </button>
+                ))}
+            </div>
+            <div className="codehead">
+                <span className="mono">{info.file}</span>
+                <span className="muted"> · {info.scope.join(', ')} · read only</span>
+            </div>
+            {info.note && <div className="muted codenote">{info.note}</div>}
+            <pre className="code mono">{Eng.code(d, level)}</pre>
+        </section>
+    );
+}
+
+const pct = (v: number) => v.toFixed(3) + '%';
+
+/** Run compare, the result and the cost. */
+function Compare({ d }: { d: Declaration }) {
+    const r = Eng.ui.result && Eng.ui.result.name === d.name ? Eng.ui.result : null;
+    const can = Eng.canCompare(d);
+    return (
+        <aside className="panel compare">
+            <div className="ph">Compare · asm against {LEVEL_NAME[d.owner]}</div>
+            <div className="prop">
+                <button className="btn run" disabled={!Eng.ui.ready || Eng.ui.running || !can} onClick={() => Eng.runCompare()}>
+                    {Eng.ui.running ? 'Running…' : 'Run compare'}
+                </button>
+                <label className="muted seed">seed <input className="field mono" type="number" min={0} value={Eng.ui.seed}
+                    onChange={e => Eng.setSeed(e.target.valueAsNumber)} /></label>
+            </div>
+            <div className="hint">Fixed edge cases, then {Eng.RANDOM_CASES} random cases from the seed (1–8 keys, every ease, frames before, on, between and after the keys). C: empty, nothing to compare.</div>
+            {!can && <div className="hint">No test runner for this function yet.</div>}
+            {Eng.ui.error && <div className="res bad sel-text">ERROR {Eng.ui.error}</div>}
+            {r && <>
+                <div className={'res sel-text ' + (r.equal === r.total ? 'ok' : 'bad')}>
+                    {r.equal === r.total ? `identical: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
+                    <span className="muted"> · seed {r.seed}</span>
+                </div>
+                {r.diffs.length > 0 && <>
+                    <div className="ph sec">First differences</div>
+                    <table className="diffs mono sel-text">
+                        <thead><tr><th>case</th><th>t</th><th>TS</th><th>asm</th><th>keys (t, value, ease)</th></tr></thead>
+                        <tbody>
+                            {r.diffs.map(x => (
+                                <tr key={x.n}><td>{x.n}</td><td>{x.c.t}</td><td>{x.ts} {hex4(x.ts)}</td><td>{x.asm} {hex4(x.asm)}</td>
+                                    <td>{x.c.keys.map(k => `(${k.t}, ${k.v}, ${EASES[k.ease]})`).join(' ')}</td></tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </>}
+                <div className="ph sec">Cost of one call (asm)</div>
+                <table className="costs sel-text">
+                    <tbody>
+                        {r.costs.map(c => <tr key={c.name}><td>{c.name}</td><td className="mono">{pct(c.pct)}</td></tr>)}
+                        <tr><td>average of the random cases</td><td className="mono">{pct(r.avgPct)}</td></tr>
+                    </tbody>
+                </table>
+                <div className="hint">% of one A500 frame, per call (call and return included). Measured with all DMA off: the best case.</div>
+            </>}
+        </aside>
+    );
+}
