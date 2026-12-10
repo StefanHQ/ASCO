@@ -10,15 +10,17 @@ import type { VAmigaHook } from './vamigahook';
 export const MAX_PLANES = 5;
 export const planeAddrs = (planes: number): number[] => Array.from({ length: planes }, (_, p) => MAP.PF1 + p * PLANE_BYTES);
 
+/** Words each plane fetches per line: 20 for the 320 pixels, 21 when the playfield scrolls (one word early, scroller.ts). */
+export const LINE_WORDS = PIC_W / 16;
 /** Bitplane DMA: words fetched per frame (lores: one word per plane per 16 pixels of each of the 256 lines). */
-export const planeWords = (planes: number): number => planes * (PIC_W / 16) * PIC_H;
+export const planeWords = (planes: number, lineWords = LINE_WORDS): number => planes * lineWords * PIC_H;
 /** Share of the frame's bus slots the bitplanes take (227 slots a line, 313 lines). */
-export const busShare = (planes: number): number => planeWords(planes) / (227 * 313);
+export const busShare = (planes: number, lineWords = LINE_WORDS): number => planeWords(planes, lineWords) / (227 * 313);
 /**
  * Share of the CPU's bus slots (every other slot) that bitplane DMA can take: lores planes 1-4 fetch in slots the CPU
  * does not use; planes 5 and 6 fetch in the CPU's slots, so the CPU waits there when it wants the bus.
  */
-export const cpuShare = (planes: number): number => Math.max(0, planes - 4) * (PIC_W / 16) * PIC_H / (227 * 313 / 2);
+export const cpuShare = (planes: number, lineWords = LINE_WORDS): number => Math.max(0, planes - 4) * lineWords * PIC_H / (227 * 313 / 2);
 
 /** Writes a 320 x 256 picture (one colour index per pixel, 0 to 2^planes - 1) into the bitplanes and turns them on. */
 export function writePlayfield(E: VAmigaHook, chunky: Uint8Array, planes: number): void {
