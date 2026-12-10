@@ -221,3 +221,4 @@ select.field { padding: 2px 4px; }
 .dialog-lock { cursor: default; }
 .dialog { min-width: 340px; display: flex; flex-direction: column; gap: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
 .tracks.empty { height: 40px; }
+.btn.gap-after { margin-right: 8px; }
