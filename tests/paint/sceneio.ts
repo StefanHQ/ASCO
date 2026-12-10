@@ -6,6 +6,7 @@
  * The browser also keeps its own copy, so a reload does not lose the scene.
  * Without a project, Save downloads the scene file.
  */
+import { animCost, type KeysFile } from './pexport';
 import * as Eng from './engine';
 import * as Song from './song';
 import * as Pr from './project';
@@ -137,12 +138,21 @@ export async function setPicture(file: string | null, x = Eng.picture.x, y = Eng
         const planes = Math.max(1, Math.ceil(Math.log2(Math.max(2, d.palette.length, top + 1))));
         if (planes > MAX_PLANES) throw new Error(`its palette has ${d.palette.length} colours: at most 32`);
         const palette = Array.from({ length: 1 << planes }, (_, i) => d.palette[i] ?? 0);
-        Eng.setPicture(file, { w: d.w, h: d.h, px: d.px, palette, planes }, x, y);
-        sc.msg = ''; changed();
+        const pic: Eng.PictureData = { w: d.w, h: d.h, px: d.px, palette, planes };
+        // a layer export: its animation next to it
+        const kf = P.keysPath(file);
+        if (await Pr.exists(kf)) {
+            const k = JSON.parse(await Pr.readText(kf)) as KeysFile;
+            if (k.format !== 'asco-keys' || k.w !== d.w || k.h !== d.h) throw new Error(kf + ' does not belong to this picture: save the paint document again');
+            pic.keys = k; pic.anim = animCost({ ...pic, colours: 0 }, k);
+            if (!pic.anim.fits) say(`picture ${file}: its scroll buffer needs ${(pic.anim.lay.bytes / 1024).toFixed(1)} KB, at most 128`);
+        }
+        Eng.setPicture(file, pic, x, y);
+        if (!pic.anim || pic.anim.fits) { sc.msg = ''; changed(); }
     } catch (e) { Eng.setPicture(file, null, x, y); say('picture ' + file + ': ' + (e as Error).message); }
 }
 // the picture was exported again (a paint document saved): show the new one
-Pr.whenWritten(path => { if (path === Eng.picture.file) void setPicture(path); });
+Pr.whenWritten(path => { const f = Eng.picture.file; if (f && (path === f || path === P.keysPath(f))) void setPicture(f); });
 Pr.whenOpened(() => { if (Eng.picture.file && !Eng.picture.data) void setPicture(Eng.picture.file); });
 
 // --- actions ---

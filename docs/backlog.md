@@ -20,6 +20,7 @@ Closed issues move to **Done**.
 
 ### Paint
 - #68 Paint: state after the first pass, and what is left (slices D, E, F) · area:paint
+- #75 Paint: export the animation with the asset (levels per property) · area:paint
 
 ### Timeline and keys
 - #18 Timeline: cut / copy / paste keys

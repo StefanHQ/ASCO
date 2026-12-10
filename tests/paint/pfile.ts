@@ -40,6 +40,10 @@ export function parse(text: string): Doc {
         on: g.on === true, sizeBy: pick(g.sizeBy, ['percent', 'pixels'] as const, dg.sizeBy), percent: num(g.percent, dg.percent), w: num(g.w, dg.w), h: num(g.h, dg.h),
         resample: pick(g.resample, ['nearest', 'smooth'] as const, dg.resample), planes: pick(g.planes, [1, 2, 3, 4, 5] as const, dg.planes),
         from: num(g.from, dg.from), to: num(g.to, dg.to), dither: pick(g.dither, ['none', 'ordered', 'fs'] as const, dg.dither), frame: num(g.frame, 0),
+        unit: num(g.unit, 0), levels: (() => {
+            const l = (g.levels && typeof g.levels === 'object' ? g.levels : {}) as Partial<D.AnimLevels>, d = D.defaultLevels();
+            return { pos: pick(l.pos, ['scroll', 'off'] as const, d.pos), vis: pick(l.vis, ['switch', 'off'] as const, d.vis), sy: pick(l.sy, ['copper', 'off'] as const, d.sy), skew: pick(l.skew, ['copper', 'off'] as const, d.skew) };
+        })(),
     };
     return { colours, palette, layers, length: Math.max(1, Math.min(3000, num(j.length, 250))), nextId: Math.max(num(j.nextId, 1), ...layers.map(l => l.id + 1)), god };
 }

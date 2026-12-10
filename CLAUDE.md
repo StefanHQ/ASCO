@@ -34,7 +34,7 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 
 ## Repo layout
 ```
-amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/playfield.ts (a picture as the playfield, god mode only), src/vamigahook.ts (emulator API types), host/host.s (boot block
+amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/playfield.ts (a picture as the playfield, god mode only), src/scroller.ts (a picture scrolled, Y-scaled and skewed by the copper per line, god mode only; tools/checks/scroller-model.ts checks it on a model of the fetch), src/vamigahook.ts (emulator API types), host/host.s (boot block
               host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu),
               prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble;
               tween_num_c.bin + .lst: the C level compiled by gcc, included by bench.s)

@@ -13,7 +13,7 @@ import { ICON, Svg } from './Timeline';
 import { openMenu, type MenuItem } from './ContextMenu';
 import { LeftTabs, useProject } from './ProjectPanel';
 import * as Pr from './project';
-import { exportSize, chipBytes, slots } from './pexport';
+import { exportSize, chipBytes, slots, exportLayer, animPlan, animCost, buildExport, buildKeys, type AnimCost } from './pexport';
 
 export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
 const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined}><path d={d} /></svg>;
@@ -155,9 +155,44 @@ function DocSection() {
 }
 
 /** The god export: how the picture god mode uses is made from this document. */
+/** The animation's buffer and copper cost, made again only when the document changed. */
+let costVer = -1, cost: AnimCost | null = null;
+function layerCost(): AnimCost | null {
+    const l = exportLayer(P.st.doc);
+    if (!l) return null;
+    if (costVer !== P.getVersion() || !cost) { cost = animCost(buildExport(P.st.doc), buildKeys(P.st.doc, l)); costVer = P.getVersion(); }
+    return cost;
+}
+const LEVELS: { [K in keyof D.AnimLevels]: { v: D.AnimLevels[K]; label: string; tip: string }[] } = {
+    pos: [{ v: 'scroll', label: 'scroll', tip: 'Hardware scroll: plane pointers and fine scroll (BPLCON1), no drawing' }, { v: 'off', label: 'still', tip: 'Stays where it is at the export frame' }],
+    vis: [{ v: 'switch', label: 'switch', tip: 'The planes on and off (BPLCON0)' }, { v: 'off', label: 'still', tip: 'Stays as it is at the export frame' }],
+    sy: [{ v: 'copper', label: 'copper', tip: 'The copper sets the modulo per line: lines skip or repeat picture rows' }, { v: 'off', label: 'still', tip: 'Stays as it is at the export frame' }],
+    skew: [{ v: 'copper', label: 'copper', tip: 'The copper sets the scroll per line: each line starts at its own column' }, { v: 'off', label: 'still', tip: 'Stays as it is at the export frame' }],
+};
+function AnimLevelRows() {
+    const s = P.st, g = s.doc.god, l = exportLayer(s.doc)!, c = layerCost();
+    return (
+        <>
+            {animPlan(s.doc, l).filter(p => p.level ? p.keyed : p.warn).map(p => (
+                <div key={p.prop} className={'prop' + (p.warn ? ' warnline' : '')}>
+                    <span className="lbl">{p.prop}</span>
+                    {p.level
+                        ? <select className="field" value={g.levels[p.level]} title={p.how}
+                            onChange={e => P.setExport({ levels: { ...g.levels, [p.level!]: e.target.value } })}>
+                            {LEVELS[p.level].map(o => <option key={o.v} value={o.v} title={o.tip}>{o.label}</option>)}
+                        </select>
+                        : <span className="mono" title="The Amiga has no hardware for it: it stays as it is at the export frame">dropped</span>}
+                </div>))}
+            {c && <div className={'prop mono ' + (c.fits ? 'muted' : 'warnline')}
+                title={c.fits ? `Buffer: ${c.lay.rowBytes} bytes × ${c.lay.rows} rows × ${c.lay.planes} planes, blank columns either side for the scroll. Copper: busiest frame ${c.copperMax} instructions (average ${c.copperAvg.toFixed(0)}), about ${c.cpuMax.toFixed(2)} % of the CPU's frame. No sprite 7 (its fetch slot is used for the fine scroll).`
+                    : `Buffer too big: ${(c.lay.bytes / 1024).toFixed(1)} KB, at most 128 KB`}>
+                {(c.lay.bytes / 1024).toFixed(1)} KB · cop {c.copperMax} · {c.cpuMax.toFixed(2)}% CPU</div>}
+        </>
+    );
+}
 function GodExport() {
-    const s = P.st, g = s.doc.god, set = P.setExport;
-    const { w, h } = exportSize(g), sl = slots(g), kb = chipBytes(w, h, g.planes) / 1024;
+    const s = P.st, g = s.doc.god, set = P.setExport, layer = exportLayer(s.doc);
+    const { w, h } = exportSize(g, s.doc), sl = slots(g), kb = chipBytes(w, h, g.planes) / 1024;
     const out = s.file ? P.exportPath(s.file) : 'demo/img/' + s.name + '.png';
     return (
         <>
@@ -169,6 +204,14 @@ function GodExport() {
             </div>
             {g.on && <>
                 <div className="prop">
+                    <span className="lbl">export</span>
+                    <select className="field" value={layer ? layer.id : 0} title="The page flattened (a still picture), or one layer at its own size with its animation (picture + keys file)"
+                        onChange={e => set({ unit: +e.target.value })}>
+                        <option value={0}>page</option>
+                        {s.doc.layers.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+                    </select>
+                </div>
+                {!layer && <><div className="prop">
                     <span className="lbl">size</span>
                     <select className="field" value={g.sizeBy} title="Size as a percentage of the page, or in pixels" onChange={e => set({ sizeBy: e.target.value as 'percent' | 'pixels' })}>
                         <option value="percent">%</option><option value="pixels">px</option>
@@ -183,7 +226,7 @@ function GodExport() {
                     <select className="field" value={g.resample} title="Nearest: each pixel takes the one it lands on. Smooth: the average of the pixels it covers, then reduced again." onChange={e => set({ resample: e.target.value as 'nearest' | 'smooth' })}>
                         <option value="nearest">nearest</option><option value="smooth">smooth</option>
                     </select>
-                </div>
+                </div></>}
                 <div className="prop">
                     <span className="lbl">planes</span>
                     <select className="field" value={g.planes} title="Bitplanes: 2 to the power of this many colours. 5 planes takes CPU time during the display and shares colours 16-31 with the sprites."
@@ -205,8 +248,9 @@ function GodExport() {
                     <Num value={g.frame} set={v => set({ frame: v })} min={0} max={s.doc.length - 1} title="The frame of the document that is exported" />
                     <button className="btn" title="Export the frame shown now" onClick={() => set({ frame: s.time.t })}>Now</button>
                 </div>
-                <div className={'prop mono ' + (g.planes > 4 ? 'warnline' : 'muted')} title={g.planes > 4 ? 'The 5th plane takes CPU time during the display, and colours 16-31 are shared with the sprites' : `${g.planes} planes × ${Math.ceil(w / 16) * 2} bytes × ${h} lines`}>
-                    {kb.toFixed(1)} KB chip · {sl.to - sl.from + 1} colours</div>
+                {layer && <AnimLevelRows />}
+                {!layer && <div className={'prop mono ' + (g.planes > 4 ? 'warnline' : 'muted')} title={g.planes > 4 ? 'The 5th plane takes CPU time during the display, and colours 16-31 are shared with the sprites' : `${g.planes} planes × ${Math.ceil(w / 16) * 2} bytes × ${h} lines`}>
+                    {kb.toFixed(1)} KB chip · {sl.to - sl.from + 1} colours</div>}
             </>}
         </>
     );

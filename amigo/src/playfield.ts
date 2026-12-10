@@ -26,6 +26,12 @@ export function writePlayfield(E: VAmigaHook, chunky: Uint8Array, planes: number
     c2p(chip, chunky, PIC_W, PIC_H, planeAddrs(n), PIC_W / 8, 0, 0);
     E.pokeReg(REG.BPLCON0, (n << 12) | 0x200);
 }
+/** Writes a bitmap of any size (w a multiple of 8, one colour index per pixel) as `planes` bitplanes one after the other from `base`. */
+export function writePlanes(E: VAmigaHook, chunky: Uint8Array, w: number, h: number, planes: number, base: number): void {
+    const n = Math.max(1, Math.min(MAX_PLANES, planes)), planeBytes = w / 8 * h;
+    c2p(E.chip(), chunky, w, h, Array.from({ length: n }, (_, p) => base + p * planeBytes), w / 8, 0, 0);
+    E.pokeReg(REG.BPLCON0, (n << 12) | 0x200);
+}
 /** Back to the sprite screen's single empty plane. */
 export function clearPlayfield(E: VAmigaHook): void {
     E.chip().fill(0, MAP.PF1, MAP.PF1 + MAX_PLANES * PLANE_BYTES);

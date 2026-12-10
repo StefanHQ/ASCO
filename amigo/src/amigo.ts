@@ -19,6 +19,8 @@ export const MAP = {
     PF2:         0x020000,  // playfield 2 bitmap, 3 planes x 320x256
     SPRITES:     0x030000,  // sprite data
     BLANK_SPR:   0x03F000,  // empty sprite (two zero words)
+    COPPER_BIG_A: 0x040000, // long copper lists (per-line playfield writes), 8 KB each, double buffered
+    COPPER_BIG_B: 0x042000,
     COPPER_A:    0x07C000,  // copper list, double buffered
     COPPER_B:    0x07D000,
     PLAYER:      0x060000,  // asm player code (amigo/asm/player.s)
@@ -100,6 +102,10 @@ export class Copper {
     move(reg: number, value: number): this { this.words.push(reg & 0x1FE, value & 0xFFFF); return this; }
     move32(reg_h: number, value: number): this { return this.move(reg_h, value >>> 16).move(reg_h + 2, value); }
     wait(line: number): this { this.words.push(((line & 0xFF) << 8) | 0x07, 0xFFFE); return this; }
+    /** Waits for beam line `line` (PAL, 0-312) at horizontal position `h`. Lines past 255 need waitWrap() once before them. */
+    waitPos(line: number, h = 0x07): this { this.words.push(((line & 0xFF) << 8) | (h & 0xFE) | 1, 0xFFFE); return this; }
+    /** Waits for the end of line 255: after it, waits compare only the low 8 bits of the line (lines 256-312). */
+    waitWrap(): this { this.words.push(0xFFDF, 0xFFFE); return this; }
     waitBlitter(): this { this.words.push(0x0001, 0x7FFE); return this; }
     end(): this { this.words.push(0xFFFF, 0xFFFE); return this; }
 }

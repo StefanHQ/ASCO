@@ -10,7 +10,7 @@ import type { Doc, Layer, Colours } from './pdoc';
 import { decodePicture, encodeIndexedPng, type Picture } from './png';
 import * as F from './pfile';
 import * as Pr from './project';
-import { buildExport } from './pexport';
+import { buildExport, buildKeys, exportLayer } from './pexport';
 
 export type Tool = 'move' | 'rect' | 'lasso' | 'draw' | 'line' | 'eraser' | 'fill' | 'picker' | 'grab';
 /** `gap`: a little space after it in the toolbar; `dash`: its icon is drawn dashed. */
@@ -404,6 +404,8 @@ export async function saveFile(): Promise<void> {
     } catch (e) { st.msg = 'save: ' + (e as Error).message; }
     changed();
 }
+/** demo/img/<name>.keys.json: the animation of a layer export, next to its picture. */
+export const keysPath = (png: string): string => png.replace(/\.png$/, '.keys.json');
 /** demo/img/<name>.png for a document file proto/<name>.paint. */
 export const exportPath = (docFile: string): string => 'demo/img/' + docFile.slice(docFile.lastIndexOf('/') + 1).replace(/\.paint$/, '') + '.png';
 /**
@@ -412,11 +414,14 @@ export const exportPath = (docFile: string): string => 'demo/img/' + docFile.sli
  */
 async function writeExport(old: string | null): Promise<string> {
     if (!st.file) return '';
-    if (old && old !== st.file && await Pr.exists(exportPath(old))) await Pr.removeFile(exportPath(old));
+    if (old && old !== st.file) for (const f of [exportPath(old), keysPath(exportPath(old))]) if (await Pr.exists(f)) await Pr.removeFile(f);
     if (!st.doc.god.on) return '';
-    const e = buildExport(st.doc), path = exportPath(st.file);
+    const e = buildExport(st.doc), path = exportPath(st.file), keys = keysPath(path), l = exportLayer(st.doc);
     await Pr.writeFile(path, await encodeIndexedPng(e.w, e.h, e.px, e.palette));
-    return `${path} (${e.w} × ${e.h}, ${e.planes} planes)`;
+    // a layer export carries its animation next to it; a page export has none (an old keys file would be stale)
+    if (l) await Pr.writeFile(keys, JSON.stringify(buildKeys(st.doc, l), null, 1));
+    else if (await Pr.exists(keys)) await Pr.removeFile(keys);
+    return `${path}${l ? ' + keys' : ''} (${e.w} × ${e.h}, ${e.planes} planes)`;
 }
 /** Changes the god export settings (an undo step). */
 export function setExport(patch: Partial<D.ExportSettings>): void {

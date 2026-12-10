@@ -9,6 +9,8 @@
  * 0+1, 2+3, 4+5, 6+7 share colours (COLOR17-19, 21-23, 25-27, 29-31), so a
  * scene sprite belongs to a pair and takes one of its two channels.
  */
+import { scrollFrame, scrollChunky, SCROLL_BASE, type ScrollState } from '../../amigo/src/scroller';
+import { animState, type KeysFile, type AnimCost } from './pexport';
 import * as Amigo from '../../amigo/src/amigo';
 import type { EmuWindow } from '../../amigo/src/amigo';
 import * as Spr from '../../amigo/src/sprites';
@@ -233,7 +235,9 @@ const IMG_WORDS = new Map<ImgName, number[]>((Object.keys(IMAGES) as ImgName[]).
 /** The scene at time t (hot edits included), as Amigo's sprite frame. The picture only in god mode (it has no asm twin yet). */
 function frameAt(): Spr.SpriteFrame {
     const pic = !mode.asm && picture.data;
+    const scroll = pic && pic.anim?.fits ? scrollFrame(pic.anim.lay, SCROLL_BASE, pictureState(pic)) : null;
     return {
+        ...(scroll ?? {}),
         sprites: scene.sprites.map(s => { const p = shown(s.pos); return { ch: channelOf(s), x: p.x, y: p.y, words: IMG_WORDS.get(shown(s.img))! }; }),
         pairColours: scene.pairColours.map(cs => cs.map(tr => shown(tr))),
         planes: pic ? pic.planes : 1,
@@ -242,9 +246,18 @@ function frameAt(): Spr.SpriteFrame {
 }
 
 // --- the picture: an exported picture as the playfield, behind the sprites (god mode) -----------------
-export interface PictureData { w: number; h: number; px: Uint8Array; palette: number[]; planes: number; }
+export interface PictureData {
+    w: number; h: number; px: Uint8Array; palette: number[]; planes: number;
+    /** A layer export's animation (its keys file) and the buffer and copper cost it needs; the picture's x, y move it as a whole. */
+    keys?: KeysFile; anim?: AnimCost;
+}
 /** file: its file in the project (demo/img/...); x, y: where its top left sits on the screen; data: its pixels, once read. */
 export const picture = { file: null as string | null, x: 0, y: 0, data: null as PictureData | null };
+/** An animated picture's state at the current frame: its keys (holding the last value), moved by the picture's x, y. */
+export function pictureState(d: PictureData): ScrollState {
+    const s = animState(d.keys!, Math.min(time.t, d.keys!.length - 1));
+    return { ...s, x: s.x + picture.x, y: s.y + picture.y };
+}
 /** The picture placed on the 320 x 256 screen (colour 0 around it). */
 function screenPixels(d: PictureData): Uint8Array {
     const out = new Uint8Array(Amigo.PIC_W * Amigo.PIC_H);
@@ -255,7 +268,11 @@ function screenPixels(d: PictureData): Uint8Array {
 /** Writes the picture's bitplanes into chip RAM (or the empty plane without one). Not in asm mode: the player owns the screen there. */
 function applyPicture(): void { if (W && loop?.ready && !mode.asm) writePicture(W.vAmigaHook); }
 function writePicture(E: Amigo.VAmigaHook): void {
-    if (picture.data) PF.writePlayfield(E, screenPixels(picture.data), picture.data.planes); else PF.clearPlayfield(E);
+    const d = picture.data;
+    if (d?.anim) {
+        if (!d.anim.fits) { PF.clearPlayfield(E); return; }
+        PF.writePlanes(E, scrollChunky(d.anim.lay, d.px), d.anim.lay.rowBytes * 8, d.anim.lay.rows, d.planes, SCROLL_BASE);
+    } else if (d) PF.writePlayfield(E, screenPixels(d), d.planes); else PF.clearPlayfield(E);
 }
 /** Sets the scene's picture (null: none). `data` is its pixels as read from the file (null: not read). */
 export function setPicture(file: string | null, data: PictureData | null, x = picture.x, y = picture.y): void {
@@ -265,7 +282,8 @@ export function setPicture(file: string | null, data: PictureData | null, x = pi
 export function setPicturePos(x: number, y: number): void {
     if (locked() || (x === picture.x && y === picture.y)) return;
     picture.x = Math.round(x); picture.y = Math.round(y);
-    applyPicture(); refresh();
+    if (!picture.data?.anim) applyPicture();                  // an animated picture moves by its copper list: the buffer stays
+    refresh();
 }
 
 /** God mode: write frame t, let the emulator draw it, write it again for the frame after. */
@@ -330,7 +348,8 @@ export async function setAsm(on: boolean): Promise<void> {
     if (on) {
         if (!playerCode) playerCode = new Uint8Array(await (await fetch('player.bin')).arrayBuffer());
         hot.clear();
-        PF.clearPlayfield(E);                                  // the player draws its own screen
+        Spr.writeSpriteFrame(E, { ...frameAt(), top: undefined, lines: undefined }); // a list with the plain fetch and scroll
+        PF.clearPlayfield(E); Spr.plainFetch(E);               // the player draws its own screen
         Player.loadPlayer(E, playerCode);
         Player.writePlayerScene(E, playerScene(), true);
         mode.asm = true; mode.compare = '';

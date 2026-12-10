@@ -3,6 +3,8 @@
  * inspector, the sketch document picker beside the Sketch switch, and the question
  * asked before unsaved changes would be lost.
  */
+import { copperCount, type KeysFile } from './pexport';
+import { scrollFrame, SCROLL_BASE } from '../../amigo/src/scroller';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import * as S from './sceneio';
 import * as P from './pstore';
@@ -79,8 +81,9 @@ export function PicturePanel() {
                     <Num value={p.x} set={v => Eng.setPicturePos(v, p.y)} title="X of the picture's top left on the screen" />
                     <Num value={p.y} set={v => Eng.setPicturePos(p.x, v)} title="Y of the picture's top left on the screen" /></div>
                 {d && <>
-                    <div className="prop mono muted" title={`${d.planes} planes × 40 bytes × 256 lines: the whole screen, as the hardware fetches it`}>
-                        {d.w}×{d.h} · {d.planes} planes · {(chipBytes(320, 256, d.planes) / 1024).toFixed(1)} KB chip</div>
+                    {!d.anim && <div className="prop mono muted" title={`${d.planes} planes × 40 bytes × 256 lines: the whole screen, as the hardware fetches it`}>
+                        {d.w}×{d.h} · {d.planes} planes · {(chipBytes(320, 256, d.planes) / 1024).toFixed(1)} KB chip</div>}
+                    {d.anim && d.keys && <AnimRows d={d} />}
                     <div className={'prop mono ' + (d.planes > 4 ? 'warnline' : 'muted')}
                         title={d.planes > 4 ? 'The 5th plane fetches in the CPU\'s bus slots: the CPU waits there when it wants the bus. Colours 16-31 are the sprites\' (the sprites win).' : 'Lores planes 1-4 fetch in slots the CPU does not use'}>
                         DMA {pct(busShare(d.planes))} of the bus · CPU {pct(cpuShare(d.planes))}</div>
@@ -88,6 +91,22 @@ export function PicturePanel() {
                 {!d && <div className="prop warnline">{S.sc.msg || 'not read'}</div>}
             </>}
         </aside>
+    );
+}
+
+/** An animated picture (a layer export with its keys): what plays, the buffer, the copper cost now and at its busiest. */
+function AnimRows({ d }: { d: Eng.PictureData }) {
+    const a = d.anim!, k = d.keys!, played = (Object.keys(k.keys) as (keyof KeysFile['keys'])[]).map(p => ({ pos: 'pos', vis: 'visible', sy: 'scale Y', skew: 'skew' })[p]);
+    const now = a.fits ? copperCount(scrollFrame(a.lay, SCROLL_BASE, Eng.pictureState(d))) : 0;
+    return (
+        <>
+            <div className="prop mono muted" title={`Played from ${Eng.picture.file?.replace(/\.png$/, '.keys.json')}: ${played.join(', ') || 'nothing keyed'}${k.dropped.length ? '. Dropped in the export: ' + k.dropped.join(', ') : ''}. Pos moves it as a whole.`}>
+                keys · {played.join(' · ') || 'none'}</div>
+            <div className={'prop mono ' + (a.fits ? 'muted' : 'warnline')} title={`Buffer: ${a.lay.rowBytes} bytes × ${a.lay.rows} rows × ${d.planes} planes, blank columns either side for the scroll`}>
+                {d.w}×{d.h} · {d.planes} planes · {(a.lay.bytes / 1024).toFixed(1)} KB chip</div>
+            <div className="prop mono warnline" title={`Copper instructions for the playfield this frame (busiest frame ${a.copperMax}), about 0.35 % of the CPU's frame per 100. The fine scroll fetches one word early: that slot is sprite 7's, so sprite 7 is gone.`}>
+                cop {now} · {(now * 0.0035).toFixed(2)} % CPU · no spr 7</div>
+        </>
     );
 }
 

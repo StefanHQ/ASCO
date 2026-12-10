@@ -13,7 +13,7 @@
 import { useEffect, useRef } from 'react';
 import * as P from './pstore';
 import * as D from './pdoc';
-import { buildExport } from './pexport';
+import { buildExport, buildKeys, exportLayer, animState, amigaView, type Exported } from './pexport';
 
 /** A piece as a small canvas in the palette's colours, kept until the piece or the palette changes. */
 const pieceCache = new WeakMap<D.Piece, { pal: number[]; cv: HTMLCanvasElement }>();
@@ -29,15 +29,19 @@ function pieceCanvas(p: D.Piece, pal: number[]): HTMLCanvasElement {
 }
 
 /** The god export as a canvas, made again only when the document changed. */
-let expVer = -1, expCv: HTMLCanvasElement | null = null;
+let expKey = '', expPic: Exported | null = null, expCv: HTMLCanvasElement | null = null;
+/** A layer export shows the whole screen as the Amiga plays it at the frame shown: its converted keys, the rest still. */
 function exportCanvas(): HTMLCanvasElement {
-    if (expCv && expVer === P.getVersion()) return expCv;
-    const e = buildExport(P.st.doc), cv = document.createElement('canvas');
-    cv.width = e.w; cv.height = e.h;
-    const ctx = cv.getContext('2d')!, img = ctx.createImageData(e.w, e.h), out = new Uint32Array(img.data.buffer), rgb = e.palette.map(D.rgba);
-    for (let i = 0; i < e.px.length; i++) out[i] = rgb[e.px[i]];
+    const ver = P.getVersion(), l = exportLayer(P.st.doc), key = ver + ':' + (l ? P.st.time.t : '');
+    if (expCv && expKey === key) return expCv;
+    if (!expPic || !expKey.startsWith(ver + ':')) expPic = buildExport(P.st.doc);
+    const e = expPic, px = l ? amigaView(e, animState(buildKeys(P.st.doc, l), P.st.time.t)) : e.px;
+    const w = l ? D.DOC_W : e.w, h = l ? D.DOC_H : e.h, cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d')!, img = ctx.createImageData(w, h), out = new Uint32Array(img.data.buffer), rgb = e.palette.map(D.rgba);
+    for (let i = 0; i < px.length; i++) out[i] = rgb[px[i]];
     ctx.putImageData(img, 0, 0);
-    expVer = P.getVersion(); expCv = cv;
+    expKey = key; expCv = cv;
     return cv;
 }
 
