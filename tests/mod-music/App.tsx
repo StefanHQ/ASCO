@@ -32,7 +32,8 @@ export function App() {
         // K keys the selected sprite's changes (see Eng.keySelected)
         const onKey = (e: KeyboardEvent) => {
             const t = e.target as HTMLElement;
-            if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) || e.altKey) return;
+            if (e.ctrlKey || e.metaKey) { if (e.key.toLowerCase() === 'z') { Eng.undoSongEdit(); e.preventDefault(); } return; }   // song edits (pattern, volume curve)
             if (e.key === 'k' || e.key === 'K') Eng.keySelected();
         };
         window.addEventListener('keydown', onKey);
@@ -53,7 +54,9 @@ export function App() {
             </main>
             <Timeline />
             <footer className="statusbar">
-                <span>click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key · tracks: double-click adds a key, drag retimes, Del deletes, right-click for easing</span>
+                <span>{Eng.ui.songSel
+                    ? 'song, while paused · pattern: click a cell, type notes (Z S X D C… / Q 2 W 3 E…) and hex digits, arrows move, Del clears · tall tracks: drag in a channel to draw its volume, right-click a point to remove it · Ctrl+Z undoes'
+                    : 'click a sprite to select it (again: the one below), drag to move (Shift: 8 px grid), K sets a key · tracks: double-click adds a key, drag retimes, Del deletes, right-click for easing'}</span>
                 <span className="muted">{Eng.ui.status}</span>
             </footer>
             <footer className="infobar mono"><InfoLine /></footer>

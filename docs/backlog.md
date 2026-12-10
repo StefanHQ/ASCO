@@ -14,9 +14,8 @@ Closed issues move to **Done**.
 - #46 Music: asm mode with LSP · area:music, area:asm
 - #47 Music: song control track and triggers · area:music
 - #48 Music: sample trigger mode · area:music, type:nice-to-have
-- #49 Music: channel volume as a curve in the timeline · area:music, type:nice-to-have
+- #49 Music: master volume (the volume curve itself is done: PRs #53, #55) · area:music, type:nice-to-have
 - #50 Music: collapsed MOD track as an overview · area:music, type:nice-to-have
-- #51 Music: edit the song data in the inspector only · area:music, type:idea
 
 ### Timeline and keys
 - #18 Timeline: cut / copy / paste keys
@@ -37,3 +36,5 @@ Closed issues move to **Done**.
 
 ## Done
 - Music: mute and sound while scrubbing (PR #33)
+- #51 Music: edit the song data in the inspector (PR #54: pattern editing, Save MOD)
+- Music: tall MOD tracks with waveform, volume curve and effects (PR #53); volume curve drawn in the timeline (PR #55)

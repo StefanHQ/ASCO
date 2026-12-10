@@ -5,7 +5,7 @@
  * plays, restarted when the two drift apart (the emulator's frame clock and the
  * audio clock are not the same clock). Plain TypeScript, no React.
  */
-import { parseMod, renderMod, visitAt, encodeMod, PAULA_PAL, type Mod, type Render, type Cell } from '../../amigo/src/mod';
+import { parseMod, renderMod, visitAt, encodeMod, rescanVolumes, PAULA_PAL, type Mod, type Render, type Cell } from '../../amigo/src/mod';
 import defaultUrl from './elysium.mod?url';
 
 export const FPS = 50;
@@ -91,6 +91,11 @@ export function setCell(pattern: number, index: number, cell: Cell): void {
     song.dirty = true; pending = true;
     clearTimeout(later);
     later = window.setTimeout(flush, 250);
+}
+
+/** After a volume edit: the volume curves at once (the sound and the waveforms follow with the next render). */
+export function refreshVolumes(): void {
+    if (song.mod && song.render) rescanVolumes(song.mod, song.render);
 }
 
 /** The song as a MOD file (the loaded file with today's pattern data). */

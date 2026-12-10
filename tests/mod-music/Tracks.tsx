@@ -5,6 +5,9 @@
  * the channel's next note). Tall mode makes the MOD tracks four rows high: notes on
  * top, the channel's waveform with its volume curve in the middle, effects below.
  * Collapsed and tall, the root track shows the whole mix.
+ * The volume curve is drawn by dragging in a tall channel (paused, god mode): every row
+ * the mouse passes gets a volume command (Cxx) at the mouse's height. A row that holds
+ * another effect is locked (grey mark) and keeps it. Right-click a point: remove it.
  * Keys are diamonds. Colour rows show the colour frame by frame, img rows a band
  * that changes shade at each new image, the position row only its keys.
  * Click a key: select. Drag: retime. Delete / Backspace: delete. Double-click: add a key.
@@ -139,12 +142,45 @@ function drawScope(ctx: CanvasRenderingContext2D, lo: Int8Array, hi: Int8Array, 
     ctx.stroke(); ctx.lineWidth = 1;
 }
 
+/** Where a tall lane's waveform and volume curve are drawn (volume 0 at y1, 64 at y0). */
+const bodyOf = (top: number) => ({ y0: top + NOTES_H + 2, y1: top + TALL - FX_H - 2 });
+
+/**
+ * The volume curve's points: a yellow dot at each row with a volume command, a grey mark on the curve at each row
+ * that holds another effect (locked: it can't take a volume command). Left out where rows are too close to tell apart.
+ */
+function drawVolumePoints(ctx: CanvasRenderingContext2D, ch: number, y0: number, y1: number, fx: Fx, end: number): void {
+    const R = Song.song.render, mod = Song.song.mod;
+    if (!R || !mod) return;
+    const n = R.visitSec.length, vol = R.scope.vol[ch];
+    for (let i = Math.max(0, visitAt(R, Song.secOf(0))); i < n; i++) {
+        const f = Song.song.offset + R.visitSec[i] * Song.FPS;
+        if (f > end) break;
+        if (f < 0) continue;
+        const x = fx(f), gap = i + 1 < n ? fx(Song.song.offset + R.visitSec[i + 1] * Song.FPS) - x : 99;
+        const cell = mod.patterns[mod.orders[R.visitOrder[i]]][R.visitRow[i] * 4 + ch];
+        if (cell.effect === 0xC) {
+            if (gap < 4.5) continue;
+            const y = y1 - Math.min(64, cell.param) / 64 * (y1 - y0);
+            ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fillStyle = VOL; ctx.fill();
+            ctx.strokeStyle = '#1d1503'; ctx.lineWidth = 1; ctx.stroke();
+        } else if ((cell.effect || cell.param) && gap >= 6) {
+            const b = Math.min(R.scope.n - 1, Math.floor(R.visitSec[i] * R.rate / R.scope.per) + 1);
+            const y = y1 - vol[b] / 64 * (y1 - y0);
+            ctx.fillStyle = '#191c24'; ctx.fillRect(Math.round(x) - 2, Math.round(y) - 2, 4, 4);
+            ctx.strokeStyle = '#8c93a6'; ctx.lineWidth = 1; ctx.strokeRect(Math.round(x) - 1.5, Math.round(y) - 1.5, 3, 3);
+        }
+    }
+}
+
 /** A tall MOD channel: notes on top, the waveform and its volume curve in the middle, effects at the bottom. */
 function drawTallLane(ctx: CanvasRenderingContext2D, ch: number, y0: number, fx: Fx, ppf: number, end: number, w: number, C: Look): void {
     const R = Song.song.render;
     if (!R) return;
     const v = R.scope.vol[ch];
-    drawScope(ctx, R.scope.min[ch], R.scope.max[ch], b0 => v[b0], y0 + NOTES_H + 2, y0 + TALL - FX_H - 2, fx, ppf, w);
+    const body = bodyOf(y0);
+    drawScope(ctx, R.scope.min[ch], R.scope.max[ch], b0 => v[b0], body.y0, body.y1, fx, ppf, w);
+    drawVolumePoints(ctx, ch, body.y0, body.y1, fx, end);
     drawNotes(ctx, ch, y0 + NOTES_H / 2 + 1, 8, fx, ppf, end, C);
     drawEffects(ctx, ch, y0 + TALL - FX_H / 2 - 1, fx, end, C);
 }
@@ -187,6 +223,8 @@ export function Tracks() {
     const rows = rowsFor(s);
     const cv = useRef<HTMLCanvasElement>(null), wrap = useRef<HTMLDivElement>(null);
     const view = useRef({ w: 600, ppf: 1 });
+    /** While the volume curve is drawn: the value at the mouse (redraw: draw again though nothing else changed). */
+    const tip = useRef<{ x: number; y: number; text: string; redraw: boolean } | null>(null);
     const rowsRef = useRef(rows); rowsRef.current = rows;
 
     // draw: the tracks into a hidden canvas on every change (they do not depend on time), then that picture
@@ -245,7 +283,8 @@ export function Tracks() {
         const draw = () => {
             raf = requestAnimationFrame(draw);
             const w = el.clientWidth, t = Eng.time.t, v = Eng.getVersion(), d = window.devicePixelRatio || 1;
-            if (t === lastT && v === lastV && w === lastW && d === lastD) return;
+            if (t === lastT && v === lastV && w === lastW && d === lastD && !tip.current?.redraw) return;
+            if (tip.current) tip.current.redraw = false;
             const rs = rowsRef.current, h = Math.max(topsOf(rs)[rs.length], ROW);
             if (v !== lastV || w !== lastW || d !== lastD) drawStill(w, h, d);
             lastT = t; lastV = v; lastW = w; lastD = d;
@@ -256,6 +295,13 @@ export function Tracks() {
             ctx.setTransform(d, 0, 0, d, 0, 0);
             const px = Math.round(X0 + t * view.current.ppf) + .5;          // time cursor, in line with the scrubber
             ctx.strokeStyle = C.play; ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
+            const tp = tip.current;
+            if (tp) {                                                        // the value at the mouse
+                ctx.font = '10px ' + C.mono; ctx.textBaseline = 'middle';
+                const tw = ctx.measureText(tp.text).width + 8, tx = Math.min(w - tw - 2, tp.x + 10), ty = Math.max(9, tp.y - 14);
+                ctx.fillStyle = 'rgba(11,13,18,.92)'; ctx.fillRect(tx, ty - 8, tw, 16);
+                ctx.fillStyle = C.fg; ctx.fillText(tp.text, tx + 4, ty + 0.5);
+            }
         };
         raf = requestAnimationFrame(draw);
         return () => cancelAnimationFrame(raf);
@@ -280,6 +326,33 @@ export function Tracks() {
     const hitKey = (r: Row | undefined, x: number) => r?.tr?.keys.find(k => Math.abs(X0 + k.t * view.current.ppf - x) <= KEY_HIT);
     const drag = useRef<{ tr: Track<unknown>; t: number } | null>(null);
     const songDrag = useRef<{ x: number; offset: number } | null>(null);
+    const volDrag = useRef<{ ch: number; top: number; visit: number; vol: number } | null>(null);
+    /** A point in a tall channel's body: the channel, the row (visit) under x and the volume at y. */
+    const volAt = (x: number, y: number, into?: { ch: number; top: number }) => {
+        const R = Song.song.render;
+        if (!R) return null;
+        let ch = into?.ch ?? -1, top = into?.top ?? 0;
+        if (!into) {
+            const i = rows.findIndex((_, k) => y >= tops[k] && y < tops[k + 1]), r = rows[i];
+            if (!r || r.lane === undefined || r.h <= ROW) return null;
+            ch = r.lane; top = tops[i];
+        }
+        const b = bodyOf(top);
+        if (!into && (y < b.y0 - 3 || y > b.y1 + 3)) return null;
+        const visit = visitAt(R, Song.secOf((x - X0) / view.current.ppf));
+        if (visit < 0 || Song.secOf((x - X0) / view.current.ppf) >= R.seconds) return null;
+        return { ch, top, visit, vol: Math.max(0, Math.min(64, Math.round((b.y1 - y) / (b.y1 - b.y0) * 64))) };
+    };
+    const hex2 = (n: number) => n.toString(16).toUpperCase().padStart(2, '0');
+    /** Writes the stroke from its last point to this one (every row in between, so a fast drag leaves no gaps). */
+    const strokeTo = (x: number, y: number) => {
+        const d = volDrag.current!, p = volAt(x, y, d);
+        if (!p) return;
+        Eng.strokeVolume(d.ch, d.visit, d.vol, p.visit, p.vol);
+        d.visit = p.visit; d.vol = p.vol;
+        const c = Eng.cellOfVisit(p.visit, d.ch)?.cell;
+        tip.current = { x, y, text: c && !Eng.volumeFree(c) ? 'locked: row has ' + c.effect.toString(16).toUpperCase() + hex2(c.param) : 'C' + hex2(p.vol) + ' · ' + p.vol, redraw: true };
+    };
     /** Is x on the MOD bar (the part of the song that shows on the timeline)? */
     const onBar = (r: Row | undefined, x: number): boolean => {
         const R = Song.song.render;
@@ -291,6 +364,15 @@ export function Tracks() {
     const onDown = (e: React.PointerEvent) => {
         if (e.button !== 0) return;
         const { x, y } = local(e), r = rowAt(y), k = hitKey(r, x);
+        const vp = volAt(x, y);
+        if (vp && Eng.canEditSong()) {                       // draw the volume curve
+            Eng.selectKey(null);
+            Eng.beginStroke();
+            volDrag.current = { ...vp };
+            strokeTo(x, y);
+            (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            return;
+        }
         if (onBar(r, x)) {                                   // drag the song on the timeline
             if (Eng.mode.asm) return;
             songDrag.current = { x, offset: Song.song.offset };
@@ -304,6 +386,7 @@ export function Tracks() {
         (e.target as HTMLElement).setPointerCapture(e.pointerId);
     };
     const onMove = (e: React.PointerEvent) => {
+        if (volDrag.current) { const { x, y } = local(e); strokeTo(x, y); return; }
         const sd = songDrag.current;
         if (sd) {                                            // whole frames, kept within reach of the timeline
             const R = Song.song.render!, { x } = local(e);
@@ -312,11 +395,19 @@ export function Tracks() {
             return;
         }
         const d = drag.current;
-        if (!d) { const { x, y } = local(e); cv.current!.style.cursor = onBar(rowAt(y), x) && !Eng.mode.asm ? 'grab' : ''; return; }
+        if (!d) {
+            const { x, y } = local(e), vp = Eng.canEditSong() ? volAt(x, y) : null, c = vp && Eng.cellOfVisit(vp.visit, vp.ch)?.cell;
+            cv.current!.style.cursor = vp ? (c && !Eng.volumeFree(c) ? 'not-allowed' : 'crosshair') : onBar(rowAt(y), x) && !Eng.mode.asm ? 'grab' : '';
+            return;
+        }
         const to = toFrame(local(e).x);
         if (to !== d.t && Eng.retimeKey(d.tr, d.t, to)) d.t = to;
     };
-    const onUp = () => { drag.current = null; if (songDrag.current) { songDrag.current = null; cv.current!.style.cursor = 'grab'; } };
+    const onUp = () => {
+        drag.current = null;
+        if (volDrag.current) { volDrag.current = null; Eng.endStroke(); tip.current = null; Eng.changed(); }
+        if (songDrag.current) { songDrag.current = null; cv.current!.style.cursor = 'grab'; }
+    };
     const onDbl = (e: React.MouseEvent) => {
         const { x, y } = local(e), r = rowAt(y);
         if (!r?.tr || hitKey(r, x)) return;
@@ -325,6 +416,11 @@ export function Tracks() {
     const onMenu = (e: React.MouseEvent) => {
         e.preventDefault();
         const { x, y } = local(e), r = rowAt(y), k = hitKey(r, x), tr = r?.tr;
+        const vp = Eng.canEditSong() ? volAt(x, y) : null, vc = vp && Eng.cellOfVisit(vp.visit, vp.ch)?.cell;
+        if (vp && vc && vc.effect === 0xC) {                 // a volume point
+            openMenu(e.clientX, e.clientY, [{ label: `Remove volume point (C${hex2(vc.param)})`, onSelect: () => Eng.clearRowVolume(vp.visit, vp.ch) }]);
+            return;
+        }
         if (!tr || !k) return;
         Eng.selectKey(tr, k.t);
         const ease = keyAt(tr, k.t)?.ease ?? 'linear', isImg = tr.kind === 'img';
@@ -348,7 +444,7 @@ export function Tracks() {
                         <span className="arrow" onClick={() => Eng.toggleSongOpen()}>{Eng.ui.songOpen ? '▼' : '▶'}</span>
                         <span className="name" title="Double-click to open or close" onDoubleClick={() => Eng.toggleSongOpen()}>{r.label}</span>
                         <button className={'tall-btn' + (Eng.ui.songTall ? ' on' : '')} onClick={() => Eng.toggleSongTall()}
-                            title="Tall tracks: the waveform, the volume curve (yellow) and the effects (yellow: volume, blue: pitch, green: sample, orange: song flow)">
+                            title="Tall tracks: the waveform, the volume curve (yellow) and the effects (yellow: volume, blue: pitch, green: sample, orange: song flow). Paused: drag in a channel to draw its volume, right-click a point to remove it.">
                             <svg viewBox="0 0 16 12" width="16" height="12"><path d="M1 6h1.5M4 3v6M6.5 1v10M9 4v4M11.5 2v8M14 5v2" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" /></svg>
                         </button></div>
                     : <div key={r.label} className="track-name" style={{ height: r.h }}>{r.label}</div>)}
