@@ -11,12 +11,14 @@ import * as D from './pdoc';
 import type { Colours } from './pdoc';
 import { ICON, Svg } from './Timeline';
 import { openMenu, type MenuItem } from './ContextMenu';
+import { LeftTabs, useProject } from './ProjectPanel';
+import * as Pr from './project';
 
 export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
 const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined}><path d={d} /></svg>;
 
 export function PaintToolbar() {
-    usePaint();
+    usePaint(); useProject();
     const file = useRef<HTMLInputElement>(null), open = useRef<HTMLInputElement>(null), s = P.st, pal = s.doc.palette;
     return (
         <>
@@ -38,9 +40,9 @@ export function PaintToolbar() {
                 <button className="btn icon" disabled={!P.canRedo()} title="Redo (Ctrl+Shift+Z)" onClick={() => P.redo()}><Stroke d="M15 7l5 5-5 5M20 12H10a5 5 0 000 10h2" /></button>
             </span>
             <span className="tb-group">
-                <button className="btn" title="New, empty document (undo brings this one back)" onClick={() => P.newDocument()}>New</button>
-                <button className="btn" title="Open a .paint file" onClick={() => open.current?.click()}>Open</button>
-                <button className="btn" title={`Save the document as ${s.name}.paint. The browser also keeps a copy by itself.`} onClick={() => P.saveFile()}>Save</button>
+                <button className="btn" title="New, empty document (undo brings this one back)" onClick={() => void P.newDocument()}>New</button>
+                <button className="btn" title="Open a .paint file from anywhere on this computer" onClick={() => open.current?.click()}>Open</button>
+                <button className="btn" title={(Pr.proj.dir ? `Save as proto/${s.name}.paint in the project` : `Download as ${s.name}.paint (open a project folder to save into it)`) + ' (Ctrl+S). The browser also keeps a copy by itself.'} onClick={() => void P.saveFile()}>Save</button>
                 <input ref={open} type="file" accept=".paint,application/json" style={{ display: 'none' }}
                     onChange={e => { const f = e.target.files?.[0]; if (f) void P.openFile(f); e.target.value = ''; }} />
             </span>
@@ -61,7 +63,7 @@ export function LayersPanel() {
     const layers = P.st.doc.layers, n = layers.length;
     return (
         <aside className="panel outliner">
-            <div className="ph">Layers</div>
+            <LeftTabs first="Layers" />
             <div className="list">
                 {layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => (
                     <div key={l.id} className={'row lrow' + (l.id === P.st.layer ? ' sel' : '')} draggable={edit !== l.id}
@@ -133,6 +135,23 @@ function Transform({ sized }: { sized: boolean }) {
     );
 }
 
+/** The document: its name (its file is proto/<name>.paint). */
+function DocSection() {
+    const s = P.st, [text, setText] = useState(s.name), [focus, setFocus] = useState(false);
+    useEffect(() => { if (!focus) setText(s.name); }, [s.name, focus]);
+    return (
+        <>
+            <div className="ph sect">Document</div>
+            <div className="prop"><span className="lbl">name</span>
+                <input className="field" style={{ flex: 1, minWidth: 0 }} value={focus ? text : s.name}
+                    title={s.file ? `Its file: ${s.file}. A new name renames the file when saved.` : 'Its file name when saved'}
+                    onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); P.setDocName(text); }} onChange={e => setText(e.target.value)}
+                    onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setText(s.name); (e.target as HTMLInputElement).blur(); } }} />
+            </div>
+        </>
+    );
+}
+
 export function PaintInspector() {
     usePaint();
     const s = P.st, doc = s.doc, tool = P.TOOLS.find(t => t.id === s.tool)!, l = P.activeLayer(), c = doc.palette[s.fg];
@@ -149,6 +168,7 @@ export function PaintInspector() {
                 : <div className="prop"><span className="lbl">size</span><Num value={s.size} set={P.setSize} min={1} max={16} title="Brush size in pixels ([ and ])" /></div>)}
             <Transform sized={sized} />
 
+            <DocSection />
             <div className="ph sect">Palette</div>
             <div className="prop">
                 <span className="lbl">colours</span>
@@ -294,7 +314,7 @@ export function PaintStatus() {
 export function PaintInfo() {
     usePaint();
     const s = P.st;
-    return <span className="muted">{s.name}.paint · {D.DOC_W} × {D.DOC_H} · {s.doc.colours} colours · {s.doc.layers.length} layers · layer {P.activeLayer()?.name ?? '-'} · zoom {s.zoom}×{s.grid ? ` · grid ${s.gridSize}` : ''}{s.snap ? ' · snap' : ''}</span>;
+    return <span className="muted">{s.file ?? s.name + '.paint (not in the project)'}{s.dirty ? ' *' : ''} · {D.DOC_W} × {D.DOC_H} · {s.doc.colours} colours · {s.doc.layers.length} layers · layer {P.activeLayer()?.name ?? '-'} · zoom {s.zoom}×{s.grid ? ` · grid ${s.gridSize}` : ''}{s.snap ? ' · snap' : ''}</span>;
 }
 
 /** A picture with more colours than the document: how to bring it in. */

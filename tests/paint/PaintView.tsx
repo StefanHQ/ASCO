@@ -194,6 +194,7 @@ export function PaintView() {
             if (e.ctrlKey || e.metaKey) {
                 if (k === 'z') { if (e.shiftKey) P.redo(); else P.undo(); e.preventDefault(); }
                 else if (k === 'y') { P.redo(); e.preventDefault(); }
+                else if (k === 's') { void P.saveFile(); e.preventDefault(); }
                 else if (k === 'a') { P.selectAll(); e.preventDefault(); }
                 else if (k === 'd') { P.select(null); e.preventDefault(); }
                 return;

@@ -1,13 +1,14 @@
 import * as Eng from './engine';
 import { useEngine } from './App';
 import * as Song from './song';
+import { LeftTabs } from './ProjectPanel';
 
 export function Outliner() {
     useEngine();
     const sel = Eng.ui.selected, full = Eng.freePair() < 0;
     return (
         <aside className="panel outliner">
-            <div className="ph">Scene</div>
+            <LeftTabs first="Scene" />
             <div className="list">
                 {Eng.scene.sprites.map(s => (
                     <div key={s.id} className={'row' + (s.id === sel ? ' sel' : '')} onClick={() => Eng.select(s.id)}>
