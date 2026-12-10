@@ -8,12 +8,16 @@
 import { MAP, REG, ST } from './amigo';
 import { hookCost } from './player';
 import { EASE_TABLES, type IntKey } from './tween';
+import { pack, type Layout } from './layout';
 import type { VAmigaHook } from './vamigahook';
 
 /** The levels that run on the Amiga. */
 export type AmigaLevel = 'asm' | 'c';
 export interface BenchCase { keys: readonly IntKey[]; t: number; }
-export interface Batch { results: number[]; clocks: number; }
+export interface Batch {
+    results: number[]; clocks: number;
+    trackAddr: number[];        // per case: where its track sits in chip RAM (until the next batch)
+}
 /** What a check run saw besides the results. */
 export interface Checked extends Batch {
     changed: number;                            // bit set = that register changed in a call (REG_NAMES order)
@@ -45,11 +49,12 @@ const s16 = (v: number) => (v << 16) >> 16;
  * frame. mode 'dry': the same loop without the call, to time the loop itself.
  * Cases that share a keys array share one track.
  */
-export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, mode: 'run' | 'dry' = 'run'): Batch {
-    return run(E, step, cases, level, mode);
+export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, track: Layout, mode: 'run' | 'dry' = 'run'): Batch {
+    return run(E, step, cases, level, track, mode);
 }
 /** written(size): called when the batch (size bytes at BDATA) is in memory, just before it runs. */
-function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
+/** track: the declared layout of a track; the bench packs every track with it. */
+function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, track: Layout, mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
     if (!cases.length || cases.length > BATCH_MAX) throw new Error('Amigo: a bench batch holds 1..' + BATCH_MAX + ' cases');
     const flags = (mode === 'dry' ? FLAG.dry : mode === 'check' ? FLAG.check : 0) | (level === 'c' ? FLAG.c : 0);
     const w: number[] = [0, flags, E.read16(MAP.BDATA + B.RUNS), 0];
@@ -62,8 +67,7 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level
         if (off === undefined) {
             off = w.length * 2;
             tracks.set(c.keys, off);
-            w.push(c.keys.length);
-            for (const k of c.keys) w.push(k.t & 0xFFFF, k.v & 0xFFFF, k.ease);
+            w.push(...pack(track, c.keys.map(k => ({ t: k.t, v: k.v, ease: k.ease }))));
         }
         w[B.CASES / 2 + i * 3] = off;
         w[B.CASES / 2 + i * 3 + 1] = c.t & 0xFFFF;
@@ -81,7 +85,8 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level
     const clocks = hookCost(E);
     const raw = E.readBytes(MAP.BDATA + B.CASES, cases.length * 6);
     const results = cases.map((_, i) => s16((raw[i * 6 + 4] << 8) | raw[i * 6 + 5]));
-    return { results, clocks };
+    const trackAddr = cases.map((_, i) => MAP.BDATA + w[B.CASES / 2 + i * 3]);
+    return { results, clocks, trackAddr };
 }
 
 /**
@@ -94,9 +99,9 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level
  * Not seen: a write of the value that was already there, custom registers,
  * fast RAM.
  */
-export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel): Checked {
+export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], level: AmigaLevel, track: Layout): Checked {
     let before = new Uint8Array(0);
-    const b = run(E, step, cases, level, 'check', size => {
+    const b = run(E, step, cases, level, track, 'check', size => {
         const guard = new Uint8Array(GUARD_END - size);
         for (let i = 0; i < guard.length; i++) { guardSeed = (Math.imul(guardSeed, 1664525) + 1013904223) >>> 0; guard[i] = guardSeed >>> 24; }
         E.writeBytes(MAP.BDATA + size, guard);

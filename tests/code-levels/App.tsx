@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import * as Amigo from '../../amigo/src/amigo';
 import { LEVELS, type Declaration, type Level } from '../../amigo/src/decl';
+import { describe } from '../../amigo/src/layout';
 import * as Eng from './engine';
 
 declare const __BUILD_SHA__: string;
@@ -54,13 +55,34 @@ export function App() {
 
 function Badges({ d, level }: { d: Declaration; level: Level }) {
     const info = d.levels[level];
+    const st = Eng.status(d, level);
     return <>
-        {d.owner === level && <span className="badge owner">owner</span>}
+        {st === 'owner' && <span className="badge owner">owner</span>}
         <span className={'badge ' + info.state}>{STATE_NAME[info.state]}</span>
-        {Eng.verified(d, level) && <span className="badge ok">verified</span>}
+        {info.pinned && <span className="badge pin" title="edited by hand: no tool may overwrite it">pinned</span>}
+        {st === 'stale' && <span className="badge stale" title="the owner's code changed since this level was verified">stale</span>}
+        {st === 'changed' && <span className="badge stale" title="its code changed since it was verified">changed</span>}
+        {st === 'unverified' && <span className="badge" title="never verified (no stamp)">unverified</span>}
+        {Eng.verified(d, level) && <span className="badge ok" title="the last compare in this page passed">verified</span>}
         {Eng.breaksDecl(d, level) && <span className="badge bad">breaks declaration</span>}
-        {info.stale && <span className="badge stale">stale</span>}
     </>;
+}
+
+/** What the stamp says: when this level was verified, and against which code. */
+function StampLine({ d, level }: { d: Declaration; level: Level }) {
+    const st = Eng.status(d, level), stamp = d.levels[level].verified, cmd = Eng.stampCommand(d, level);
+    const hash = (h: string) => <span className="mono">#{h}</span>;
+    const line = st === 'owner' ? <>the owner: the other levels are verified against this code ({hash(Eng.hashOf(d, level))})</>
+        : st === 'empty' ? <>empty: nothing to verify</>
+        : !stamp ? <>never verified (no stamp)</>
+        : st === 'changed' ? <>verified {stamp.date} as {hash(stamp.self)}, but its code is now {hash(Eng.hashOf(d, level))}: compare again</>
+        : st === 'stale' ? <>verified {stamp.date} against {LEVEL_NAME[d.owner]} {hash(stamp.owner)}, but {LEVEL_NAME[d.owner]} is now {hash(Eng.hashOf(d, d.owner))}: derive it again, then compare</>
+        : <>verified {stamp.date} against {LEVEL_NAME[d.owner]} {hash(stamp.owner)}: current</>;
+    return <div className={'codenote stamp ' + st}>
+        <span className="muted">stamp: </span>{line}
+        {d.levels[level].pinned && st === 'stale' && <span className="muted"> · pinned: no tool overwrites it, you decide</span>}
+        {cmd && <div className="sel-text">passed the compare: record it with <span className="mono">{cmd}</span></div>}
+    </div>;
 }
 
 /** The declaration and the code of one level. */
@@ -75,12 +97,17 @@ function Function({ d }: { d: Declaration }) {
             <table className="decl">
                 <tbody>
                     {d.inputs.map(p => (
-                        <tr key={p.name}><th>in</th><td className="mono">{p.name}</td><td className="mono">{p.reg}</td><td className="mono">{p.type}</td><td>{p.note}</td></tr>
+                        <tr key={p.name}><th>in</th><td className="mono">{p.name}</td><td className="mono">{p.reg}</td><td className="mono">{p.type}</td>
+                            <td>{p.layout && <>layout <span className="mono">{p.layout}</span> · </>}{p.note}</td></tr>
                     ))}
                     <tr><th>out</th><td /><td className="mono">{d.output.reg}</td><td className="mono">{d.output.type}</td><td>{d.output.note}</td></tr>
                     <tr><th>changes</th><td colSpan={4} className="mono">{d.changes.join(' ') || 'nothing'}</td></tr>
                     <tr><th>reads</th><td colSpan={4} className="mono">{d.reads.join(', ') || 'nothing'}</td></tr>
                     <tr><th>writes</th><td colSpan={4} className="mono">{d.writes.join(', ') || 'nothing'}</td></tr>
+                    {Object.entries(d.layouts ?? {}).map(([n, l]) => (
+                        <tr key={'l' + n}><th>layout</th><td className="mono">{n}</td><td colSpan={3}>{describe(l)}
+                            <div className="muted">{l.item.map(f => `${f.name}: ${f.note ?? f.type}`).join(' · ')}</div></td></tr>
+                    ))}
                     {d.limits.map((l, i) => <tr key={i}><th>{i ? '' : 'limits'}</th><td colSpan={4}>{l}</td></tr>)}
                     <tr><th>owner</th><td colSpan={4}>{LEVEL_NAME[d.owner]} · the other levels are derived from it</td></tr>
                     <tr><th>path</th><td colSpan={4}>{d.path === 'fast' ? 'fast: TS → asm' : 'logic: TS → C → asm (gcc)'}</td></tr>
@@ -98,6 +125,9 @@ function Function({ d }: { d: Declaration }) {
                 <span className="mono">{info.file}</span>
                 <span className="muted"> · {info.scope.join(', ')} · read only</span>
             </div>
+            {info.binding && <div className="codenote"><span className="muted">binding: </span>{info.binding.kind}
+                {info.binding.file && <span className="mono"> {info.binding.file}</span>}<span className="muted"> · {info.binding.note}</span></div>}
+            <StampLine d={d} level={level} />
             {info.note && <div className="muted codenote">{info.note}</div>}
             <pre className="code mono">{Eng.code(d, level)}</pre>
         </section>

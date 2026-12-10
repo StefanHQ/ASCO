@@ -1,8 +1,11 @@
 /*
  * Scope: cuts one function's code out of a source file that may hold several,
  * so a code view shows only that function and the helpers its declaration names.
+ * Its hash tells whether a level's code changed since it was verified. Used by
+ * the test pages and by the node tools (amigo/tools/stamp.mjs), so it is plain
+ * TS with no imports but types.
  */
-import type { Level } from '../../amigo/src/decl';
+import type { Level } from './decl';
 
 const trimBlank = (lines: string[]) => {
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
@@ -46,4 +49,12 @@ export function scopeOf(src: string, level: Level, symbols: readonly string[]): 
     if (level === 'c') return src.trimEnd();
     const asm = level === 'asm' ? asmBlocks(src) : null;
     return symbols.map(s => (asm ? asm.get(s) : tsBlock(src, s)) ?? `(${s}: not found)`).join('\n\n');
+}
+
+/** FNV-1a, 32 bits, of the scope's code (trailing spaces ignored), as 8 hex digits. */
+export function hashScope(code: string): string {
+    const text = code.split('\n').map(l => l.trimEnd()).join('\n').trim();
+    let h = 0x811C9DC5;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h.toString(16).padStart(8, '0');
 }

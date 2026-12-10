@@ -58,6 +58,9 @@ table { border-collapse: collapse; }
 .badge.ok { border-color: var(--ok); color: var(--ok); }
 .badge.stale { border-color: var(--key); color: var(--key); }
 .badge.bad { border-color: var(--bad); color: var(--bad); }
+.badge.pin { border-color: var(--fg); color: var(--fg); }
+.stamp.stale, .stamp.changed { color: var(--key); }
+.stamp.current { color: var(--ok); }
 .codehead { padding: var(--space-2) 0 2px; }
 .codenote { padding-bottom: 2px; }
 .code { flex: 1; min-height: 120px; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-3); overflow: auto; tab-size: 4;
