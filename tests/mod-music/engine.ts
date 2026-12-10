@@ -374,25 +374,64 @@ Song.song.onRender = (before) => {
 };
 
 // Pattern editing. Only while paused and in god mode; every write can be undone (Ctrl+Z in the pattern view).
-const undo: { pattern: number; index: number; before: Cell }[] = [];
+const undo: { pattern: number; index: number; before: Cell; group: number }[] = [];
+let undoGroup = 0, stroke = false;                    // a stroke (one drag) is undone as a whole
+export function beginStroke(): void { undoGroup++; stroke = true; }
+export function endStroke(): void { stroke = false; }
 export const canEditSong = (): boolean => !locked() && !time.playing && !!Song.song.mod;
-/** Changes fields of one pattern cell (index = row * 4 + channel). */
-export function editCell(pattern: number, index: number, patch: Partial<Cell>): boolean {
+function writeCell(pattern: number, index: number, patch: Partial<Cell>): boolean {
     const mod = Song.song.mod;
     if (!canEditSong() || !mod) return false;
     const before = mod.patterns[pattern][index], after = { ...before, ...patch };
     if (after.period === before.period && after.sample === before.sample && after.effect === before.effect && after.param === before.param) return false;
-    undo.push({ pattern, index, before });
-    if (undo.length > 500) undo.shift();
+    if (!stroke) undoGroup++;
+    undo.push({ pattern, index, before, group: undoGroup });
+    if (undo.length > 5000) undo.shift();
     Song.setCell(pattern, index, after);
-    changed();
     return true;
 }
+/** Changes fields of one pattern cell (index = row * 4 + channel). */
+export function editCell(pattern: number, index: number, patch: Partial<Cell>): boolean {
+    const done = writeCell(pattern, index, patch);
+    if (done) { Song.refreshVolumes(); changed(); }
+    return done;
+}
 export function undoSongEdit(): void {
-    const mod = Song.song.mod, u = undo.pop();
-    if (!canEditSong() || !mod || !u) { if (u) undo.push(u); return; }
-    Song.setCell(u.pattern, u.index, u.before);
+    const mod = Song.song.mod;
+    if (!canEditSong() || !mod || !undo.length) return;
+    const g = undo[undo.length - 1].group;
+    while (undo.length && undo[undo.length - 1].group === g) { const u = undo.pop()!; Song.setCell(u.pattern, u.index, u.before); }
+    Song.refreshVolumes();
     changed();
+}
+/** A row's cell on a channel can take a volume command: it is empty, or holds one already. */
+export const volumeFree = (c: Cell): boolean => c.effect === 0xC || (c.effect === 0 && c.param === 0);
+/** The cell a played row (visit) has on a channel, with where it is in the pattern data. */
+export function cellOfVisit(visit: number, ch: number): { pattern: number; index: number; cell: Cell } | null {
+    const mod = Song.song.mod, r = Song.song.render;
+    if (!mod || !r || visit < 0 || visit >= r.visitSec.length) return null;
+    const pattern = mod.orders[r.visitOrder[visit]], index = r.visitRow[visit] * 4 + ch;
+    return { pattern, index, cell: mod.patterns[pattern][index] };
+}
+/**
+ * Draws a channel's volume from one played row to another (0-64 at each end, a straight line between), as Cxx
+ * commands. Rows that hold another effect keep it. The volume curves follow at once, the sound with the next render.
+ */
+export function strokeVolume(ch: number, fromVisit: number, fromVol: number, toVisit: number, toVol: number): void {
+    const steps = Math.abs(toVisit - fromVisit), dir = Math.sign(toVisit - fromVisit);
+    let any = false;
+    for (let k = 0; k <= steps; k++) {
+        const at = cellOfVisit(fromVisit + dir * k, ch);
+        if (!at || !volumeFree(at.cell)) continue;
+        const vol = steps ? fromVol + (toVol - fromVol) * k / steps : toVol;
+        if (writeCell(at.pattern, at.index, { effect: 0xC, param: Math.max(0, Math.min(64, Math.round(vol))) })) any = true;
+    }
+    if (any) { Song.refreshVolumes(); changed(); }
+}
+/** Takes the volume command off a played row. */
+export function clearRowVolume(visit: number, ch: number): void {
+    const at = cellOfVisit(visit, ch);
+    if (at && at.cell.effect === 0xC) editCell(at.pattern, at.index, { effect: 0, param: 0 });
 }
 /** Moves time to the start of a played row (visit = index in the render's row list). False when that is off the timeline. */
 export function seekVisit(visit: number): boolean {

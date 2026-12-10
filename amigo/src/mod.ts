@@ -146,7 +146,7 @@ function wave(kind: number, pos: number): number {          // 0..255, sign hand
 }
 
 /** Sequences the song and, with `out`, mixes it. Returns the PCM length and the rows played. */
-function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: Float32Array; scope: Scope } | null) {
+function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: Float32Array; scope: Scope } | { l: null; r: null; scope: Scope } | null) {
     const chs = [newCh(), newCh(), newCh(), newCh()];
     const visited = new Set<number>();
     const vSec: number[] = [], vOrd: number[] = [], vRow: number[] = [];
@@ -182,7 +182,7 @@ function run(mod: Mod, rate: number, maxSec: number, out: { l: Float32Array; r: 
                 const c = chs[k], s = c.smp;
                 const v64 = Math.max(0, Math.min(64, c.vol + c.tremOut));
                 sc.vol[k].fill(v64, b0, b1 + 1);
-                if (!c.active || !s) continue;
+                if (!c.active || !s || !out.l) continue;           // no PCM wanted: the volumes only
                 let per = c.period;
                 if (c.cmd === 0 && c.par && c.noteIdx >= 0) per = periodFor(c.noteIdx + c.arpSemi, c.ft);
                 per = Math.max(28, per + c.vibOut);
@@ -326,6 +326,19 @@ export function renderMod(mod: Mod, rate = 44100, maxSec = 1200): Render {
     }
     return { rate, frames: r.frames, seconds: r.frames / rate, left, right,
         visitSec: Float64Array.from(r.vSec), visitOrder: Uint8Array.from(r.vOrd), visitRow: Uint8Array.from(r.vRow), scope };
+}
+
+/**
+ * Works out the channel volumes again (render.scope.vol) after a pattern edit that does not change the song's timing,
+ * without mixing: a few milliseconds, so a volume curve can follow the mouse. False when the timing did change
+ * (render the song again then).
+ */
+export function rescanVolumes(mod: Mod, render: Render, maxSec = 1200): boolean {
+    const sc = render.scope, vol = [0, 1, 2, 3].map(() => new Uint8Array(sc.n));
+    const r = run(mod, render.rate, maxSec, { l: null, r: null, scope: { ...sc, vol } });
+    if (r.frames !== render.frames) return false;
+    sc.vol = vol;
+    return true;
 }
 
 /** Index of the row being played at time `sec` (last row that started at or before it); -1 before the song. */
