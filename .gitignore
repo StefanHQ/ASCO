@@ -4,3 +4,4 @@ site
 public
 .DS_Store
 *.log
+build
