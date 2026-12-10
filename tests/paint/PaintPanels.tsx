@@ -10,6 +10,7 @@ import * as P from './pstore';
 import * as D from './pdoc';
 import type { Colours } from './pdoc';
 import { ICON, Svg } from './Timeline';
+import { openMenu, type MenuItem } from './ContextMenu';
 
 export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
 const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined}><path d={d} /></svg>;
@@ -61,10 +62,10 @@ export function LayersPanel() {
                         onDragStart={() => { drag.current = l.id; }} onDragOver={e => e.preventDefault()}
                         onDrop={() => { if (drag.current && drag.current !== l.id) P.moveLayer(drag.current, i); drag.current = 0; }}>
                         <button className={'eye' + (l.visible ? '' : ' off')} title={l.visible ? 'Hide the layer' : 'Show the layer'}
-                            onClick={e => { e.stopPropagation(); P.setLayer(l.id, { visible: !l.visible }); }}><Stroke d={l.visible ? 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z' : 'M3 3l18 18M10 6a9 9 0 0112 6 13 13 0 01-3 4M6 7a13 13 0 00-4 5s4 7 10 7a9 9 0 004-1'} /></button>
+                            onClick={e => { e.stopPropagation(); P.setProp(l.id, 'vis', [l.visible ? 0 : 1]); }}><Stroke d={l.visible ? 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z' : 'M3 3l18 18M10 6a9 9 0 0112 6 13 13 0 01-3 4M6 7a13 13 0 00-4 5s4 7 10 7a9 9 0 004-1'} /></button>
                         {edit === l.id
                             ? <input className="field" autoFocus value={text} onChange={e => setText(e.target.value)}
-                                onBlur={() => { if (text.trim()) P.setLayer(l.id, { name: text.trim() }); setEdit(0); }}
+                                onBlur={() => { if (text.trim()) P.renameLayer(l.id, text.trim()); setEdit(0); }}
                                 onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEdit(0); }} />
                             : <span className="lname" title="Double-click to rename, drag to reorder" onDoubleClick={() => { setEdit(l.id); setText(l.name); }}>{l.name}</span>}
                     </div>
@@ -77,6 +78,13 @@ export function LayersPanel() {
             </div>
         </aside>
     );
+}
+
+/** The key diamond of a layer property: sets or removes its key at the current time. Yellow: keyed here; outlined: has keys elsewhere. */
+function KeyDot({ l, p }: { l: D.Layer; p: D.Prop }) {
+    const here = !!P.keyAt(l, p, P.st.time.t), any = !!l.tracks[p]?.length;
+    return <button className={'keydot' + (here ? ' here' : any ? ' any' : '')} title={here ? 'Remove the key at this time' : 'Set a key at this time'}
+        onClick={() => P.toggleKey(l.id, p)}><svg viewBox="0 0 12 12" width="12" height="12"><path d="M6 1l5 5-5 5-5-5z" /></svg></button>;
 }
 
 /** A number field that commits on Enter or on leaving it. */
@@ -160,19 +168,25 @@ export function PaintInspector() {
 
             {l && <>
                 <div className="ph sect">Layer</div>
-                <div className="prop"><span className="lbl">name</span><span>{l.name}</span></div>
-                <div className="prop">
-                    <span className="lbl">pos</span>
-                    <Num value={l.x} set={v => P.setLayer(l.id, { x: v })} min={-2048} max={2048} title="Layer position X on the page" />
-                    <Num value={l.y} set={v => P.setLayer(l.id, { y: v })} min={-2048} max={2048} title="Layer position Y on the page" />
-                </div>
-                <div className="prop"><span className="lbl">size</span><span className="mono">{l.w} × {l.h}</span></div>
+                <div className="prop"><span className="lbl">name</span><span className="lname">{l.name}</span><span className="mono muted">{l.w} × {l.h}</span></div>
+                <div className="prop"><span className="lbl">pos</span>
+                    <Num value={l.x} set={v => P.setProp(l.id, 'pos', [v, l.y])} min={-2048} max={2048} title="Position X on the page" />
+                    <Num value={l.y} set={v => P.setProp(l.id, 'pos', [l.x, v])} min={-2048} max={2048} title="Position Y on the page" /><KeyDot l={l} p="pos" /></div>
+                <div className="prop"><span className="lbl">scale</span>
+                    <Num value={l.sx} set={v => P.setProp(l.id, 'scale', [v, l.sy])} min={-1000} max={1000} title="Scale X in percent (negative mirrors)" />
+                    <Num value={l.sy} set={v => P.setProp(l.id, 'scale', [l.sx, v])} min={-1000} max={1000} title="Scale Y in percent (negative mirrors)" /><KeyDot l={l} p="scale" /></div>
+                <div className="prop"><span className="lbl">turn</span>
+                    <Num value={l.rot} set={v => P.setProp(l.id, 'rot', [v])} min={-3600} max={3600} title="Rotation in degrees, clockwise, about the layer's centre" /><KeyDot l={l} p="rot" /></div>
+                <div className="prop"><span className="lbl">skew</span>
+                    <Num value={l.skew} set={v => P.setProp(l.id, 'skew', [v])} min={-85} max={85} title="Skew in degrees" /><KeyDot l={l} p="skew" /></div>
+                <div className="prop"><span className="lbl">visible</span>
+                    <input type="checkbox" checked={l.visible} title="Show the layer" onChange={e => P.setProp(l.id, 'vis', [e.target.checked ? 1 : 0])} /><span className="spacer" /><KeyDot l={l} p="vis" /></div>
             </>}
         </aside>
     );
 }
 
-/** The paint document's own time: transport and scrubber. Layer tracks come with layer animation. */
+/** The paint document's own time: transport, scrubber and the layers' tracks. */
 export function PaintTimeline() {
     usePaint();
     const T = P.st.time, end = P.st.doc.length - 1;
@@ -199,8 +213,60 @@ export function PaintTimeline() {
                 <input type="range" className="slider" min={0} max={end} step={1} value={T.t} onChange={e => { P.play(false); P.seek(+e.target.value); }} />
                 <span className="when mono">{(T.t / P.FPS).toFixed(2)} / {(P.st.doc.length / P.FPS).toFixed(2)} s</span>
             </div>
-            <div className="tracks empty" />
+            <LayerTracks />
         </section>
+    );
+}
+
+const EASE_NAMES: Record<D.Ease, string> = { linear: 'Linear', in: 'Ease in', out: 'Ease out', inOut: 'Ease in and out', hold: 'Hold' };
+/**
+ * Every layer as a track (top = front), with its Pos, Scale, Rotation, Skew and Visible tracks when open.
+ * Double-click a track: a key there. Click a key: go to its time. Drag: retime. Right-click: easing, delete.
+ */
+function LayerTracks() {
+    const s = P.st, end = Math.max(1, s.doc.length - 1), area = useRef<HTMLDivElement>(null);
+    const drag = useRef<{ id: number; p: D.Prop; t: number; moved: boolean } | null>(null);
+    const left = (t: number) => `calc(4px + (100% - 8px) * ${t / end})`;
+    const frameAt = (clientX: number) => { const r = area.current!.getBoundingClientRect(); return Math.max(0, Math.min(end, Math.round((clientX - r.left - 4) / (r.width - 8) * end))); };
+    const rows: { l: D.Layer; p?: D.Prop; label: string }[] = [];
+    for (const l of s.doc.layers.slice().reverse()) {
+        rows.push({ l, label: l.name });
+        if (s.open.has(l.id)) for (const { id, label } of D.PROPS) rows.push({ l, p: id, label });
+    }
+    const menu = (e: React.MouseEvent, l: D.Layer, p: D.Prop, k: D.PKey) => {
+        e.preventDefault();
+        const items: MenuItem[] = p === 'vis' ? [] : (Object.keys(EASE_NAMES) as D.Ease[]).map(x => ({ label: EASE_NAMES[x], checked: k.ease === x, onSelect: () => P.setKeyEase(l.id, p, k.t, x) }));
+        openMenu(e.clientX, e.clientY, [...items, { label: 'Delete key', onSelect: () => P.toggleKey(l.id, p, k.t) }]);
+    };
+    return (
+        <div className="tracks">
+            <div className="track-names">
+                {rows.map(r => r.p
+                    ? <div key={r.l.id + r.p} className="track-name sub">{r.label}</div>
+                    : <div key={r.l.id} className={'track-name root lroot' + (r.l.id === s.layer ? ' sel' : '')} onClick={() => P.selectLayer(r.l.id)}>
+                        <span className="arrow" title="Open or close the layer's tracks" onClick={e => { e.stopPropagation(); P.toggleOpen(r.l.id); }}>{s.open.has(r.l.id) ? '▼' : '▶'}</span>
+                        <span className="name">{r.label}</span></div>)}
+            </div>
+            <div className="track-area lanes" ref={area}>
+                {rows.map(r => (
+                    <div key={r.l.id + (r.p ?? '')} className={'lane' + (r.p ? '' : ' root')}
+                        title={r.p ? 'Double-click: a key here' : undefined}
+                        onDoubleClick={e => { if (r.p) { const t = frameAt(e.clientX); P.seek(t); P.toggleKey(r.l.id, r.p, t); } }}>
+                        {(r.p ? r.l.tracks[r.p] ?? [] : D.PROPS.flatMap(q => r.l.tracks[q.id] ?? [])).map((k, i) => (
+                            <span key={i} className={'pkey' + (r.p ? '' : ' dim') + (k.t === s.time.t ? ' now' : '')} style={{ left: left(k.t) }}
+                                title={r.p ? `${(k.t / P.FPS).toFixed(2)} s · ${k.v.join(', ')} · drag to retime, right-click for easing` : undefined}
+                                onPointerDown={e => { if (!r.p || e.button !== 0) return; e.stopPropagation(); (e.target as HTMLElement).setPointerCapture(e.pointerId); drag.current = { id: r.l.id, p: r.p, t: k.t, moved: false }; }}
+                                onPointerMove={e => { const d = drag.current; if (!d) return; const t = frameAt(e.clientX); if (t === d.t) return; if (!d.moved) { P.checkpoint(); d.moved = true; } if (P.moveKey(d.id, d.p, d.t, t)) d.t = t; }}
+                                onPointerUp={() => { const d = drag.current; drag.current = null; if (d && !d.moved) { P.selectLayer(d.id); P.seek(d.t); } }}
+                                onDoubleClick={e => e.stopPropagation()}
+                                onContextMenu={e => { if (r.p) menu(e, r.l, r.p, k); }} />
+                        ))}
+                    </div>
+                ))}
+                <div className="cursor" style={{ left: left(s.time.t) }} />
+            </div>
+            <div className="track-end" />
+        </div>
     );
 }
 

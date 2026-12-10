@@ -3,6 +3,8 @@ import * as Amigo from '../../amigo/src/amigo';
 import * as Eng from './engine';
 import { SPRITE_SIZE } from './images';
 import { useEngine } from './App';
+import * as P from './pstore';
+import { sketchAt } from './overlay';
 
 const PW = Amigo.PIC_W, PH = Amigo.PIC_H, MAX_ZOOM = 16;
 
@@ -121,6 +123,11 @@ export function Viewport({ iframe }: { iframe: RefObject<HTMLIFrameElement | nul
             if (ov.width !== Math.round(w * dpr) || ov.height !== Math.round(h * dpr)) { ov.width = Math.round(w * dpr); ov.height = Math.round(h * dpr); }
             octx.setTransform(dpr, 0, 0, dpr, 0, 0);
             octx.clearRect(0, 0, w, h);
+            if (P.st.overlay.on) {                                               // the sketch, over the picture: follows zoom and pan
+                octx.globalAlpha = P.st.overlay.alpha / 100; octx.imageSmoothingEnabled = false;
+                octx.drawImage(sketchAt(Eng.time.t), v.ox, v.oy, PW * v.zoom, PH * v.zoom);
+                octx.globalAlpha = 1;
+            }
             const s = Eng.selectedSprite();
             if (s) {
                 octx.strokeStyle = getComputedStyle(el).getPropertyValue('--sel') || '#7ab8ff';
