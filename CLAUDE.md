@@ -13,6 +13,7 @@ Roadmap and decisions: `docs/roadmap.md`.
 - If the work grows beyond what was agreed, **pause and validate** before continuing.
 - Don't do unasked extras (docs, refactors, features). Note side ideas, raise them when a topic closes.
 - Backlog = GitHub issues, indexed in `docs/backlog.md`. New idea → create the issue (label `area:*`, maybe `type:*`) and add its line. At the end of a feature phase the review resyncs the file with the open issues.
+- **UI text:** no explaining text inside panels; one short label per control at most; help and detail go into tooltips and the status bar (mocks too).
 - Short, scannable answers. When introducing a new term or file: one line each of what / why / how.
 - Performance is reported as **% of the A500 frame budget**, not ms.
 - Hardware-first, demoscene mindset: every feature should map to something a real 68000 + OCS can do.
@@ -46,7 +47,7 @@ amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src
               src/scope.ts (one function's code out of a file + its hash), tools/stamp.mjs (records a passing compare in the
               declaration: hashes of the level's and the owner's code; the page shows owner / stale / changed / pinned from them)
 tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
-              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. ui/tokens.css = design tokens
+              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. 07-paint.html (in paint/) = the editor with PAINT mode; it is not the index page yet. ui/tokens.css = design tokens
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
 .github/      build.yml: amigo/prebuilt → public/ (host.adf, player.bin, bench.bin), emulator → public/emu, tsc + vite build → site/tests/,
@@ -75,6 +76,6 @@ public/       not in git: host.adf and emu/, copied into the build as they are
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/player.bin amigo/asm/player.s`
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/bench.bin amigo/asm/bench.s`
 - **C changes:** after changing a file in `amigo/c/`, run `sh amigo/tools/build-c.sh` (needs `gcc-m68k-linux-gnu`), then rebuild `bench.bin` (it includes the C binary) and commit `amigo/prebuilt/`.
-- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`.
+- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`, `.../tests/07-paint.html`.
 - When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).

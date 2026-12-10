@@ -1,0 +1,221 @@
+/*
+ * Paint mode's panels: the toolbar's tools, the layers (in place of the outliner),
+ * the inspector (tool, palette, layer), the timeline's transport, the status bar
+ * and the PNG import dialog.
+ * UI rule: no explaining text in panels. One short label per control at most;
+ * what a control does is in its tooltip, what the tool does is in the status bar.
+ */
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import * as P from './pstore';
+import * as D from './pdoc';
+import type { Colours } from './pdoc';
+import { ICON, Svg } from './Timeline';
+
+export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
+const Stroke = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+
+export function PaintToolbar() {
+    usePaint();
+    const file = useRef<HTMLInputElement>(null), s = P.st, pal = s.doc.palette;
+    return (
+        <>
+            <span className="tb-group">
+                {P.TOOLS.map(t => <button key={t.id} className={'btn icon' + (s.tool === t.id ? ' on' : '')} title={`${t.name} (${t.key})`} onClick={() => P.setTool(t.id)}><Stroke d={t.d} /></button>)}
+            </span>
+            <span className="tb-group">
+                <button className={'btn icon' + (s.grid ? ' on' : '')} title="Show the grid" onClick={() => P.setGrid(!s.grid)}><Stroke d="M4 9h16M4 15h16M9 4v16M15 4v16" /></button>
+                <button className={'btn' + (s.gridSize === 8 ? ' on' : '')} title="Grid of 8 pixels" onClick={() => P.setGrid(s.grid, 8)}>8</button>
+                <button className={'btn' + (s.gridSize === 16 ? ' on' : '')} title="Grid of 16 pixels" onClick={() => P.setGrid(s.grid, 16)}>16</button>
+                <button className={'btn' + (s.snap ? ' on' : '')} title="Snap drawing to the grid" onClick={() => P.setSnap(!s.snap)}>Snap</button>
+            </span>
+            <button className="fgbg" title="Foreground and background colour. Click to swap (X)." onClick={() => P.swapColours()}>
+                <span className="bg" style={{ background: D.css(pal[s.bg]) }} /><span className="fg" style={{ background: D.css(pal[s.fg]) }} />
+            </button>
+            <span className="spacer" />
+            <span className="tb-group">
+                <button className="btn icon" disabled={!P.canUndo()} title="Undo (Ctrl+Z)" onClick={() => P.undo()}><Stroke d="M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-2" /></button>
+                <button className="btn icon" disabled={!P.canRedo()} title="Redo (Ctrl+Shift+Z)" onClick={() => P.redo()}><Stroke d="M15 7l5 5-5 5M20 12H10a5 5 0 000 10h2" /></button>
+            </span>
+            <span className="tb-group">
+                <button className="btn" title="Import a PNG as a new layer" onClick={() => file.current?.click()}>Import</button>
+                <button className="btn" title="Export the page as an indexed PNG" onClick={() => void P.exportPng()}>Export</button>
+                <input ref={file} type="file" accept="image/png,image/gif,image/jpeg" style={{ display: 'none' }}
+                    onChange={e => { const f = e.target.files?.[0]; if (f) void P.importFile(f); e.target.value = ''; }} />
+            </span>
+        </>
+    );
+}
+
+/** The layers, top = front. Drag a row to reorder, double-click its name to rename. */
+export function LayersPanel() {
+    usePaint();
+    const [edit, setEdit] = useState(0), [text, setText] = useState(''), drag = useRef(0);
+    const layers = P.st.doc.layers, n = layers.length;
+    return (
+        <aside className="panel outliner">
+            <div className="ph">Layers</div>
+            <div className="list">
+                {layers.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => (
+                    <div key={l.id} className={'row lrow' + (l.id === P.st.layer ? ' sel' : '')} draggable={edit !== l.id}
+                        onClick={() => P.selectLayer(l.id)}
+                        onDragStart={() => { drag.current = l.id; }} onDragOver={e => e.preventDefault()}
+                        onDrop={() => { if (drag.current && drag.current !== l.id) P.moveLayer(drag.current, i); drag.current = 0; }}>
+                        <button className={'eye' + (l.visible ? '' : ' off')} title={l.visible ? 'Hide the layer' : 'Show the layer'}
+                            onClick={e => { e.stopPropagation(); P.setLayer(l.id, { visible: !l.visible }); }}><Stroke d={l.visible ? 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z' : 'M3 3l18 18M10 6a9 9 0 0112 6 13 13 0 01-3 4M6 7a13 13 0 00-4 5s4 7 10 7a9 9 0 004-1'} /></button>
+                        {edit === l.id
+                            ? <input className="field" autoFocus value={text} onChange={e => setText(e.target.value)}
+                                onBlur={() => { if (text.trim()) P.setLayer(l.id, { name: text.trim() }); setEdit(0); }}
+                                onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEdit(0); }} />
+                            : <span className="lname" title="Double-click to rename, drag to reorder" onDoubleClick={() => { setEdit(l.id); setText(l.name); }}>{l.name}</span>}
+                    </div>
+                ))}
+            </div>
+            <div className="actions">
+                <button className="btn icon" title="New layer above the selected one" onClick={() => P.addLayer()}><Stroke d="M12 5v14M5 12h14" /></button>
+                <button className="btn icon" title="Duplicate the layer" onClick={() => P.duplicateLayer()}><Stroke d="M8 8h11v11H8zM5 16V5h11" /></button>
+                <button className="btn icon" disabled={n < 2} title="Delete the layer" onClick={() => P.deleteLayer()}><Stroke d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" /></button>
+            </div>
+        </aside>
+    );
+}
+
+/** A number field that commits on Enter or on leaving it. */
+function Num({ value, set, min, max, title, width = 48 }: { value: number; set: (v: number) => void; min: number; max: number; title: string; width?: number }) {
+    const [text, setText] = useState(String(value)), [focus, setFocus] = useState(false);
+    useEffect(() => { if (!focus) setText(String(value)); }, [value, focus]);
+    const commit = () => { const v = parseInt(text, 10); if (isFinite(v)) set(Math.max(min, Math.min(max, v))); else setText(String(value)); };
+    return <input className="field mono" style={{ width }} title={title} value={focus ? text : String(value)}
+        onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); commit(); }} onChange={e => setText(e.target.value)}
+        onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />;
+}
+
+export function PaintInspector() {
+    usePaint();
+    const s = P.st, doc = s.doc, tool = P.TOOLS.find(t => t.id === s.tool)!, l = P.activeLayer(), c = doc.palette[s.fg];
+    const chan = (k: number) => (c >> (8 - 4 * k)) & 15;
+    const setChan = (k: number, val: number) => P.setPaletteColour(s.fg, (c & ~(15 << (8 - 4 * k))) | (val << (8 - 4 * k)));
+    const sized = s.tool === 'draw' || s.tool === 'line' || s.tool === 'eraser';
+    return (
+        <aside className="panel inspector">
+            <div className="ph">Inspector</div>
+            <div className="prop"><span className="head">{tool.name}</span></div>
+            {sized && <div className="prop"><span className="lbl">size</span><Num value={s.size} set={P.setSize} min={1} max={16} title="Brush size in pixels ([ and ])" /></div>}
+
+            <div className="ph sect">Palette</div>
+            <div className="prop">
+                <span className="lbl">colours</span>
+                <select className="field" title="Colours in the document (bitplanes: 1 to 5)" value={doc.colours} onChange={e => P.setColours(+e.target.value as Colours)}>
+                    {[2, 4, 8, 16, 32].map(n => <option key={n} value={n}>{n}</option>)}
+                </select>
+            </div>
+            <div className="swatches">
+                {doc.palette.slice(0, doc.colours).map((p, i) => (
+                    <button key={i} className={'sw' + (i === s.fg ? ' fg' : '') + (i === s.bg ? ' bg' : '')} style={{ background: D.css(p) }}
+                        title={`${i} · ${D.hex3(p)} · left click: foreground, right click: background`}
+                        onClick={() => P.setColour('fg', i)} onContextMenu={e => { e.preventDefault(); P.setColour('bg', i); }} />
+                ))}
+            </div>
+            <div className="prop"><span className="lbl">colour</span><span className="mono">{s.fg} · {D.hex3(c)}</span></div>
+            {['R', 'G', 'B'].map((name, k) => (
+                <div className="prop" key={name}>
+                    <span className="lbl rgb">{name}</span>
+                    <input type="range" className="slider chan" min={0} max={15} step={1} value={chan(k)} title={`${name} of the foreground colour (0-15)`}
+                        onPointerDown={() => P.checkpoint()} onChange={e => setChan(k, +e.target.value)} />
+                    <span className="mono val">{chan(k)}</span>
+                </div>
+            ))}
+
+            {l && <>
+                <div className="ph sect">Layer</div>
+                <div className="prop"><span className="lbl">name</span><span>{l.name}</span></div>
+                <div className="prop">
+                    <span className="lbl">pos</span>
+                    <Num value={l.x} set={v => P.setLayer(l.id, { x: v })} min={-2048} max={2048} title="Layer position X on the page" />
+                    <Num value={l.y} set={v => P.setLayer(l.id, { y: v })} min={-2048} max={2048} title="Layer position Y on the page" />
+                </div>
+                <div className="prop"><span className="lbl">size</span><span className="mono">{l.w} × {l.h}</span></div>
+            </>}
+        </aside>
+    );
+}
+
+/** The paint document's own time: transport and scrubber. Layer tracks come with layer animation. */
+export function PaintTimeline() {
+    usePaint();
+    const T = P.st.time, end = P.st.doc.length - 1;
+    const [len, setLen] = useState(String(P.st.doc.length / P.FPS));
+    useEffect(() => setLen(String(P.st.doc.length / P.FPS)), [P.st.doc.length]);
+    return (
+        <section className="timeline">
+            <div className="transport">
+                <label className="len" title="Length of the paint document (1-60 s)">
+                    <input className="field mono" value={len} onChange={e => setLen(e.target.value)} onBlur={() => P.setLength(parseFloat(len) || 5)}
+                        onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') P.setLength(parseFloat(len) || 5); }} /> s
+                </label>
+                <span className="gap" />
+                <button className="btn icon" title="Go to the start" onClick={() => { P.play(false); P.seek(0); }}><Svg d={ICON.start} /></button>
+                <button className="btn icon" title="One frame back" onClick={() => { P.play(false); P.seek(T.t - 1); }}><Svg d={ICON.back} /></button>
+                <button className="btn icon" title="Play / pause" onClick={() => P.play(!T.playing)}><Svg d={T.playing ? ICON.pause : ICON.play} /></button>
+                <button className="btn icon" title="One frame forward" onClick={() => { P.play(false); P.seek(T.t + 1); }}><Svg d={ICON.fwd} /></button>
+                <button className="btn icon" title="Go to the end" onClick={() => { P.play(false); P.seek(end); }}><Svg d={ICON.end} /></button>
+                <span className="gap" />
+                <button className={'btn icon' + (T.loop ? ' on' : '')} title="Loop" onClick={() => P.setLoop(!T.loop)}><Svg d={ICON.loop} /></button>
+            </div>
+            <div className="scrub">
+                <span className="track-names-gap muted">time</span>
+                <input type="range" className="slider" min={0} max={end} step={1} value={T.t} onChange={e => { P.play(false); P.seek(+e.target.value); }} />
+                <span className="when mono">{(T.t / P.FPS).toFixed(2)} / {(P.st.doc.length / P.FPS).toFixed(2)} s</span>
+            </div>
+            <div className="tracks empty" />
+        </section>
+    );
+}
+
+/** Status bar: what the tool does, then what is under the mouse. */
+export function PaintStatus() {
+    usePaint();
+    useSyncExternalStore(P.subscribeMouse, P.getMouseVersion);
+    const s = P.st, m = P.mouse, tool = P.TOOLS.find(t => t.id === s.tool)!;
+    const c = m.inside ? D.pick(s.doc, m.x, m.y) : -1;
+    return (
+        <>
+            <span>{tool.name}: {tool.hint} · wheel zooms, Space-drag or middle-drag pans, F fits</span>
+            <span className="mono">{m.inside ? `x ${m.x} y ${m.y} · colour ${c} ${D.hex3(s.doc.palette[c])}` : ''}</span>
+            <span className="muted">{s.msg}</span>
+        </>
+    );
+}
+export function PaintInfo() {
+    usePaint();
+    const s = P.st;
+    return <span className="muted">{D.DOC_W} × {D.DOC_H} · {s.doc.colours} colours · {s.doc.layers.length} layers · layer {P.activeLayer()?.name ?? '-'} · zoom {s.zoom}×{s.grid ? ` · grid ${s.gridSize}` : ''}{s.snap ? ' · snap' : ''}</span>;
+}
+
+/** A picture with more colours than the document: how to bring it in. */
+export function ImportDialog() {
+    usePaint();
+    const p = P.st.pending;
+    const [palette, setPalette] = useState<'image' | 'doc'>('image'), [dither, setDither] = useState(false);
+    if (!p) return null;
+    return (
+        <div className="ai-lock dialog-lock">
+            <div className="dialog">
+                <div className="head">Import {p.name}</div>
+                <div className="mono muted">{p.pic.w} × {p.pic.h} · {p.colours > 256 ? 'over 256' : p.colours} colours → {P.st.doc.colours}</div>
+                <div className="prop">
+                    <span className="lbl">palette</span>
+                    <button className={'btn' + (palette === 'image' ? ' on' : '')} title={`Reduce the picture to ${P.st.doc.colours} colours and make them the document's palette. Other layers are mapped to the nearest new colour.`} onClick={() => setPalette('image')}>From picture</button>
+                    <button className={'btn' + (palette === 'doc' ? ' on' : '')} title="Keep the document's palette: every pixel takes its nearest colour." onClick={() => setPalette('doc')}>Keep document's</button>
+                </div>
+                <label className="prop" title="Mix neighbouring colours to fake the ones in between (Floyd-Steinberg)">
+                    <span className="lbl">dither</span><input type="checkbox" checked={dither} onChange={e => setDither(e.target.checked)} />
+                </label>
+                <div className="prop">
+                    <span className="spacer" />
+                    <button className="btn" onClick={() => P.cancelImport()}>Cancel</button>
+                    <button className="btn on" onClick={() => P.finishImport(p, palette, dither)}>Import</button>
+                </div>
+            </div>
+        </div>
+    );
+}
