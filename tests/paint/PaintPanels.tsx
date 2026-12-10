@@ -12,7 +12,7 @@ import type { Colours } from './pdoc';
 import { ICON, Svg } from './Timeline';
 
 export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
-const Stroke = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined}><path d={d} /></svg>;
 
 export function PaintToolbar() {
     usePaint();
@@ -20,7 +20,7 @@ export function PaintToolbar() {
     return (
         <>
             <span className="tb-group">
-                {P.TOOLS.map(t => <button key={t.id} className={'btn icon' + (s.tool === t.id ? ' on' : '')} title={`${t.name} (${t.key})`} onClick={() => P.setTool(t.id)}><Stroke d={t.d} /></button>)}
+                {P.TOOLS.map(t => <button key={t.id} className={'btn icon' + (s.tool === t.id ? ' on' : '') + (t.gap ? ' gap-after' : '')} title={`${t.name} (${t.key})`} onClick={() => P.setTool(t.id)}><Stroke d={t.d} dash={t.dash} /></button>)}
             </span>
             <span className="tb-group">
                 <button className={'btn icon' + (s.grid ? ' on' : '')} title="Show the grid" onClick={() => P.setGrid(!s.grid)}><Stroke d="M4 9h16M4 15h16M9 4v16M15 4v16" /></button>
@@ -89,6 +89,35 @@ function Num({ value, set, min, max, title, width = 48 }: { value: number; set: 
         onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />;
 }
 
+/** Turn, flip and scale: one set of controls for the lifted selection and for the grabbed brush. */
+function Transform({ sized }: { sized: boolean }) {
+    const s = P.st, target = P.transformTarget();
+    if (!target || (target === 'brush' && !sized)) return null;
+    const f = s.float, w = target === 'brush' ? s.brush!.w : f ? f.xf.w : s.sel!.w, h = target === 'brush' ? s.brush!.h : f ? f.xf.h : s.sel!.h;
+    const setW = (v: number) => P.resizeTarget(v, s.lock ? Math.max(1, Math.round(h * v / w)) : h);
+    const setH = (v: number) => P.resizeTarget(s.lock ? Math.max(1, Math.round(w * v / h)) : w, v);
+    return (
+        <>
+            <div className="ph sect">{target === 'brush' ? 'Brush transform' : 'Selection transform'}</div>
+            {f && <div className="prop"><span className="lbl">pos</span>
+                <Num value={f.x} set={v => P.moveFloat(v, f.y)} min={-2048} max={2048} title="X of the lifted pixels" />
+                <Num value={f.y} set={v => P.moveFloat(f.x, v)} min={-2048} max={2048} title="Y of the lifted pixels" /></div>}
+            <div className="prop"><span className="lbl">size</span>
+                <Num value={w} set={setW} min={1} max={1024} title="Width in pixels" />
+                <Num value={h} set={setH} min={1} max={1024} title="Height in pixels" />
+                <button className={'btn icon' + (s.lock ? ' on' : '')} title="Keep the shape when scaling" onClick={() => P.setLock(!s.lock)}><Stroke d="M7 11V8a5 5 0 0110 0v3M6 11h12v9H6z" /></button></div>
+            <div className="prop">
+                <button className="btn icon" title="Turn a quarter clockwise" onClick={() => P.transform(D.xfTurn)}><Stroke d="M20 11a8 8 0 10-3 6M20 5v6h-6" /></button>
+                <button className="btn icon" title="Flip left to right" onClick={() => P.transform(t => D.xfFlip(t, 'x'))}><Stroke d="M12 3v18M9 7l-5 5 5 5zM15 7l5 5-5 5z" /></button>
+                <button className="btn icon" title="Flip top to bottom" onClick={() => P.transform(t => D.xfFlip(t, 'y'))}><Stroke d="M3 12h18M7 9l5-5 5 5zM7 15l5 5 5-5z" /></button>
+                {f && <><span className="spacer" />
+                    <button className="btn" title="Put the pixels down (Enter)" onClick={() => P.commitFloat()}>Apply</button>
+                    <button className="btn" title="Drop the change (Esc)" onClick={() => P.cancelFloat()}>Cancel</button></>}
+            </div>
+        </>
+    );
+}
+
 export function PaintInspector() {
     usePaint();
     const s = P.st, doc = s.doc, tool = P.TOOLS.find(t => t.id === s.tool)!, l = P.activeLayer(), c = doc.palette[s.fg];
@@ -99,7 +128,11 @@ export function PaintInspector() {
         <aside className="panel inspector">
             <div className="ph">Inspector</div>
             <div className="prop"><span className="head">{tool.name}</span></div>
-            {sized && <div className="prop"><span className="lbl">size</span><Num value={s.size} set={P.setSize} min={1} max={16} title="Brush size in pixels ([ and ])" /></div>}
+            {sized && (s.brush
+                ? <div className="prop"><span className="lbl">brush</span><span className="mono">{s.brush.w} × {s.brush.h}</span>
+                    <button className="btn" title="Drop the grabbed brush: back to the square brush" onClick={() => P.setBrush(null)}>Square</button></div>
+                : <div className="prop"><span className="lbl">size</span><Num value={s.size} set={P.setSize} min={1} max={16} title="Brush size in pixels ([ and ])" /></div>)}
+            <Transform sized={sized} />
 
             <div className="ph sect">Palette</div>
             <div className="prop">

@@ -44,15 +44,82 @@ export function composite(doc: Doc, out: Uint32Array): void {
     }
 }
 
-/** Sets one pixel of a layer, given in page coordinates. Outside the layer: nothing. */
-export function plot(l: Layer, x: number, y: number, c: number): void {
+/** May this page pixel be changed? (The selection, when there is one.) */
+export type Clip = ((x: number, y: number) => boolean) | undefined;
+/** Sets one pixel of a layer, given in page coordinates. Outside the layer or the clip: nothing. */
+export function plot(l: Layer, x: number, y: number, c: number, clip?: Clip): void {
     const lx = x - l.x, ly = y - l.y;
-    if (lx >= 0 && ly >= 0 && lx < l.w && ly < l.h) l.px[ly * l.w + lx] = c;
+    if (lx >= 0 && ly >= 0 && lx < l.w && ly < l.h && (!clip || clip(x, y))) l.px[ly * l.w + lx] = c;
 }
 /** A square brush of `size` pixels, centred on x, y. */
-export function dab(l: Layer, x: number, y: number, c: number, size: number): void {
+export function dab(l: Layer, x: number, y: number, c: number, size: number, clip?: Clip): void {
     const o = (size - 1) >> 1;
-    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) plot(l, x - o + i, y - o + j, c);
+    for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) plot(l, x - o + i, y - o + j, c, clip);
+}
+
+// --- pieces: a block of pixels cut or copied from a layer (a grabbed brush, a lifted selection) ---
+export interface Piece { w: number; h: number; px: Uint8Array; }
+/**
+ * A piece with its transform, shared by the brush and the lifted selection: `base` holds the pixels after
+ * turns and flips, at their original size; `piece` is base scaled to w x h (nearest pixel), which is what shows.
+ */
+export interface Xf { base: Piece; w: number; h: number; piece: Piece; }
+export const xfOf = (p: Piece): Xf => ({ base: p, w: p.w, h: p.h, piece: p });
+function resample(p: Piece, w: number, h: number): Piece {
+    if (w === p.w && h === p.h) return p;
+    const px = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) { const sy = Math.min(p.h - 1, Math.floor((y + .5) * p.h / h)); for (let x = 0; x < w; x++) px[y * w + x] = p.px[sy * p.w + Math.min(p.w - 1, Math.floor((x + .5) * p.w / w))]; }
+    return { w, h, px };
+}
+export function xfResize(t: Xf, w: number, h: number): Xf {
+    w = Math.max(1, Math.min(1024, Math.round(w))); h = Math.max(1, Math.min(1024, Math.round(h)));
+    return { base: t.base, w, h, piece: resample(t.base, w, h) };
+}
+export function xfFlip(t: Xf, axis: 'x' | 'y'): Xf {
+    const b = t.base, px = new Uint8Array(b.px.length);
+    for (let y = 0; y < b.h; y++) for (let x = 0; x < b.w; x++) px[y * b.w + x] = b.px[axis === 'x' ? y * b.w + (b.w - 1 - x) : (b.h - 1 - y) * b.w + x];
+    return xfResize({ ...t, base: { w: b.w, h: b.h, px } }, t.w, t.h);
+}
+/** A quarter turn clockwise. */
+export function xfTurn(t: Xf): Xf {
+    const b = t.base, px = new Uint8Array(b.px.length);
+    for (let y = 0; y < b.w; y++) for (let x = 0; x < b.h; x++) px[y * b.h + x] = b.px[(b.h - 1 - x) * b.w + y];
+    return xfResize({ ...t, base: { w: b.h, h: b.w, px } }, t.h, t.w);
+}
+/** Copies a page rectangle out of a layer. `mask` (page-rect sized, 1 = take) limits it; `cut` clears what was taken. */
+export function grab(l: Layer, x: number, y: number, w: number, h: number, mask?: Uint8Array, cut = false): Piece {
+    const px = new Uint8Array(w * h).fill(NONE);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        if (mask && !mask[j * w + i]) continue;
+        const lx = x + i - l.x, ly = y + j - l.y;
+        if (lx < 0 || ly < 0 || lx >= l.w || ly >= l.h) continue;
+        px[j * w + i] = l.px[ly * l.w + lx];
+        if (cut) l.px[ly * l.w + lx] = NONE;
+    }
+    return { w, h, px };
+}
+/** Puts a piece on a layer with its top left at page x, y. `as`: the piece's own colours, or one colour (NONE erases) for every set pixel. */
+export function stamp(l: Layer, p: Piece, x: number, y: number, as: 'own' | number, clip?: Clip): void {
+    for (let j = 0; j < p.h; j++) for (let i = 0; i < p.w; i++) { const c = p.px[j * p.w + i]; if (c !== NONE) plot(l, x + i, y + j, as === 'own' ? c : as, clip); }
+}
+/** The inside of a closed polygon (page points x0, y0, x1, y1, ...) as a mask with its bounds; even-odd rule. */
+export function polygonMask(pts: number[]): { x: number; y: number; w: number; h: number; mask: Uint8Array } | null {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < pts.length; i += 2) { x0 = Math.min(x0, pts[i]); x1 = Math.max(x1, pts[i]); y0 = Math.min(y0, pts[i + 1]); y1 = Math.max(y1, pts[i + 1]); }
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(DOC_W - 1, x1); y1 = Math.min(DOC_H - 1, y1);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (pts.length < 6 || w < 1 || h < 1) return null;
+    const mask = new Uint8Array(w * h), n = pts.length / 2;
+    for (let y = 0; y < h; y++) {
+        const yc = y0 + y + .5, xs: number[] = [];
+        for (let i = 0, j = n - 1; i < n; j = i++) {
+            const ay = pts[i * 2 + 1], by = pts[j * 2 + 1];
+            if ((ay > yc) !== (by > yc)) xs.push(pts[i * 2] + (yc - ay) / (by - ay) * (pts[j * 2] - pts[i * 2]));
+        }
+        xs.sort((a, b) => a - b);
+        for (let k = 0; k + 1 < xs.length; k += 2) for (let x = Math.max(x0, Math.round(xs[k])); x < Math.min(x1 + 1, Math.round(xs[k + 1])); x++) mask[y * w + x - x0] = 1;
+    }
+    return mask.some(v => v) ? { x: x0, y: y0, w, h, mask } : null;
 }
 /** Every pixel on the line from x0,y0 to x1,y1 (Bresenham). */
 export function line(x0: number, y0: number, x1: number, y1: number, each: (x: number, y: number) => void): void {
@@ -66,22 +133,23 @@ export function line(x0: number, y0: number, x1: number, y1: number, each: (x: n
     }
 }
 /** Flood fill inside one layer, from page position x, y: the connected area of the colour found there. */
-export function flood(l: Layer, x: number, y: number, c: number): void {
+export function flood(l: Layer, x: number, y: number, c: number, clip?: Clip): void {
     const sx = x - l.x, sy = y - l.y;
-    if (sx < 0 || sy < 0 || sx >= l.w || sy >= l.h) return;
+    if (sx < 0 || sy < 0 || sx >= l.w || sy >= l.h || (clip && !clip(x, y))) return;
     const from = l.px[sy * l.w + sx];
     if (from === c) return;
+    const ok = (i: number, j: number) => l.px[j * l.w + i] === from && (!clip || clip(i + l.x, j + l.y));
     const stack = [sx, sy];
     while (stack.length) {
         const py = stack.pop()!, px = stack.pop()!;
         let a = px, b = px;
-        if (l.px[py * l.w + px] !== from) continue;
-        while (a > 0 && l.px[py * l.w + a - 1] === from) a--;
-        while (b < l.w - 1 && l.px[py * l.w + b + 1] === from) b++;
+        if (!ok(px, py)) continue;
+        while (a > 0 && ok(a - 1, py)) a--;
+        while (b < l.w - 1 && ok(b + 1, py)) b++;
         for (let i = a; i <= b; i++) {
             l.px[py * l.w + i] = c;
-            if (py > 0 && l.px[(py - 1) * l.w + i] === from) stack.push(i, py - 1);
-            if (py < l.h - 1 && l.px[(py + 1) * l.w + i] === from) stack.push(i, py + 1);
+            if (py > 0 && ok(i, py - 1)) stack.push(i, py - 1);
+            if (py < l.h - 1 && ok(i, py + 1)) stack.push(i, py + 1);
         }
     }
 }

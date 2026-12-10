@@ -9,14 +9,22 @@ import * as D from './pdoc';
 import type { Doc, Layer, Colours } from './pdoc';
 import { decodePicture, encodeIndexedPng, type Picture } from './png';
 
-export type Tool = 'draw' | 'line' | 'eraser' | 'fill' | 'picker';
-export const TOOLS: { id: Tool; name: string; key: string; hint: string; d: string }[] = [
-    { id: 'draw', name: 'Draw', key: 'B', hint: 'drag to draw · left: foreground colour, right: background colour', d: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3' },
+export type Tool = 'move' | 'rect' | 'lasso' | 'draw' | 'line' | 'eraser' | 'fill' | 'picker' | 'grab';
+/** `gap`: a little space after it in the toolbar; `dash`: its icon is drawn dashed. */
+export const TOOLS: { id: Tool; name: string; key: string; hint: string; d: string; gap?: boolean; dash?: boolean }[] = [
+    { id: 'move', name: 'Move', key: 'V', hint: 'drag to move the layer, or the selected pixels · drag a handle to scale (Shift keeps the shape) · Enter applies, Esc cancels',
+        d: 'M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3' },
+    { id: 'rect', name: 'Select rectangle', key: 'M', hint: 'drag to select · click to deselect · tools then only change the selection · Del clears it', d: 'M4 5h16v14H4z', dash: true },
+    { id: 'lasso', name: 'Select lasso', key: 'Q', hint: 'drag around an area to select it · click to deselect', d: 'M5 11c0-4 3-6 7-6s8 2 8 6-4 6-8 6c-2 0-4-.6-5-1.6M7 15c-2 1-2 3 0 3s1-3-2-1l-1 4', gap: true },
+    { id: 'draw', name: 'Draw', key: 'B', hint: 'drag to draw · left: foreground colour (a grabbed brush: its own colours), right: background colour', d: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3' },
     { id: 'line', name: 'Line', key: 'L', hint: 'drag from start to end · Shift: straight or 45°', d: 'M5 19L19 5' },
     { id: 'eraser', name: 'Eraser', key: 'E', hint: 'drag to clear pixels of the layer', d: 'M4 16l9-9 6 6-6 6H8zM9 11l6 6M8 19h12' },
     { id: 'fill', name: 'Fill', key: 'G', hint: 'click an area of the layer to fill it', d: 'M6 12l6-7 7 7-6 6a2 2 0 01-3 0zM5 12h14M19 16c1 1.5 1.5 2.5 1.5 3.2a1.5 1.5 0 01-3 0c0-.7.5-1.7 1.5-3.2' },
-    { id: 'picker', name: 'Colour picker', key: 'I', hint: 'click a pixel to take its colour · left: foreground, right: background', d: 'M12 8l4 4-8 8H4v-4zM14 6l4 4M15 5l2-2 4 4-2 2' },
+    { id: 'picker', name: 'Colour picker', key: 'I', hint: 'click a pixel to take its colour · left: foreground, right: background', d: 'M12 8l4 4-8 8H4v-4zM14 6l4 4M15 5l2-2 4 4-2 2', gap: true },
+    { id: 'grab', name: 'Grab brush', key: 'R', hint: 'drag over part of the layer to pick it up as the brush · right button: cut it out · then draw with it', d: 'M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z' },
 ];
+/** The selection: a page rectangle with a mask (1 = selected); `poly` keeps a lasso's outline for drawing it. */
+export interface Sel { x: number; y: number; w: number; h: number; mask: Uint8Array; poly?: number[]; }
 export const FPS = 50;
 
 export const st = {
@@ -26,6 +34,12 @@ export const st = {
     tool: 'draw' as Tool,
     fg: 1, bg: 0, size: 1,
     grid: false, gridSize: 16 as 8 | 16, snap: false,
+    sel: null as Sel | null,
+    /** The selected pixels, lifted off the layer: moved and transformed, then put down (Enter) or dropped (Esc). */
+    float: null as { xf: D.Xf; x: number; y: number } | null,
+    /** A grabbed brush: the drawing tools stamp it in place of the square. */
+    brush: null as D.Xf | null,
+    lock: true,                                       // scaling keeps the shape
     zoom: 1,
     time: { t: 0, playing: false, loop: false },
     msg: '',
@@ -55,11 +69,12 @@ interface Snap { doc: Doc; layer: number; }
 const undoStack: Snap[] = [], redoStack: Snap[] = [];
 const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer });
 /** Call before any change to the document: the state as it is becomes an undo step. */
-export function checkpoint(): void { undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+export function checkpoint(): void { if (st.float) commitFloat(); undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
 /** Before drawing into a layer: its pixels become a copy, so the undo step keeps the old ones. */
 export function touch(l: Layer): void { l.px = l.px.slice(); }
 export const canUndo = () => undoStack.length > 0, canRedo = () => redoStack.length > 0;
 function restore(from: Snap[], to: Snap[]): void {
+    if (st.float) { cancelFloat(); return; }                         // undo while pixels are lifted: put them back
     const s = from.pop();
     if (!s) return;
     to.push(snap());
@@ -68,9 +83,79 @@ function restore(from: Snap[], to: Snap[]): void {
 }
 export const undo = () => restore(undoStack, redoStack), redo = () => restore(redoStack, undoStack);
 
+// --- selection, lifted pixels, brush ---
+/** The selection as a test on page pixels, for the drawing routines; undefined when nothing is selected. */
+export function clip(): D.Clip {
+    const s = st.sel;
+    return s ? (x, y) => x >= s.x && y >= s.y && x < s.x + s.w && y < s.y + s.h && s.mask[(y - s.y) * s.w + x - s.x] === 1 : undefined;
+}
+const rectSel = (x: number, y: number, w: number, h: number): Sel => ({ x, y, w, h, mask: new Uint8Array(w * h).fill(1) });
+export function select(s: Sel | null): void { commitFloat(); st.sel = s; changed(); }
+export function selectRect(x: number, y: number, w: number, h: number): void { select(w > 0 && h > 0 ? rectSel(x, y, w, h) : null); }
+export function selectAll(): void { selectRect(0, 0, D.DOC_W, D.DOC_H); }
+/** Lifts the selected pixels off the layer (one undo step with whatever follows until they are put down). */
+export function lift(): boolean {
+    const l = activeLayer(), s = st.sel;
+    if (st.float) return true;
+    if (!l || !s) return false;
+    checkpoint(); touch(l);
+    st.float = { xf: D.xfOf(D.grab(l, s.x, s.y, s.w, s.h, s.mask, true)), x: s.x, y: s.y };
+    changed();
+    return true;
+}
+/** Puts the lifted pixels down where they are. The selection becomes their rectangle. */
+export function commitFloat(): void {
+    const f = st.float, l = activeLayer();
+    if (!f) return;
+    if (l) D.stamp(l, f.xf.piece, f.x, f.y, 'own');
+    st.float = null; st.sel = rectSel(f.x, f.y, f.xf.w, f.xf.h);
+    changed();
+}
+/** Drops the lifted pixels: the layer is as it was before the lift. */
+export function cancelFloat(): void {
+    if (!st.float) return;
+    st.float = null;
+    const s = undoStack.pop();
+    if (s) st.doc = s.doc;
+    changed();
+}
+export function moveFloat(x: number, y: number): void { if (st.float && (st.float.x !== x || st.float.y !== y)) { st.float = { ...st.float, x, y }; changed(); } }
+/** Clears the selected pixels (or throws the lifted ones away). */
+export function deleteSelection(): void {
+    const l = activeLayer(), s = st.sel;
+    if (st.float) { st.float = null; changed(); return; }
+    if (!l || !s) return;
+    checkpoint(); touch(l); D.grab(l, s.x, s.y, s.w, s.h, s.mask, true);
+    changed();
+}
+export function setBrush(p: D.Piece | null): void { st.brush = p ? D.xfOf(p) : null; changed(); }
+export function setLock(on: boolean): void { st.lock = on; changed(); }
+/** What the transform controls act on: the lifted pixels (a selection is lifted first), else the grabbed brush. */
+export function transformTarget(): 'float' | 'brush' | null { return st.float || st.sel ? 'float' : st.brush ? 'brush' : null; }
+/** One transform, on the lifted selection or on the brush: the same code for both. */
+export function transform(op: (t: D.Xf) => D.Xf): void {
+    if ((st.float || st.sel) && lift()) { const f = st.float!; st.float = { ...f, xf: op(f.xf) }; changed(); }
+    else if (st.brush) { st.brush = op(st.brush); changed(); }
+}
+export function resizeTarget(w: number, h: number): void { transform(t => D.xfResize(t, w, h)); }
+/** Sets the lifted pixels' rectangle (dragging a handle). */
+export function setFloatRect(x: number, y: number, w: number, h: number): void {
+    const f = st.float;
+    if (!f || (f.x === x && f.y === y && f.xf.w === w && f.xf.h === h)) return;
+    st.float = { x, y, xf: D.xfResize(f.xf, w, h) };
+    changed();
+}
+/** Moves a layer while it is dragged (the drag makes its own undo step first). */
+export function placeLayer(id: number, x: number, y: number): void {
+    const i = st.doc.layers.findIndex(l => l.id === id);
+    if (i < 0 || (st.doc.layers[i].x === x && st.doc.layers[i].y === y)) return;
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers[i] = { ...st.doc.layers[i], x, y };
+    changed();
+}
+
 // --- settings ---
 export function setMode(m: 'demo' | 'paint'): void { st.mode = m; changed(); }
-export function setTool(t: Tool): void { st.tool = t; changed(); }
+export function setTool(t: Tool): void { if (t !== 'move') commitFloat(); st.tool = t; changed(); }
 export function setColour(which: 'fg' | 'bg', c: number): void { st[which] = Math.max(0, Math.min(st.doc.colours - 1, c)); changed(); }
 export function swapColours(): void { const f = st.fg; st.fg = st.bg; st.bg = f; changed(); }
 export function setSize(n: number): void { st.size = Math.max(1, Math.min(16, Math.round(n) || 1)); changed(); }
@@ -97,7 +182,7 @@ export function setColours(n: Colours): void {
 }
 
 // --- layers (doc.layers[0] is the bottom) ---
-export function selectLayer(id: number): void { st.layer = id; changed(); }
+export function selectLayer(id: number): void { commitFloat(); st.layer = id; changed(); }
 export function addLayer(): void {
     checkpoint();
     const l = D.newLayer(st.doc, 'Layer ' + st.doc.nextId), at = st.doc.layers.findIndex(x => x.id === st.layer);

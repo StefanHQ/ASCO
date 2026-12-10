@@ -3,17 +3,34 @@
  * grid, the line preview and the brush outline on top. Mouse: left paints with
  * the foreground colour, right with the background colour (as in DPaint); the
  * wheel zooms, middle-drag or Space-drag pans.
- * Tool keys (as in Aseprite): B draw, L line, E eraser, G fill, I picker;
- * X swaps the colours, [ and ] change the brush size, Ctrl+Z / Ctrl+Shift+Z undo and redo.
+ * Tool keys (as in Aseprite): V move, M select, Q lasso, B draw, L line, E eraser,
+ * G fill, I picker, R grab brush; X swaps the colours, [ and ] change the brush size,
+ * Ctrl+Z / Ctrl+Shift+Z undo and redo, Ctrl+A / Ctrl+D select all / none, Del clears
+ * the selection, Enter / Esc put down / drop lifted pixels.
+ * A selection limits what the drawing tools change. The move tool lifts the selected
+ * pixels: they float over the page with a box and handles until they are put down.
  */
 import { useEffect, useRef } from 'react';
 import * as P from './pstore';
 import * as D from './pdoc';
 
+/** A piece as a small canvas in the palette's colours, kept until the piece or the palette changes. */
+const pieceCache = new WeakMap<D.Piece, { pal: number[]; cv: HTMLCanvasElement }>();
+function pieceCanvas(p: D.Piece, pal: number[]): HTMLCanvasElement {
+    const hit = pieceCache.get(p);
+    if (hit && hit.pal === pal) return hit.cv;
+    const cv = document.createElement('canvas'); cv.width = p.w; cv.height = p.h;
+    const ctx = cv.getContext('2d')!, img = ctx.createImageData(p.w, p.h), out = new Uint32Array(img.data.buffer), rgb = pal.map(D.rgba);
+    for (let i = 0; i < p.px.length; i++) out[i] = p.px[i] === D.NONE ? 0 : rgb[p.px[i]];
+    ctx.putImageData(img, 0, 0);
+    pieceCache.set(p, { pal, cv });
+    return cv;
+}
+
 export function PaintView() {
-    const box = useRef<HTMLDivElement>(null), pic = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null);
+    const host = useRef<HTMLDivElement>(null), pic = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null);
     useEffect(() => {
-        const el = box.current!, cv = pic.current!, ov = over.current!;
+        const el = host.current!, cv = pic.current!, ov = over.current!;
         const ctx = cv.getContext('2d')!, img = ctx.createImageData(D.DOC_W, D.DOC_H), buf = new Uint32Array(img.data.buffer);
         const v = { zoom: 1, ox: 0, oy: 0, fitted: true };
         const fit = () => Math.max(1, Math.floor(Math.min((el.clientWidth - 16) / D.DOC_W, (el.clientHeight - 16) / D.DOC_H)));
@@ -41,36 +58,83 @@ export function PaintView() {
         // --- mouse ---
         let space = false;
         let pan: { x: number; y: number; ox: number; oy: number } | null = null;
-        let stroke: { c: number; x: number; y: number } | null = null;         // draw, eraser: the last point
-        let rubber: { c: number; x0: number; y0: number; x1: number; y1: number } | null = null;   // line
+        let stroke: { c: number | 'own'; x: number; y: number } | null = null;   // draw, eraser: the last point
+        let rubber: { c: number | 'own'; x0: number; y0: number; x1: number; y1: number } | null = null;   // line
+        let box: { x0: number; y0: number; x1: number; y1: number; cut: boolean } | null = null;            // select rectangle, grab brush
+        let lasso: number[] | null = null;
+        let moving: { kind: 'layer' | 'float'; id: number; dx: number; dy: number; started: boolean } | null = null;
+        let sizing: { h: number; ax: number; ay: number; w: number; hgt: number } | null = null;           // a handle of the lifted pixels
         let picking = '' as '' | 'fg' | 'bg';
+        /** The mouse as a page position: exact (fx, fy) and as the pixel the tools use (x, y; snapped to the grid when snap is on). */
         const at = (e: PointerEvent | WheelEvent) => {
             const r = el.getBoundingClientRect(), fx = (e.clientX - r.left - v.ox) / v.zoom, fy = (e.clientY - r.top - v.oy) / v.zoom;
             const g = P.st.gridSize;
-            return P.st.snap ? { x: Math.round(fx / g) * g, y: Math.round(fy / g) * g } : { x: Math.floor(fx), y: Math.floor(fy) };
+            return P.st.snap ? { fx, fy, x: Math.round(fx / g) * g, y: Math.round(fy / g) * g } : { fx, fy, x: Math.floor(fx), y: Math.floor(fy) };
         };
         const layer = () => { const l = P.activeLayer(); if (l && !l.visible) { P.st.msg = 'the layer is hidden'; P.changed(); return undefined; } return l; };
+        /** One touch of the brush on the layer: the grabbed brush (centred), else the square. */
+        const touchDown = (l: D.Layer, x: number, y: number, c: number | 'own') => {
+            const b = P.st.brush?.piece;
+            if (b) D.stamp(l, b, x - (b.w >> 1), y - (b.h >> 1), c, P.clip());
+            else D.dab(l, x, y, c as number, P.st.size, P.clip());
+        };
+        /** The 8 handles of the lifted pixels' box, as page positions (corner or edge middle), in a fixed order. */
+        const handles = () => {
+            const f = P.st.float;
+            if (!f) return [];
+            const { x, y } = f, w = f.xf.w, h = f.xf.h;
+            return [[x, y], [x + w / 2, y], [x + w, y], [x + w, y + h / 2], [x + w, y + h], [x + w / 2, y + h], [x, y + h], [x, y + h / 2]];
+        };
         const onDown = (e: PointerEvent) => {
             if (e.button === 1 || (e.button === 0 && space)) { pan = { x: e.clientX, y: e.clientY, ox: v.ox, oy: v.oy }; el.setPointerCapture(e.pointerId); el.classList.add('panning'); e.preventDefault(); return; }
             if (e.button !== 0 && e.button !== 2) return;
-            const { x, y } = at(e), right = e.button === 2, tool = P.st.tool;
+            const { x, y, fx, fy } = at(e), right = e.button === 2, tool = P.st.tool;
             el.setPointerCapture(e.pointerId);
             if (tool === 'picker') { picking = right ? 'bg' : 'fg'; P.setColour(picking, D.pick(P.st.doc, x, y)); return; }
+            if (tool === 'rect' || tool === 'grab') { box = { x0: x, y0: y, x1: x, y1: y, cut: right }; dirty = true; return; }
+            if (tool === 'lasso') { lasso = [x, y]; dirty = true; return; }
             const l = layer();
             if (!l) return;
-            const c = tool === 'eraser' ? D.NONE : right ? P.st.bg : P.st.fg;
+            if (tool === 'move') {
+                const f = P.st.float, hs = handles(), hi = hs.findIndex(([hx, hy]) => Math.abs(hx - fx) * v.zoom <= 6 && Math.abs(hy - fy) * v.zoom <= 6);
+                if (f && hi >= 0) { const o = hs[(hi + 4) % 8]; sizing = { h: hi, ax: o[0], ay: o[1], w: f.xf.w, hgt: f.xf.h }; return; }
+                const inside = (r: { x: number; y: number; w: number; h: number }) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+                if (f && !inside({ x: f.x, y: f.y, w: f.xf.w, h: f.xf.h })) { P.commitFloat(); return; }          // a click outside puts them down
+                if (f || (P.st.sel && inside(P.st.sel))) {
+                    if (!P.lift()) return;
+                    const g = P.st.float!; moving = { kind: 'float', id: 0, dx: x - g.x, dy: y - g.y, started: true };
+                } else moving = { kind: 'layer', id: l.id, dx: x - l.x, dy: y - l.y, started: false };
+                return;
+            }
+            const c = tool === 'eraser' ? D.NONE : right ? P.st.bg : P.st.brush ? 'own' : P.st.fg;
             if (tool === 'line') { rubber = { c, x0: x, y0: y, x1: x, y1: y }; dirty = true; return; }
             P.checkpoint(); P.touch(l);
-            if (tool === 'fill') D.flood(l, x, y, c);
-            else { D.dab(l, x, y, c, P.st.size); stroke = { c, x, y }; }
+            if (tool === 'fill') D.flood(l, x, y, c as number, P.clip());
+            else { touchDown(l, x, y, c); stroke = { c, x, y }; }
             P.changed();
         };
         const onMove = (e: PointerEvent) => {
             if (pan) { v.ox = pan.ox + e.clientX - pan.x; v.oy = pan.oy + e.clientY - pan.y; v.fitted = false; place(); return; }
-            const { x, y } = at(e);
+            const { x, y, fx, fy } = at(e);
             P.moved(x, y, x >= 0 && y >= 0 && x < D.DOC_W && y < D.DOC_H);
             dirty = true;
             if (picking) { P.setColour(picking, D.pick(P.st.doc, x, y)); return; }
+            if (box) { box.x1 = x; box.y1 = y; return; }
+            if (lasso) { if (lasso[lasso.length - 2] !== x || lasso[lasso.length - 1] !== y) lasso.push(x, y); return; }
+            if (sizing && P.st.float) {
+                // the handle's opposite side stays; corners keep the shape when locked or with Shift
+                const s = sizing, corner = s.h % 2 === 0, horiz = s.h === 3 || s.h === 7;
+                let w = corner || horiz ? Math.max(1, Math.round(Math.abs(fx - s.ax))) : s.w, h = corner || !horiz ? Math.max(1, Math.round(Math.abs(fy - s.ay))) : s.hgt;
+                if (corner && (P.st.lock || e.shiftKey)) { const k = Math.max(w / s.w, h / s.hgt); w = Math.max(1, Math.round(s.w * k)); h = Math.max(1, Math.round(s.hgt * k)); }
+                const left = corner || horiz ? (fx < s.ax ? s.ax - w : s.ax) : P.st.float.x, top = corner || !horiz ? (fy < s.ay ? s.ay - h : s.ay) : P.st.float.y;
+                P.setFloatRect(Math.round(left), Math.round(top), w, h);
+                return;
+            }
+            if (moving) {
+                if (moving.kind === 'float') P.moveFloat(x - moving.dx, y - moving.dy);
+                else { if (!moving.started) { P.checkpoint(); moving.started = true; } P.placeLayer(moving.id, x - moving.dx, y - moving.dy); }
+                return;
+            }
             if (rubber) {
                 rubber.x1 = x; rubber.y1 = y;
                 if (e.shiftKey) {                                               // straight or 45 degrees
@@ -83,7 +147,7 @@ export function PaintView() {
             const l = stroke && P.activeLayer();
             if (stroke && l && (x !== stroke.x || y !== stroke.y)) {
                 const s = stroke;
-                D.line(s.x, s.y, x, y, (px, py) => D.dab(l, px, py, s.c, P.st.size));
+                D.line(s.x, s.y, x, y, (px, py) => touchDown(l, px, py, s.c));
                 s.x = x; s.y = y;
                 P.changed();
             }
@@ -91,9 +155,25 @@ export function PaintView() {
         const onUp = () => {
             if (rubber) {
                 const l = layer(), r = rubber;
-                if (l) { P.checkpoint(); P.touch(l); D.line(r.x0, r.y0, r.x1, r.y1, (px, py) => D.dab(l, px, py, r.c, P.st.size)); P.changed(); }
+                if (l) { P.checkpoint(); P.touch(l); D.line(r.x0, r.y0, r.x1, r.y1, (px, py) => touchDown(l, px, py, r.c)); P.changed(); }
             }
-            pan = null; stroke = null; rubber = null; picking = ''; el.classList.remove('panning'); dirty = true;
+            if (box) {
+                const x = Math.max(0, Math.min(box.x0, box.x1)), y = Math.max(0, Math.min(box.y0, box.y1));
+                const w = Math.min(D.DOC_W, Math.max(box.x0, box.x1) + (P.st.snap ? 0 : 1)) - x, h = Math.min(D.DOC_H, Math.max(box.y0, box.y1) + (P.st.snap ? 0 : 1)) - y;
+                const dragged = box.x0 !== box.x1 || box.y0 !== box.y1;
+                if (P.st.tool === 'rect') P.selectRect(x, y, dragged ? w : 0, dragged ? h : 0);
+                else if (dragged && w > 0 && h > 0) {                           // grab brush: copy (right button: cut), then draw with it
+                    const l = layer();
+                    if (l) {
+                        if (box.cut) { P.checkpoint(); P.touch(l); }
+                        const piece = D.grab(l, x, y, w, h, undefined, box.cut);
+                        if (piece.px.some(c => c !== D.NONE)) { P.setBrush(piece); P.setTool('draw'); } else { P.st.msg = 'nothing there to grab on this layer'; P.changed(); }
+                    }
+                }
+            }
+            if (lasso) { const m = lasso.length >= 6 ? D.polygonMask(lasso) : null; P.select(m ? { ...m, poly: lasso } : null); }
+            pan = null; stroke = null; rubber = null; box = null; lasso = null; moving = null; sizing = null; picking = '';
+            el.classList.remove('panning'); dirty = true;
         };
         const onWheel = (e: WheelEvent) => {
             e.preventDefault();
@@ -111,8 +191,14 @@ export function PaintView() {
             if (e.ctrlKey || e.metaKey) {
                 if (k === 'z') { if (e.shiftKey) P.redo(); else P.undo(); e.preventDefault(); }
                 else if (k === 'y') { P.redo(); e.preventDefault(); }
+                else if (k === 'a') { P.selectAll(); e.preventDefault(); }
+                else if (k === 'd') { P.select(null); e.preventDefault(); }
                 return;
             }
+            // (preventDefault: Enter must not also press the button that was clicked last)
+            if (k === 'enter') { P.commitFloat(); e.preventDefault(); return; }
+            if (k === 'escape') { if (P.st.float) P.cancelFloat(); else P.select(null); e.preventDefault(); return; }
+            if (k === 'delete' || k === 'backspace') { P.deleteSelection(); e.preventDefault(); return; }
             const tool = P.TOOLS.find(x => x.key.toLowerCase() === k);
             if (tool) P.setTool(tool.id);
             else if (k === 'x') P.swapColours();
@@ -148,14 +234,45 @@ export function PaintView() {
                 o.setLineDash([4, 4]); o.strokeStyle = 'rgba(122,184,255,.6)';
                 o.strokeRect(ox + l.x * z + .5, oy + l.y * z + .5, l.w * z - 1, l.h * z - 1); o.setLineDash([]);
             }
-            if (rubber) {                                                                                   // the line being pulled
-                o.fillStyle = rubber.c === D.NONE ? '#fff' : D.css(P.st.doc.palette[rubber.c]);
-                D.line(rubber.x0, rubber.y0, rubber.x1, rubber.y1, (px, py) => { const s = P.st.size, q = (s - 1) >> 1; o.fillRect(ox + (px - q) * z, oy + (py - q) * z, s * z, s * z); });
+            const brush = P.st.brush?.piece, pal = P.st.doc.palette;
+            const paintPiece = (p: D.Piece, x: number, y: number, alpha: number) => {                        // a piece's pixels, over the page
+                const pc = pieceCanvas(p, pal);
+                o.imageSmoothingEnabled = false; o.globalAlpha = alpha;
+                o.drawImage(pc, ox + x * z, oy + y * z, p.w * z, p.h * z); o.globalAlpha = 1;
+            };
+            const dashed = (path: () => void) => {
+                o.setLineDash([4, 4]); o.lineDashOffset = 0; o.strokeStyle = '#000'; path(); o.stroke();
+                o.lineDashOffset = 4; o.strokeStyle = '#fff'; path(); o.stroke(); o.setLineDash([]);
+            };
+            const sel = P.st.sel, f = P.st.float;
+            if (f) {                                                                                        // lifted pixels, their box and handles
+                paintPiece(f.xf.piece, f.x, f.y, 1);
+                dashed(() => { o.beginPath(); o.rect(ox + f.x * z + .5, oy + f.y * z + .5, f.xf.w * z - 1, f.xf.h * z - 1); });
+                for (const [hx, hy] of handles()) { o.fillStyle = '#fff'; o.fillRect(ox + hx * z - 3.5, oy + hy * z - 3.5, 7, 7); o.strokeStyle = '#1e6fd9'; o.strokeRect(ox + hx * z - 3, oy + hy * z - 3, 6, 6); }
+            } else if (sel) {
+                dashed(() => {
+                    o.beginPath();
+                    if (sel.poly) { for (let i = 0; i < sel.poly.length; i += 2) o.lineTo(ox + (sel.poly[i] + .5) * z, oy + (sel.poly[i + 1] + .5) * z); o.closePath(); }
+                    else o.rect(ox + sel.x * z + .5, oy + sel.y * z + .5, sel.w * z - 1, sel.h * z - 1);
+                });
             }
-            if (P.mouse.inside && !pan && P.st.tool !== 'picker' && P.st.tool !== 'fill') {                 // the brush's outline
-                const s = P.st.size, q = (s - 1) >> 1;
-                o.strokeStyle = 'rgba(0,0,0,.8)'; o.strokeRect(ox + (P.mouse.x - q) * z - .5, oy + (P.mouse.y - q) * z - .5, s * z + 1, s * z + 1);
-                o.strokeStyle = 'rgba(255,255,255,.9)'; o.strokeRect(ox + (P.mouse.x - q) * z + .5, oy + (P.mouse.y - q) * z + .5, s * z - 1, s * z - 1);
+            if (box) {
+                const bx = Math.min(box.x0, box.x1), by = Math.min(box.y0, box.y1), e1 = P.st.snap ? 0 : 1;
+                dashed(() => { o.beginPath(); o.rect(ox + bx * z + .5, oy + by * z + .5, (Math.abs(box!.x1 - box!.x0) + e1) * z - 1, (Math.abs(box!.y1 - box!.y0) + e1) * z - 1); });
+            }
+            if (lasso) dashed(() => { o.beginPath(); for (let i = 0; i < lasso!.length; i += 2) o.lineTo(ox + (lasso![i] + .5) * z, oy + (lasso![i + 1] + .5) * z); });
+            const drawing = P.st.tool === 'draw' || P.st.tool === 'line' || P.st.tool === 'eraser';
+            if (rubber) {                                                                                   // the line being pulled
+                o.fillStyle = typeof rubber.c !== 'number' || rubber.c === D.NONE ? '#fff' : D.css(pal[rubber.c]);
+                D.line(rubber.x0, rubber.y0, rubber.x1, rubber.y1, (px, py) => { const s = brush ? 1 : P.st.size, q = (s - 1) >> 1; o.fillRect(ox + (px - q) * z, oy + (py - q) * z, s * z, s * z); });
+            }
+            if (P.mouse.inside && !pan && drawing) {                                                        // the brush under the mouse
+                if (brush) paintPiece(brush, P.mouse.x - (brush.w >> 1), P.mouse.y - (brush.h >> 1), .6);
+                else {
+                    const s = P.st.size, q = (s - 1) >> 1;
+                    o.strokeStyle = 'rgba(0,0,0,.8)'; o.strokeRect(ox + (P.mouse.x - q) * z - .5, oy + (P.mouse.y - q) * z - .5, s * z + 1, s * z + 1);
+                    o.strokeStyle = 'rgba(255,255,255,.9)'; o.strokeRect(ox + (P.mouse.x - q) * z + .5, oy + (P.mouse.y - q) * z + .5, s * z - 1, s * z - 1);
+                }
             }
         };
         raf = requestAnimationFrame(draw);
@@ -168,7 +285,7 @@ export function PaintView() {
         };
     }, []);
     return (
-        <div className="paintview" ref={box}>
+        <div className="paintview" ref={host}>
             <canvas ref={pic} width={D.DOC_W} height={D.DOC_H} className="page" />
             <canvas ref={over} className="overlay" />
         </div>
