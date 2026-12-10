@@ -40,6 +40,9 @@ function noteIndex(period: number): number {
 }
 const periodFor = (idx: number, ft: number): number => Math.round(PERIODS[Math.max(0, Math.min(35, idx))] * Math.pow(2, -ft / 96));
 
+/** Period of note 0-35 (C-1 to B-3), as written in a pattern. */
+export const notePeriod = (idx: number): number => PERIODS[Math.max(0, Math.min(35, idx))];
+
 /** "C-2" style name for a period; "---" for none. ProTracker numbering: period 428 is C-2. */
 export function noteName(period: number): string {
     if (!period) return '---';
@@ -80,6 +83,18 @@ export function parseMod(buf: ArrayBuffer): Mod {
         samples.push({ name: str(h, 22), finetune: ft > 7 ? ft - 16 : ft, volume: vol, loopStart: ls, loopLen: ll, data });
     }
     return { title: str(0, 20), samples, songLen, restart: d[951], orders, patterns };
+}
+
+/** The MOD file again, with the pattern data as it is now. `original` is the file the song was parsed from. */
+export function encodeMod(mod: Mod, original: ArrayBuffer): ArrayBuffer {
+    const out = original.slice(0), d = new Uint8Array(out);
+    mod.patterns.forEach((cells, p) => cells.forEach((c, i) => {
+        const o = 1084 + p * 1024 + i * 4;
+        if (o + 4 > d.length) return;
+        d[o] = (c.sample & 0xF0) | ((c.period >> 8) & 15); d[o + 1] = c.period & 255;
+        d[o + 2] = ((c.sample & 15) << 4) | (c.effect & 15); d[o + 3] = c.param & 255;
+    }));
+    return out;
 }
 
 // --- renderer -----------------------------------------------------------------------
