@@ -4,11 +4,26 @@
  * A layer has its own bounds (x, y, w, h: it may be bigger than the page) and one
  * byte per pixel: a palette index, or NONE (transparent). Colour 0 is the page's
  * background, as on the Amiga.
+ * A layer is also placed over time: position, scale (percent), turn and skew
+ * (degrees) and visibility. Each is a plain value on the layer, or keys on a track;
+ * the layer's fields always hold the values at the document's current time (atTime).
+ * Scaled, turned or skewed layers are drawn with nearest-pixel sampling about
+ * their centre: nothing is baked into the pixels.
  */
+import { tweenNumber, tweenStep, EASE_IDS, type IntKey } from '../../amigo/src/tween';
 export const DOC_W = 320, DOC_H = 256, NONE = 255;
 export type Colours = 2 | 4 | 8 | 16 | 32;
 
-export interface Layer { id: number; name: string; visible: boolean; x: number; y: number; w: number; h: number; px: Uint8Array; }
+export type Ease = keyof typeof EASE_IDS;
+/** What can be keyed on a layer, and its values: pos [x, y], scale [x %, y %], rot [degrees], skew [degrees], vis [0 or 1]. */
+export type Prop = 'pos' | 'scale' | 'rot' | 'skew' | 'vis';
+export const PROPS: { id: Prop; label: string }[] = [{ id: 'pos', label: 'Pos XY' }, { id: 'scale', label: 'Scale XY' }, { id: 'rot', label: 'Rotation' }, { id: 'skew', label: 'Skew' }, { id: 'vis', label: 'Visible' }];
+export interface PKey { t: number; v: number[]; ease: Ease; }
+export interface Layer {
+    id: number; name: string; visible: boolean; x: number; y: number; w: number; h: number; px: Uint8Array;
+    sx: number; sy: number; rot: number; skew: number;
+    tracks: Partial<Record<Prop, PKey[]>>;
+}
 export interface Doc { colours: Colours; palette: number[]; layers: Layer[]; length: number; nextId: number; }
 
 /** A 32-colour start palette ($RGB): a dark-to-light ramp family that reads well on an Amiga. */
@@ -16,7 +31,7 @@ const START = [0x000, 0xFFF, 0x113, 0x225, 0x436, 0x748, 0xA47, 0xD55, 0xF84, 0x
     0x400, 0x800, 0xC00, 0xF44, 0x040, 0x080, 0x0C0, 0x4F4, 0x004, 0x008, 0x00C, 0x44F, 0x444, 0x666, 0x999, 0xBBB];
 
 export function newLayer(doc: Doc, name: string, w = DOC_W, h = DOC_H, x = 0, y = 0): Layer {
-    const l: Layer = { id: doc.nextId++, name, visible: true, x, y, w, h, px: new Uint8Array(w * h).fill(NONE) };
+    const l: Layer = { id: doc.nextId++, name, visible: true, x, y, w, h, px: new Uint8Array(w * h).fill(NONE), sx: 100, sy: 100, rot: 0, skew: 0, tracks: {} };
     return l;
 }
 export function newDoc(): Doc {
@@ -30,18 +45,92 @@ export const rgba = (c: number): number => 0xFF000000 | ((c & 15) * 17) << 16 | 
 export const css = (c: number): string => '#' + [c >> 8, (c >> 4) & 15, c & 15].map(v => (v * 17).toString(16).padStart(2, '0')).join('');
 export const hex3 = (c: number): string => '$' + c.toString(16).toUpperCase().padStart(3, '0');
 
-/** Draws the page: colour 0, then the visible layers from the bottom up. `out` holds DOC_W x DOC_H pixels. */
-export function composite(doc: Doc, out: Uint32Array): void {
+/** The layer is neither scaled, turned nor skewed (its pixels sit 1:1 on the page). */
+export const plain = (l: Layer): boolean => l.sx === 100 && l.sy === 100 && l.rot === 0 && l.skew === 0;
+/** Page to layer: the 2 x 2 matrix that takes a page offset from the layer's centre to a pixel offset from it; null when the layer is squashed flat. */
+function inverse(l: Layer): [number, number, number, number] | null {
+    const r = l.rot * Math.PI / 180, k = Math.tan(Math.max(-85, Math.min(85, l.skew)) * Math.PI / 180), sx = l.sx / 100, sy = l.sy / 100;
+    const cs = Math.cos(r), sn = Math.sin(r);
+    // forward: turn * skew * scale
+    const a = cs * sx, b = (cs * k - sn) * sy, c = sn * sx, d = (sn * k + cs) * sy, det = a * d - b * c;
+    return Math.abs(det) < 1e-6 ? null : [d / det, -b / det, -c / det, a / det];
+}
+/** The pixel index of a layer under a page position, or NONE. */
+function sample(l: Layer, inv: [number, number, number, number] | null, x: number, y: number): number {
+    let lx = x - l.x, ly = y - l.y;
+    if (inv) {
+        const dx = x + .5 - (l.x + l.w / 2), dy = y + .5 - (l.y + l.h / 2);
+        lx = Math.floor(inv[0] * dx + inv[1] * dy + l.w / 2); ly = Math.floor(inv[2] * dx + inv[3] * dy + l.h / 2);
+    }
+    return lx < 0 || ly < 0 || lx >= l.w || ly >= l.h ? NONE : l.px[ly * l.w + lx];
+}
+
+/**
+ * Draws the page: colour 0 (or nothing, with `clear`: for laying the picture over something else), then the
+ * visible layers from the bottom up. `out` holds DOC_W x DOC_H pixels.
+ */
+export function composite(doc: Doc, out: Uint32Array, clear = false): void {
     const pal = doc.palette.map(rgba);
-    out.fill(pal[0]);
+    out.fill(clear ? 0 : pal[0]);
     for (const l of doc.layers) {
         if (!l.visible) continue;
-        const x0 = Math.max(0, l.x), y0 = Math.max(0, l.y), x1 = Math.min(DOC_W, l.x + l.w), y1 = Math.min(DOC_H, l.y + l.h);
-        for (let y = y0; y < y1; y++) {
-            let s = (y - l.y) * l.w + (x0 - l.x), d = y * DOC_W + x0;
-            for (let x = x0; x < x1; x++, s++, d++) { const c = l.px[s]; if (c !== NONE) out[d] = pal[c]; }
+        if (plain(l)) {
+            const x0 = Math.max(0, l.x), y0 = Math.max(0, l.y), x1 = Math.min(DOC_W, l.x + l.w), y1 = Math.min(DOC_H, l.y + l.h);
+            for (let y = y0; y < y1; y++) {
+                let s = (y - l.y) * l.w + (x0 - l.x), d = y * DOC_W + x0;
+                for (let x = x0; x < x1; x++, s++, d++) { const c = l.px[s]; if (c !== NONE) out[d] = pal[c]; }
+            }
+            continue;
         }
+        const inv = inverse(l);
+        if (!inv) continue;
+        // the layer's four corners on the page give the box to walk
+        const cx = l.x + l.w / 2, cy = l.y + l.h / 2, det = inv[0] * inv[3] - inv[1] * inv[2];
+        const fa = inv[3] / det, fb = -inv[1] / det, fc = -inv[2] / det, fd = inv[0] / det;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+            const px = cx + fa * u * l.w / 2 + fb * v * l.h / 2, py = cy + fc * u * l.w / 2 + fd * v * l.h / 2;
+            x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+        }
+        const X0 = Math.max(0, Math.floor(x0)), Y0 = Math.max(0, Math.floor(y0)), X1 = Math.min(DOC_W, Math.ceil(x1) + 1), Y1 = Math.min(DOC_H, Math.ceil(y1) + 1);
+        for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) { const c = sample(l, inv, x, y); if (c !== NONE) out[y * DOC_W + x] = pal[c]; }
     }
+}
+
+// --- keys ---
+/** A property's values as the layer holds them now. */
+export function valuesOf(l: Layer, p: Prop): number[] {
+    return p === 'pos' ? [l.x, l.y] : p === 'scale' ? [l.sx, l.sy] : p === 'rot' ? [l.rot] : p === 'skew' ? [l.skew] : [l.visible ? 1 : 0];
+}
+export function withValues(l: Layer, p: Prop, v: number[]): Layer {
+    return p === 'pos' ? { ...l, x: Math.round(v[0]), y: Math.round(v[1]) } : p === 'scale' ? { ...l, sx: Math.round(v[0]), sy: Math.round(v[1]) }
+        : p === 'rot' ? { ...l, rot: Math.round(v[0]) } : p === 'skew' ? { ...l, skew: Math.round(v[0]) } : { ...l, visible: v[0] !== 0 };
+}
+/** The values of a keyed property at frame t (whole numbers, with Amigo's tween maths; visibility holds until the next key). */
+export function evalKeys(p: Prop, keys: PKey[], t: number): number[] {
+    return keys[0].v.map((_, i) => {
+        const ik: IntKey[] = keys.map(k => ({ t: k.t, v: k.v[i], ease: EASE_IDS[k.ease] }));
+        return p === 'vis' ? tweenStep(ik, t) : tweenNumber(ik, t);
+    });
+}
+/** The document with every keyed property set to its value at frame t. Unkeyed properties and pixels are untouched. */
+export function atTime(doc: Doc, t: number): Doc {
+    let any = false;
+    const layers = doc.layers.map(l => {
+        let n = l;
+        for (const { id } of PROPS) { const k = l.tracks[id]; if (k?.length) { const v = evalKeys(id, k, t), o = valuesOf(n, id); if (v.some((x, i) => x !== o[i])) n = withValues(n, id, v); } }
+        if (n !== l) any = true;
+        return n;
+    });
+    return any ? { ...doc, layers } : doc;
+}
+/** A track with the key at frame t set (a new key takes the easing of the key before it; visibility always holds). */
+export function keySet(p: Prop, keys: PKey[] | undefined, t: number, v: number[]): PKey[] {
+    const ks = keys ?? [], at = ks.find(k => k.t === t);
+    if (at) return ks.map(k => k === at ? { ...k, v } : k);
+    let ease: Ease = p === 'vis' ? 'hold' : 'linear';
+    if (p !== 'vis') for (const k of ks) if (k.t < t) ease = k.ease;
+    return [...ks, { t, v, ease }].sort((a, b) => a.t - b.t);
 }
 
 /** May this page pixel be changed? (The selection, when there is one.) */
@@ -156,9 +245,11 @@ export function flood(l: Layer, x: number, y: number, c: number, clip?: Clip): v
 /** The colour index shown at a page position (top visible layer first); 0 where nothing is drawn. */
 export function pick(doc: Doc, x: number, y: number): number {
     for (let i = doc.layers.length - 1; i >= 0; i--) {
-        const l = doc.layers[i], lx = x - l.x, ly = y - l.y;
-        if (!l.visible || lx < 0 || ly < 0 || lx >= l.w || ly >= l.h) continue;
-        const c = l.px[ly * l.w + lx];
+        const l = doc.layers[i];
+        if (!l.visible) continue;
+        const inv = plain(l) ? null : inverse(l);
+        if (!plain(l) && !inv) continue;
+        const c = sample(l, inv, x, y);
         if (c !== NONE) return c;
     }
     return 0;

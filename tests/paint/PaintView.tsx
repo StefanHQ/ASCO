@@ -95,6 +95,9 @@ export function PaintView() {
             if (tool === 'lasso') { lasso = [x, y]; dirty = true; return; }
             const l = layer();
             if (!l) return;
+            // painting and lifting work on the layer's own pixels: they need it 1:1 on the page
+            const bent = !D.plain(l);
+            if (bent && (tool !== 'move' || P.st.float || P.st.sel)) { P.st.msg = 'the layer is scaled, turned or skewed at this time: paint where it is plain'; P.changed(); return; }
             if (tool === 'move') {
                 const f = P.st.float, hs = handles(), hi = hs.findIndex(([hx, hy]) => Math.abs(hx - fx) * v.zoom <= 6 && Math.abs(hy - fy) * v.zoom <= 6);
                 if (f && hi >= 0) { const o = hs[(hi + 4) % 8]; sizing = { h: hi, ax: o[0], ay: o[1], w: f.xf.w, hgt: f.xf.h }; return; }
@@ -155,7 +158,7 @@ export function PaintView() {
         const onUp = () => {
             if (rubber) {
                 const l = layer(), r = rubber;
-                if (l) { P.checkpoint(); P.touch(l); D.line(r.x0, r.y0, r.x1, r.y1, (px, py) => touchDown(l, px, py, r.c)); P.changed(); }
+                if (l && D.plain(l)) { P.checkpoint(); P.touch(l); D.line(r.x0, r.y0, r.x1, r.y1, (px, py) => touchDown(l, px, py, r.c)); P.changed(); }
             }
             if (box) {
                 const x = Math.max(0, Math.min(box.x0, box.x1)), y = Math.max(0, Math.min(box.y0, box.y1));
@@ -164,7 +167,7 @@ export function PaintView() {
                 if (P.st.tool === 'rect') P.selectRect(x, y, dragged ? w : 0, dragged ? h : 0);
                 else if (dragged && w > 0 && h > 0) {                           // grab brush: copy (right button: cut), then draw with it
                     const l = layer();
-                    if (l) {
+                    if (l && D.plain(l)) {
                         if (box.cut) { P.checkpoint(); P.touch(l); }
                         const piece = D.grab(l, x, y, w, h, undefined, box.cut);
                         if (piece.px.some(c => c !== D.NONE)) { P.setBrush(piece); P.setTool('draw'); } else { P.st.msg = 'nothing there to grab on this layer'; P.changed(); }
@@ -230,7 +233,7 @@ export function PaintView() {
                 for (let y = P.st.gridSize; y < D.DOC_H; y += P.st.gridSize) o.fillRect(ox, oy + y * z, D.DOC_W * z, 1);
             }
             const l = P.activeLayer();
-            if (l && (l.w !== D.DOC_W || l.h !== D.DOC_H || l.x || l.y)) {                                  // the layer's own bounds
+            if (l && D.plain(l) && (l.w !== D.DOC_W || l.h !== D.DOC_H || l.x || l.y)) {                    // the layer's own bounds
                 o.setLineDash([4, 4]); o.strokeStyle = 'rgba(122,184,255,.6)';
                 o.strokeRect(ox + l.x * z + .5, oy + l.y * z + .5, l.w * z - 1, l.h * z - 1); o.setLineDash([]);
             }

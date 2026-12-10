@@ -40,6 +40,10 @@ export const st = {
     /** A grabbed brush: the drawing tools stamp it in place of the square. */
     brush: null as D.Xf | null,
     lock: true,                                       // scaling keeps the shape
+    /** Layers whose tracks are open in the timeline. */
+    open: new Set<number>([1]),
+    /** The sketch drawn over the demo (DEMO mode): only a picture on top, at the demo's time. */
+    overlay: { on: false, alpha: 30 },
     zoom: 1,
     time: { t: 0, playing: false, loop: false },
     msg: '',
@@ -78,7 +82,7 @@ function restore(from: Snap[], to: Snap[]): void {
     const s = from.pop();
     if (!s) return;
     to.push(snap());
-    st.doc = s.doc; st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
+    st.doc = D.atTime(s.doc, st.time.t); st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
     changed();
 }
 export const undo = () => restore(undoStack, redoStack), redo = () => restore(redoStack, undoStack);
@@ -147,9 +151,9 @@ export function setFloatRect(x: number, y: number, w: number, h: number): void {
 }
 /** Moves a layer while it is dragged (the drag makes its own undo step first). */
 export function placeLayer(id: number, x: number, y: number): void {
-    const i = st.doc.layers.findIndex(l => l.id === id);
-    if (i < 0 || (st.doc.layers[i].x === x && st.doc.layers[i].y === y)) return;
-    st.doc.layers = st.doc.layers.slice(); st.doc.layers[i] = { ...st.doc.layers[i], x, y };
+    const l = st.doc.layers.find(q => q.id === id);
+    if (!l || (l.x === x && l.y === y)) return;
+    writeProp(l, 'pos', [x, y]);
     changed();
 }
 
@@ -186,7 +190,7 @@ export function selectLayer(id: number): void { commitFloat(); st.layer = id; ch
 export function addLayer(): void {
     checkpoint();
     const l = D.newLayer(st.doc, 'Layer ' + st.doc.nextId), at = st.doc.layers.findIndex(x => x.id === st.layer);
-    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id;
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id; st.open.add(l.id);
     changed();
 }
 export function duplicateLayer(): void {
@@ -194,7 +198,7 @@ export function duplicateLayer(): void {
     if (!src) return;
     checkpoint();
     const l: Layer = { ...src, id: st.doc.nextId++, name: src.name + ' copy', px: src.px.slice() }, at = st.doc.layers.indexOf(src);
-    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id;
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id; st.open.add(l.id);
     changed();
 }
 export function deleteLayer(): void {
@@ -214,17 +218,65 @@ export function moveLayer(id: number, to: number): void {
     const ls = st.doc.layers.slice(), [l] = ls.splice(from, 1); ls.splice(to, 0, l); st.doc.layers = ls;
     changed();
 }
-export function setLayer(id: number, patch: Partial<Pick<Layer, 'name' | 'visible' | 'x' | 'y'>>): void {
+export function renameLayer(id: number, name: string): void {
     const i = st.doc.layers.findIndex(l => l.id === id);
     if (i < 0) return;
     checkpoint();
-    st.doc.layers = st.doc.layers.slice(); st.doc.layers[i] = { ...st.doc.layers[i], ...patch };
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers[i] = { ...st.doc.layers[i], name };
     changed();
 }
 
+// --- layer placement over time: a plain value, or keys ---
+function putLayer(l: Layer): void { st.doc.layers = st.doc.layers.map(x => x.id === l.id ? l : x); }
+const layerOf = (id: number) => st.doc.layers.find(l => l.id === id);
+/** Writes a property's values without an undo step: into the key at the current time when the property has keys, else as its plain value. */
+function writeProp(l: Layer, p: D.Prop, v: number[]): void {
+    const keys = l.tracks[p];
+    putLayer(D.withValues(keys?.length ? { ...l, tracks: { ...l.tracks, [p]: D.keySet(p, keys, st.time.t, v) } } : l, p, v));
+}
+/** Sets a property (position, scale, turn, skew, visible). With keys on it, this sets the key at the current time. */
+export function setProp(id: number, p: D.Prop, v: number[]): void {
+    const l = layerOf(id);
+    if (!l || D.valuesOf(l, p).every((x, i) => x === v[i])) return;
+    checkpoint(); writeProp(layerOf(id)!, p, v);
+    changed();
+}
+export const keyAt = (l: Layer, p: D.Prop, t: number) => l.tracks[p]?.find(k => k.t === t);
+/** The diamond: removes the key at frame t, or sets one there with the value the property has at that time. */
+export function toggleKey(id: number, p: D.Prop, t = st.time.t): void {
+    const l = layerOf(id);
+    if (!l) return;
+    checkpoint();
+    const keys = l.tracks[p] ?? [];
+    const next = keys.some(k => k.t === t) ? keys.filter(k => k.t !== t) : D.keySet(p, keys, t, keys.length ? D.evalKeys(p, keys, t) : D.valuesOf(l, p));
+    putLayer({ ...l, tracks: { ...l.tracks, [p]: next } });
+    st.doc = D.atTime(st.doc, st.time.t);
+    changed();
+}
+/** Retimes a key (dragging it). False when another key sits there. The drag makes its own undo step first. */
+export function moveKey(id: number, p: D.Prop, from: number, to: number): boolean {
+    const l = layerOf(id), keys = l?.tracks[p];
+    to = Math.max(0, Math.min(st.doc.length - 1, to));
+    if (!l || !keys || from === to || keys.some(k => k.t === to)) return false;
+    putLayer({ ...l, tracks: { ...l.tracks, [p]: keys.map(k => k.t === from ? { ...k, t: to } : k).sort((a, b) => a.t - b.t) } });
+    st.doc = D.atTime(st.doc, st.time.t);
+    changed();
+    return true;
+}
+export function setKeyEase(id: number, p: D.Prop, t: number, ease: D.Ease): void {
+    const l = layerOf(id), keys = l?.tracks[p];
+    if (!l || !keys) return;
+    checkpoint();
+    putLayer({ ...l, tracks: { ...l.tracks, [p]: keys.map(k => k.t === t ? { ...k, ease } : k) } });
+    st.doc = D.atTime(st.doc, st.time.t);
+    changed();
+}
+export function toggleOpen(id: number): void { if (st.open.has(id)) st.open.delete(id); else st.open.add(id); changed(); }
+export function setOverlay(patch: Partial<typeof st.overlay>): void { Object.assign(st.overlay, patch); st.overlay.alpha = Math.max(5, Math.min(100, Math.round(st.overlay.alpha) || 30)); changed(); }
+
 // --- time (the paint document's own) ---
-export function seek(t: number): void { st.time.t = Math.max(0, Math.min(st.doc.length - 1, Math.round(t))); changed(); }
-export function play(on: boolean): void { st.time.playing = on; if (on && st.time.t >= st.doc.length - 1) st.time.t = 0; changed(); }
+export function seek(t: number): void { commitFloat(); st.time.t = Math.max(0, Math.min(st.doc.length - 1, Math.round(t))); st.doc = D.atTime(st.doc, st.time.t); changed(); }
+export function play(on: boolean): void { if (on) commitFloat(); st.time.playing = on; if (on && st.time.t >= st.doc.length - 1) st.time.t = 0; changed(); }
 export function setLoop(on: boolean): void { st.time.loop = on; changed(); }
 export function setLength(seconds: number): void { st.doc.length = Math.max(1, Math.min(60 * FPS, Math.round(seconds * FPS))); st.time.t = Math.min(st.time.t, st.doc.length - 1); changed(); }
 let last = 0, acc = 0;
@@ -238,7 +290,7 @@ function tick(now: number): void {
     acc -= step * (1000 / FPS);
     let t = st.time.t + step;
     if (t >= st.doc.length) { if (st.time.loop) t %= st.doc.length; else { t = st.doc.length - 1; st.time.playing = false; } }
-    st.time.t = t;
+    st.time.t = t; st.doc = D.atTime(st.doc, t);
     changed();
 }
 if (typeof requestAnimationFrame === 'function') requestAnimationFrame(tick);

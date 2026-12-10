@@ -222,3 +222,22 @@ select.field { padding: 2px 4px; }
 .dialog { min-width: 340px; display: flex; flex-direction: column; gap: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; }
 .tracks.empty { height: 40px; }
 .btn.gap-after { margin-right: 8px; }
+.keydot { width: 20px; height: 20px; padding: 0; background: none; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.keydot path { fill: none; stroke: var(--dim); stroke-width: 1.4; }
+.keydot:hover path { stroke: var(--fg); }
+.keydot.any path { stroke: var(--key); }
+.keydot.here path { fill: var(--key); stroke: var(--key); }
+.inspector .lname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-name.sub { padding-left: 14px; }
+.track-name.lroot { cursor: pointer; }
+.track-name.lroot.sel .name { color: var(--sel); }
+.lanes { position: relative; align-self: flex-start; }
+.lane { position: relative; height: 22px; border-bottom: 1px solid #1d2029; }
+.lane.root { background: #171a21; }
+.pkey { position: absolute; top: 6px; width: 9px; height: 9px; margin-left: -4.5px; background: var(--key); transform: rotate(45deg); cursor: pointer; }
+.pkey.dim { top: 8px; width: 5px; height: 5px; margin-left: -2.5px; background: var(--dim); cursor: default; }
+.pkey.now { outline: 1.5px solid var(--fg); }
+.lanes .cursor { position: absolute; top: 0; bottom: 0; width: 1px; background: #1e88ff; pointer-events: none; }
+.tabs .sketch { align-self: center; gap: 8px; }
+.tabs .sketch .btn { height: 22px; padding: 0 10px; }
+.tabs .sketch .slider { width: 90px; flex: none; height: 4px; }

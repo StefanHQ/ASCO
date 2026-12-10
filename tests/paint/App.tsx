@@ -57,6 +57,12 @@ export function App() {
                     <div className="tabs">
                         <button className={'tab' + (paint ? '' : ' on')} title="The demo: the emulated Amiga and its scene" onClick={() => P.setMode('demo')}>DEMO</button>
                         <button className={'tab' + (paint ? ' on' : '')} title="Paint: sketches and source pictures" onClick={() => P.setMode('paint')}>PAINT</button>
+                        <span className="spacer" />
+                        {!paint && <span className="tb-group sketch">
+                            <button className={'btn' + (P.st.overlay.on ? ' on' : '')} title="Lay the paint sketch over the demo, at the demo's time. It is only a picture on top." onClick={() => P.setOverlay({ on: !P.st.overlay.on })}>Sketch</button>
+                            <input type="range" className="slider" min={5} max={100} step={5} value={P.st.overlay.alpha} title={`Sketch opacity: ${P.st.overlay.alpha}%`}
+                                onChange={e => P.setOverlay({ alpha: +e.target.value })} />
+                        </span>}
                     </div>
                     <div className="stage">
                         <Viewport iframe={iframe} />
