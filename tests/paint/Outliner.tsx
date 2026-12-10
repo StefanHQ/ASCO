@@ -20,6 +20,9 @@ export function Outliner() {
                 <div className={'row' + (Eng.ui.songSel ? ' sel' : '')} onClick={Eng.selectSong}>
                     Song<span className="muted mono">{Song.song.name || 'none'}</span>
                 </div>
+                <div className={'row' + (Eng.ui.picSel ? ' sel' : '')} onClick={Eng.selectPicture} title="The playfield behind the sprites: a picture exported to demo/img/">
+                    Picture<span className="muted mono ell">{Eng.picture.file?.replace(/^demo\/img\//, '') ?? 'none'}</span>
+                </div>
             </div>
             <div className="actions">
                 <button className="btn" disabled={full || !Eng.ui.running || Eng.mode.asm} onClick={Eng.addSprite}

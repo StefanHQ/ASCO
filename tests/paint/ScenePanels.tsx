@@ -8,6 +8,10 @@ import * as S from './sceneio';
 import * as P from './pstore';
 import * as Pr from './project';
 import { useProject } from './ProjectPanel';
+import * as Eng from './engine';
+import { useEngine } from './App';
+import { chipBytes } from './pexport';
+import { busShare, cpuShare } from '../../amigo/src/playfield';
 
 export function useScene(): number { return useSyncExternalStore(S.subscribe, S.getVersion); }
 
@@ -37,6 +41,53 @@ export function SceneSection() {
             </div>
             <div className="prop"><span className="lbl">song</span><span className="mono muted ell" title={S.sc.songFile ?? 'the built-in test song'}>{S.sc.songFile ?? 'built in'}</span></div>
         </>
+    );
+}
+
+/** A number field that commits on Enter or on leaving it. */
+function Num({ value, set, title }: { value: number; set: (v: number) => void; title: string }) {
+    const [text, setText] = useState(String(value)), [focus, setFocus] = useState(false);
+    useEffect(() => { if (!focus) setText(String(value)); }, [value, focus]);
+    const commit = () => { const v = parseInt(text, 10); if (isFinite(v)) set(Math.max(-1024, Math.min(1024, v))); else setText(String(value)); };
+    return <input className="field mono" style={{ width: 52 }} title={title} value={focus ? text : String(value)} readOnly={Eng.locked()}
+        onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); commit(); }} onChange={e => setText(e.target.value)}
+        onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />;
+}
+
+/** The Picture node: which exported picture is the playfield, where it sits, and what it costs. */
+export function PicturePanel() {
+    useEngine(); useProject(); useScene();
+    const p = Eng.picture, d = p.data;
+    const files = Pr.proj.tree.filter(e => e.kind === 'file' && e.path.startsWith('demo/img/') && e.path.endsWith('.png')).map(e => e.path);
+    const pct = (v: number) => (v * 100).toFixed(1) + '%';
+    return (
+        <aside className={'panel inspector' + (Eng.mode.asm ? ' ro' : '')}>
+            <div className="ph">Inspector</div>
+            <div className="prop"><span className="head">Picture</span></div>
+            <div className="prop">
+                <span className="lbl">file</span>
+                <select className="field" style={{ flex: 1, minWidth: 0 }} value={p.file ?? ''} disabled={Eng.locked()}
+                    title={Pr.proj.dir ? 'A picture exported to demo/img/ from a paint document' : 'Open a project folder to pick a picture'}
+                    onChange={e => void S.setPicture(e.target.value || null)}>
+                    <option value="">none</option>
+                    {p.file && !files.includes(p.file) && <option value={p.file}>{p.file.replace(/^demo\/img\//, '')} (missing)</option>}
+                    {files.map(f => <option key={f} value={f}>{f.replace(/^demo\/img\//, '')}</option>)}
+                </select>
+            </div>
+            {p.file && <>
+                <div className="prop"><span className="lbl">pos</span>
+                    <Num value={p.x} set={v => Eng.setPicturePos(v, p.y)} title="X of the picture's top left on the screen" />
+                    <Num value={p.y} set={v => Eng.setPicturePos(p.x, v)} title="Y of the picture's top left on the screen" /></div>
+                {d && <>
+                    <div className="prop mono muted" title={`${d.planes} planes × 40 bytes × 256 lines: the whole screen, as the hardware fetches it`}>
+                        {d.w}×{d.h} · {d.planes} planes · {(chipBytes(320, 256, d.planes) / 1024).toFixed(1)} KB chip</div>
+                    <div className={'prop mono ' + (d.planes > 4 ? 'warnline' : 'muted')}
+                        title={d.planes > 4 ? 'The 5th plane fetches in the CPU\'s bus slots: the CPU waits there when it wants the bus. Colours 16-31 are the sprites\' (the sprites win).' : 'Lores planes 1-4 fetch in slots the CPU does not use'}>
+                        DMA {pct(busShare(d.planes))} of the bus · CPU {pct(cpuShare(d.planes))}</div>
+                </>}
+                {!d && <div className="prop warnline">{S.sc.msg || 'not read'}</div>}
+            </>}
+        </aside>
     );
 }
 

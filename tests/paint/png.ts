@@ -53,3 +53,46 @@ export async function encodeIndexedPng(w: number, h: number, pixels: Uint8Array,
     const zip = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
     return new Blob([new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', head), chunk('PLTE', plte), chunk('IDAT', zip), chunk('IEND', new Uint8Array(0))] as BlobPart[], { type: 'image/png' });
 }
+
+/**
+ * Reads an indexed PNG (colour type 3: 1, 2, 4 or 8 bits per pixel, not interlaced) as its palette indices and
+ * palette, exactly as stored. Throws with a plain reason for any other PNG.
+ */
+export async function decodeIndexedPng(buf: ArrayBuffer): Promise<{ w: number; h: number; px: Uint8Array; palette: number[] }> {
+    const d = new DataView(buf), u = new Uint8Array(buf);
+    if (d.byteLength < 8 || d.getUint32(0) !== 0x89504E47) throw new Error('not a PNG');
+    let w = 0, h = 0, depth = 0, type = -1, interlace = 0, palette: number[] = [];
+    const idat: Uint8Array[] = [];
+    for (let o = 8; o + 8 <= d.byteLength;) {
+        const len = d.getUint32(o), t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]), body = u.subarray(o + 8, o + 8 + len);
+        if (t === 'IHDR') { w = d.getUint32(o + 8); h = d.getUint32(o + 12); depth = u[o + 16]; type = u[o + 17]; interlace = u[o + 20]; }
+        else if (t === 'PLTE') { palette = []; for (let i = 0; i + 2 < len; i += 3) palette.push(Math.round(body[i] / 17) << 8 | Math.round(body[i + 1] / 17) << 4 | Math.round(body[i + 2] / 17)); }
+        else if (t === 'IDAT') idat.push(body);
+        else if (t === 'IEND') break;
+        o += 12 + len;
+    }
+    if (type !== 3) throw new Error('not an indexed PNG (export it from a paint document)');
+    if (interlace) throw new Error('interlaced PNGs are not read');
+    if (![1, 2, 4, 8].includes(depth) || !w || !h) throw new Error('unusual PNG');
+    const raw = new Uint8Array(await new Response(new Blob(idat as BlobPart[]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+    const stride = Math.ceil(w * depth / 8), bpp = 1;                 // bytes per pixel for the filters: at least 1
+    if (raw.length < h * (stride + 1)) throw new Error('the PNG is cut short');
+    const rows = new Uint8Array(h * stride);
+    for (let y = 0; y < h; y++) {
+        const f = raw[y * (stride + 1)], src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+        const out = rows.subarray(y * stride, (y + 1) * stride), up = y ? rows.subarray((y - 1) * stride, y * stride) : new Uint8Array(stride);
+        for (let i = 0; i < stride; i++) {
+            const a = i >= bpp ? out[i - bpp] : 0, b = up[i], c = i >= bpp ? up[i - bpp] : 0;
+            let v = src[i];
+            if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+            else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+            out[i] = v & 255;
+        }
+    }
+    const px = new Uint8Array(w * h), mask = (1 << depth) - 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const bit = x * depth, byte = rows[y * stride + (bit >> 3)];
+        px[y * w + x] = (byte >> (8 - depth - (bit & 7))) & mask;
+    }
+    return { w, h, px, palette };
+}

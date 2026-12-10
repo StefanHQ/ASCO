@@ -64,7 +64,11 @@ export async function writeFile(path: string, data: Blob | string): Promise<void
     const w = await (await (await dirAt(dir, true)).getFileHandle(name, { create: true })).createWritable();
     await w.write(data); await w.close();
     await refresh();
+    for (const fn of onWrite) fn(path);
 }
+const onWrite = new Set<(path: string) => void>();
+/** Called after a file was written (an exported picture a scene shows is read again). */
+export function whenWritten(fn: (path: string) => void): void { onWrite.add(fn); }
 export async function removeFile(path: string): Promise<void> {
     const { dir, name } = split(path);
     await (await dirAt(dir, false)).removeEntry(name);

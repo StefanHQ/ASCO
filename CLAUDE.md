@@ -34,7 +34,7 @@ vAmigaHook    Separate repo (StefanHQ/vAmigaHook). Emulator + generic memory/reg
 
 ## Repo layout
 ```
-amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/vamigahook.ts (emulator API types), host/host.s (boot block
+amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src/playfield.ts (a picture as the playfield, god mode only), src/vamigahook.ts (emulator API types), host/host.s (boot block
               host, vasm), tools/mkadf.mjs (ADF wrapper), tools/fetch-emu.sh (emulator → public/emu),
               prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble;
               tween_num_c.bin + .lst: the C level compiled by gcc, included by bench.s)
@@ -47,7 +47,7 @@ amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src
               src/scope.ts (one function's code out of a file + its hash), tools/stamp.mjs (records a passing compare in the
               declaration: hashes of the level's and the owner's code; the page shows owner / stale / changed / pinned from them)
 tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
-              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. 07-paint.html (in paint/) = the editor with PAINT mode; it is not the index page yet. ui/tokens.css = design tokens
+              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. 07-paint.html (in paint/) = the editor with PAINT mode and project folders (proto/ demo/ disk/, see paint/project.ts); it is not the index page yet. ui/tokens.css = design tokens
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
 .github/      build.yml: amigo/prebuilt → public/ (host.adf, player.bin, bench.bin), emulator → public/emu, tsc + vite build → site/tests/,
