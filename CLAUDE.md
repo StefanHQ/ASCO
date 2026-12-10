@@ -39,11 +39,13 @@ amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src
               prebuilt/ (host.adf, player.bin, bench.bin: built locally with vasm and committed: CI does not assemble;
               tween_num_c.bin + .lst: the C level compiled by gcc, included by bench.s)
               decl/ (one declaration per function: its interface for the TS, C and asm levels; types in src/decl.ts),
-              asm/ (player.s, tween.s, bench.s = asm test runner, tween_num_c.s = shim from the declared registers to gcc's stack arguments),
+              asm/ (player.s, tween.s, tween_var.s = variants of tween_col, bench.s = asm test runner, tween_num_c.s = shim from the declared registers to gcc's stack arguments),
               c/ (C level; tools/build-c.sh compiles it with gcc for the 68000), src/bench.ts (runs bench batches;
               check runs: do the registers and memory a function changes match its declaration?),
               tools/mkstubs.mjs (makes missing level files from the declarations, never overwrites, skips pinned levels),
-              src/layout.ts (declared data layouts: pack / unpack), src/adapters.ts (TS level bindings: read inputs from memory),
+              src/layout.ts (declared data layouts: pack / unpack), src/adapters.ts (TS level bindings: read inputs from memory;
+              benchData: the converters that make a variant's data), src/tween_var.ts (TS twins of the variants; a declaration's
+              "variants" become units "name.variant", see units() in src/decl.ts),
               src/scope.ts (one function's code out of a file + its hash), tools/stamp.mjs (records a passing compare in the
               declaration: hashes of the level's and the owner's code; the page shows owner / stale / changed / pinned from them)
 tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),

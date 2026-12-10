@@ -1,16 +1,17 @@
 /*
- * Test 6, code levels: functions (tween_num, tween_col), each with its declaration and its
- * levels (TS, C, asm). The compare runs the same inputs through the TS twin
+ * Test 6, code levels: functions (tween_num, tween_col and its variants), each with
+ * its declaration and its levels (TS, C, asm). The compare runs the same inputs through the TS twin
  * (here) and through the asm and the C level (on the emulated Amiga, via
  * Amigo's bench), checks that every result is the same and that each level
- * keeps to the declaration, and measures what a call costs.
+ * keeps to the declaration, and measures what a call costs. A variant is also
+ * compared with the exact function: its error against its declared accuracy.
  */
 import * as Amigo from '../../amigo/src/amigo';
 import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
-import { loadBench, runBatch, checkBatch, BATCH_MAX, BENCH_FUNCS, REG_NAMES, type AmigaLevel, type BenchCase } from '../../amigo/src/bench';
+import { loadBench, runBatch, checkBatch, BATCH_MAX, BATCH_FIXED, BENCH_FUNCS, REG_NAMES, type AmigaLevel, type BenchCase, type BenchData } from '../../amigo/src/bench';
 import { FRAME_CLOCKS } from '../../amigo/src/player';
-import { ADAPTERS } from '../../amigo/src/adapters';
-import type { Declaration, Level } from '../../amigo/src/decl';
+import { ADAPTERS, benchData } from '../../amigo/src/adapters';
+import { units, type Declaration, type Level } from '../../amigo/src/decl';
 import type { Layout } from '../../amigo/src/layout';
 import type { EmuWindow } from '../../amigo/src/vamigahook';
 import { CASES } from './cases';
@@ -22,16 +23,20 @@ const declFiles = raw(import.meta.glob('../../amigo/decl/*.json', { query: '?raw
 const sourceFiles = raw(import.meta.glob(['../../amigo/src/*.ts', '../../amigo/asm/*.s', '../../amigo/c/*.c'],
     { query: '?raw', import: 'default', eager: true }));
 
-export const decls: Declaration[] = Object.values(declFiles).map(t => JSON.parse(t) as Declaration);
+/** Every function, each followed by its variants ("name.variant"). */
+export const decls: Declaration[] = Object.values(declFiles).flatMap(t => units(JSON.parse(t) as Declaration));
+/** A function's variants. */
+export const variantsOf = (d: Declaration) => decls.filter(x => x.base === d.name);
 /** The code of one level of a function: only the function's scope. */
 export function code(d: Declaration, level: Level): string {
     const info = d.levels[level];
+    if (!info.file) return '(no code at this level)';
     const src = sourceFiles['../../' + info.file];
     return src === undefined ? `(${info.file}: not found)` : scopeOf(src, level, info.scope);
 }
 
 /** Functions the compare can run: in the bench, with a TS adapter, test inputs and a track layout. */
-export const canCompare = (d: Declaration) => d.name in BENCH_FUNCS && d.name in ADAPTERS && d.name in CASES && !!d.layouts?.track;
+export const canCompare = (d: Declaration) => d.name in BENCH_FUNCS && d.name in ADAPTERS && (d.base ?? d.name) in CASES && !!d.layouts?.track;
 
 // --- owner, stale, pinned: from the recorded stamps and the code's hashes ---------------
 /** The hash of a level's code (its scope) as the page has it now. */
@@ -73,8 +78,12 @@ export interface DeclCheck {
     ok: boolean;
 }
 /** One level's compare against the TS twin. */
+/** A variant against the exact function (its asm results against the exact TS twin on the same keys). */
+export interface VsExact { compared: number; differ: number; maxErr: number; limit: number; per?: string; ok: boolean; }
 export interface LevelResult {
     total: number; equal: number; diffs: Diff[];        // the first differences
+    skipped: number;                                    // cases outside the function's limits (e.g. too long to bake)
+    vsExact?: VsExact;
     decl: DeclCheck;
     costs: number[];                                    // % of the frame for one call, per cost case
     avgPct: number;                                     // over the random cases
@@ -122,24 +131,55 @@ export async function start(w: EmuWindow): Promise<void> {
 }
 
 // --- compare -----------------------------------------------------------------------------
+/** Byte room in a batch for tracks and cases (the bench reaches its data with 16-bit offsets). */
+const BATCH_ROOM = 0x7000;
+
+/** Splits the cases into batches that fit; cases the function cannot take are counted, not run. */
+function batches(cases: BenchCase[], data: BenchData): { list: BenchCase[][]; skipped: number } {
+    const room = BATCH_ROOM - BATCH_FIXED - (data.extra?.length ?? 0) * 2;
+    const size = new Map<readonly unknown[], number>();
+    const list: BenchCase[][] = [];
+    let cur: BenchCase[] = [], used = 0, skipped = 0;
+    let inCur = new Set<readonly unknown[]>();
+    for (const c of cases) {
+        if (data.fits && !data.fits(c.keys)) { skipped++; continue; }
+        if (!size.has(c.keys)) size.set(c.keys, data.pack(c.keys).length * 2);
+        const need = () => 6 + (inCur.has(c.keys) ? 0 : size.get(c.keys)!);
+        if (cur.length && (cur.length === BATCH_MAX || used + need() > room)) { list.push(cur); cur = []; used = 0; inCur = new Set(); }
+        used += need(); cur.push(c); inCur.add(c.keys);
+    }
+    if (cur.length) list.push(cur);
+    return { list, skipped };
+}
+
 function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelResult {
     const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), adapter = ADAPTERS[d.name];
     const layouts = d.layouts as Record<string, Layout>;
-    const target = { func: d.name, level }, set = CASES[d.name];
-    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, target, layouts.track, dry ? 'dry' : 'run');
+    const target = { func: d.name, level }, set = CASES[d.base ?? d.name], data = benchData(d.name, layouts);
+    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, target, data, dry ? 'dry' : 'run');
+    // the bench's own cost: the loop without the call, for a full batch and a small one
+    const fill = (c: BenchCase, n = BATCH_MAX) => Array.from({ length: n }, () => c);
+    const some = set.costs();
+    const dryFull = run(fill(some[0].c), true).clocks, drySmall = run(fill(some[0].c, 10), true).clocks;
+    const dryPerCall = (dryFull - drySmall) / (BATCH_MAX - 10), dryFixed = drySmall - dryPerCall * 10;
+    const net = (clocks: number, calls: number) => clocks - dryFixed - dryPerCall * calls;
+    const pct = (clocks: number, calls: number) => clocks / calls / FRAME_CLOCKS * 100;
+
     const diffs: Diff[] = [];
-    let total = 0, equal = 0;
+    let total = 0, equal = 0, skipped = 0;
     let changedBits = 0, inputDiffs = 0;
     const writes: DeclCheck['writes'] = [];
-    /** Runs the cases in batches, checks each result; returns the colour clocks of the full batches and their count. */
+    const vs = d.base && d.accuracy ? { compared: 0, differ: 0, maxErr: 0 } : null;
+    /** Runs the cases in batches, checks each result; returns the net colour clocks and the calls they cover. */
     const check = (cases: BenchCase[]) => {
-        let clocks = 0, timed = 0;
-        for (let i = 0; i < cases.length; i += BATCH_MAX) {
-            const part = cases.slice(i, i + BATCH_MAX);
+        let clocks = 0, calls = 0;
+        const bs = batches(cases, data);
+        skipped += bs.skipped;
+        for (const part of bs.list) {
             // first as a check run (registers, memory, hidden inputs), then the plain run
-            const k = checkBatch(E, step, part, target, layouts.track);
+            const k = checkBatch(E, step, part, target, data);
             const b = run(part);
-            if (part.length === BATCH_MAX) { clocks += b.clocks; timed += BATCH_MAX; }
+            clocks += net(b.clocks, part.length); calls += part.length;
             changedBits |= k.changed;
             inputDiffs += k.results.filter((r, j) => r !== b.results[j]).length;
             for (const w of k.writes) if (writes.length < 8 && !writes.some(x => x.addr === w.addr)) writes.push(w);
@@ -150,17 +190,18 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
                 total++;
                 if (ts === b.results[j]) equal++;
                 else if (diffs.length < 10) diffs.push({ n: total, c, ts, got: b.results[j] });
+                if (vs) {
+                    const err = set.err(set.ref(c), b.results[j]);
+                    vs.compared++;
+                    if (err) vs.differ++;
+                    vs.maxErr = Math.max(vs.maxErr, err);
+                }
             });
         }
-        return { clocks, timed };
+        return { clocks, calls };
     };
     check(set.edges());
     const rnd = check(set.random(seed, RANDOM_CASES));
-    // cost: batches of BATCH_MAX calls, minus the same loop without the call
-    const fill = (c: BenchCase) => Array.from({ length: BATCH_MAX }, () => c);
-    const some = set.costs();
-    const dry = run(fill(some[0].c), true).clocks;
-    const pct = (clocks: number, calls: number) => (clocks - dry * calls / BATCH_MAX) / calls / FRAME_CLOCKS * 100;
     const changed = REG_NAMES.filter((_, i) => changedBits & (1 << i));
     const allowed = new Set([d.output.reg, ...d.changes]);
     const undeclared = changed.filter(r => !allowed.has(r));
@@ -170,28 +211,33 @@ function compareLevel(d: Declaration, level: AmigaLevel, seed: number): LevelRes
         // every write counts: these functions declare none (one that declares writes needs its ranges allowed here)
         ok: !undeclared.length && !inputDiffs && !writes.length,
     };
+    const vsExact: VsExact | undefined = vs && d.accuracy
+        ? { ...vs, limit: d.accuracy.max, per: d.accuracy.per, ok: vs.maxErr <= d.accuracy.max } : undefined;
     return {
-        total, equal, diffs, decl,
-        costs: some.map(s => pct(run(fill(s.c)).clocks, BATCH_MAX)),
-        avgPct: pct(rnd.clocks, rnd.timed),
+        total, equal, diffs, skipped, vsExact, decl,
+        costs: some.map(s => pct(net(run(fill(s.c)).clocks, BATCH_MAX), BATCH_MAX)),
+        avgPct: pct(rnd.clocks, rnd.calls),
     };
 }
 /** Compares every level that has code (not the owner's own level, not an empty one). */
 function compare(d: Declaration, seed: number): Result {
     const levels: Result['levels'] = {};
     for (const l of AMIGA_LEVELS) if (d.levels[l].state !== 'empty') levels[l] = compareLevel(d, l, seed);
-    return { name: d.name, seed, costNames: CASES[d.name].costs().map(c => c.name), levels };
+    return { name: d.name, seed, costNames: CASES[d.base ?? d.name].costs().map(c => c.name), levels };
 }
 
-/** Runs the compare for the selected function (the page shows "running" first). */
+/** Runs the compare for the selected function and its variants (the page shows "running" first). */
 export function runCompare(): void {
     const d = selected();
     if (!d || !ui.ready || ui.running || !canCompare(d)) return;
     ui.running = true; ui.error = '';
     changed();
     setTimeout(() => {
-        try { ui.results[d.name] = compare(d, ui.seed); }
-        catch (e) { ui.error = (e as Error).message; delete ui.results[d.name]; }
+        // a function runs with its variants, a variant alone
+        for (const u of [d, ...variantsOf(d)].filter(canCompare)) {
+            try { ui.results[u.name] = compare(u, ui.seed); }
+            catch (e) { ui.error = u.name + ': ' + (e as Error).message; delete ui.results[u.name]; break; }
+        }
         ui.running = false;
         changed();
     }, 30);
