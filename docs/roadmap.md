@@ -96,6 +96,14 @@ How code is made and kept in sync in ASCO. Not built yet; tried out test by test
     - **Rejected options are kept with their constraint and numbers** ("per-line copper bars need ~X% more bus time; the C2P blit holds it"). When a dependency improves (a faster C2P), the rerun re-checks them and reports what became possible.
     - **Patch objects:** generated code is its own object, not reusable, and marked as generated. It can hold copied or merged code (e.g. a C2P loop interleaved with copper writes) instead of calling the original. It records its sources and their versions, inherits their declarations, is flagged when a source changes, and is checked by the frame compare (god vs asm picture and memory).
     - **Locks:** components, functions, key tracks and restructure edits can be locked. No pass changes a locked item; if a fix needs it, the agent stops and reports.
+12. **Variants (quality levels).** A second axis next to the levels: one function, one interface, several variants, e.g. `exact`, `table`, `baked`, or a `fast` version (fast square root). Added 2026-12-10.
+    - **Each variant has its own levels** (TS, asm, maybe C), so god mode and asm mode show the same degraded result.
+    - **Each variant declares:** what it needs (tables, precalculated data, chip RAM, state kept between frames), its accuracy against `exact` ("identical" or a limit such as "at most ±1"), and its cost (measured by the compare).
+    - **The switch** has three scopes, the narrower one wins: project default → scene → one object or track. In the editor: a dropdown per track with cost in % of the frame and accuracy. In the API: the same setting as an option on the Amigo call.
+    - **The compare** checks a variant against its declared limit and reports the real error (biggest difference, how many cases differ). A variant that exceeds its own limit fails.
+    - **Hooking up, three cases:** same inputs and same call (e.g. a table multiply): the caller does not change. Different input data (e.g. `baked` wants a per-frame table instead of keys): automatic, through a converter the variant names (a bake step the editor runs). Different call shape (e.g. a stepping version with an init call that must run every frame in order): no automatic mapping, declared as such, connected by a restructure pass (point 11).
+    - **Shared tables** are declared once as shared data, so the memory budget counts them once.
+    - **Choosing the variant stays manual** (or a prompt's): the editor shows cost and error, "good enough" is a look decision.
 
 ## Decisions so far (2026-11-06), still valid unless noted
 - **Out of scope for now:** hires, interlace, audio.
