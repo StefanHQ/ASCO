@@ -35,9 +35,10 @@ export function App() {
                     <div className="ph">Functions</div>
                     <div className="list">
                         {Eng.decls.map(x => (
-                            <div key={x.name} className={'row' + (x.name === Eng.ui.selected ? ' sel' : '')} onClick={() => Eng.select(x.name)}>
-                                <span className="mono">{x.name}</span>
-                                <span className="muted">{x.path} path</span>
+                            <div key={x.name} className={'row' + (x.base ? ' var' : '') + (x.name === Eng.ui.selected ? ' sel' : '')}
+                                onClick={() => Eng.select(x.name)} title={x.summary}>
+                                <span className="mono">{x.variant ? '· ' + x.variant : x.name}</span>
+                                <span className="muted">{x.base ? accuracyText(x) : x.path + ' path'}</span>
                             </div>
                         ))}
                     </div>
@@ -106,9 +107,15 @@ function Function({ d }: { d: Declaration }) {
                     <tr><th>writes</th><td colSpan={4} className="mono">{d.writes.join(', ') || 'nothing'}</td></tr>
                     {Object.entries(d.layouts ?? {}).map(([n, l]) => (
                         <tr key={'l' + n}><th>layout</th><td className="mono">{n}</td><td colSpan={3}>{describe(l)}
-                            <div className="muted">{l.item.map(f => `${f.name}: ${f.note ?? f.type}`).join(' · ')}</div></td></tr>
+                            <div className="muted">{[...(l.head ?? []), ...l.item].map(f => `${f.name}: ${f.note ?? f.type}`).join(' · ')}</div></td></tr>
                     ))}
                     {d.limits.map((l, i) => <tr key={i}><th>{i ? '' : 'limits'}</th><td colSpan={4}>{l}</td></tr>)}
+                    {d.base && <tr><th>variant of</th><td colSpan={4} className="mono">{d.base}</td></tr>}
+                    {d.accuracy && <tr><th>accuracy</th><td colSpan={4} title={d.accuracy.note}>{accuracyText(d)}</td></tr>}
+                    {d.needs?.map((n, i) => (
+                        <tr key={'n' + i}><th>{i ? '' : 'needs'}</th><td colSpan={4} title={n.note}>{needText(n)}</td></tr>
+                    ))}
+                    {d.variants && <tr><th>variants</th><td colSpan={4} className="mono">{Object.keys(d.variants).join(', ')}</td></tr>}
                     <tr><th>owner</th><td colSpan={4}>{LEVEL_NAME[d.owner]} · the other levels are derived from it</td></tr>
                     <tr><th>path</th><td colSpan={4}>{d.path === 'fast' ? 'fast: TS → asm' : 'logic: TS → C → asm (gcc)'}</td></tr>
                 </tbody>
@@ -135,6 +142,50 @@ function Function({ d }: { d: Declaration }) {
 }
 
 const pct = (v: number) => v.toFixed(3) + '%';
+const accuracyText = (d: Declaration) => !d.accuracy ? 'exact'
+    : d.accuracy.max === 0 ? 'identical' : `±${d.accuracy.max}${d.accuracy.per ? ' per ' + d.accuracy.per : ''}`;
+const needText = (n: NonNullable<Declaration['needs']>[number]) =>
+    `${n.name}: ${n.bytes !== undefined ? n.bytes + ' bytes' : n.per ?? ''}${n.shared ? ' (shared)' : ''}`;
+
+/** A variant against the exact function. */
+function VsExactLine({ v }: { v: Eng.VsExact }) {
+    const lim = v.limit === 0 ? 'identical' : `±${v.limit}${v.per ? ' per ' + v.per : ''}`;
+    return <table className="declcheck sel-text"><tbody>
+        <Check ok={v.ok} label="vs exact" text={<span title={`declared: ${lim}`}>
+            {v.differ === 0 ? `identical in ${v.compared} cases` : `${v.differ} of ${v.compared} differ, by at most ${v.maxErr}${v.per ? ' per ' + v.per : ''}`}
+            <span className="muted"> · limit {lim}</span></span>} />
+    </tbody></table>;
+}
+
+/** The function and its variants side by side: cost, accuracy, memory. */
+function Variants({ d }: { d: Declaration }) {
+    const vs = Eng.variantsOf(d);
+    const r = Eng.ui.results[d.name];
+    if (!vs.length || !r?.levels.asm) return null;
+    const cols = [d, ...vs].map(u => ({ u, r: Eng.ui.results[u.name]?.levels.asm }));
+    const name = (u: Declaration) => u.variant ?? 'exact';
+    return <>
+        <div className="ph sec">Variants (asm)</div>
+        <table className="costs variants sel-text">
+            <thead><tr><th />{cols.map(c => <th key={c.u.name} title={c.u.summary}>{name(c.u)}</th>)}</tr></thead>
+            <tbody>
+                {r.costNames.map((n, i) => (
+                    <tr key={n}><td>{n}</td>{cols.map(c => <td key={c.u.name} className="mono">{c.r ? pct(c.r.costs[i]) : '–'}</td>)}</tr>
+                ))}
+                <tr><td>average</td>{cols.map(c => <td key={c.u.name} className="mono">{c.r ? pct(c.r.avgPct) : '–'}</td>)}</tr>
+                <tr><td>vs exact</td>{cols.map(c => {
+                    const v = c.r?.vsExact;
+                    return <td key={c.u.name} className={v && !v.ok ? 'bad' : ''} title={v ? `${v.differ} of ${v.compared} differ` : ''}>
+                        {!c.u.base ? '' : !v ? '–' : v.maxErr === 0 ? 'identical' : `±${v.maxErr}`}</td>;
+                })}</tr>
+                <tr><td>skipped</td>{cols.map(c => <td key={c.u.name} className="mono" title="cases outside the variant's limits">{c.r ? c.r.skipped || '' : '–'}</td>)}</tr>
+                <tr><td>needs</td>{cols.map(c => (
+                    <td key={c.u.name} title={c.u.needs?.map(n => `${needText(n)} · ${n.note ?? ''}`).join('\n')}>{c.u.needs?.map(n => n.short ?? n.name).join(', ') ?? ''}</td>
+                ))}</tr>
+            </tbody>
+        </table>
+    </>;
+}
 const hex6 = (v: number) => '$' + v.toString(16).toUpperCase().padStart(6, '0');
 
 function Check({ ok, label, text }: { ok: boolean; label: string; text: React.ReactNode }) {
@@ -148,7 +199,9 @@ function LevelBlock({ level, r }: { level: Level; r: Eng.LevelResult }) {
         <div className={'res sel-text ' + (r.equal === r.total ? 'ok' : 'bad')}>
             <span className="lv">{name}</span>
             {r.equal === r.total ? `identical results: ${r.equal} of ${r.total} cases` : `${r.total - r.equal} of ${r.total} cases differ`}
+            {r.skipped > 0 && <span className="muted" title="outside this function's limits: not run"> · {r.skipped} skipped</span>}
         </div>
+        {r.vsExact && <VsExactLine v={r.vsExact} />}
         {r.diffs.length > 0 && <>
             <div className="ph sec">First differences ({name})</div>
             <table className="diffs mono sel-text">
@@ -221,6 +274,7 @@ function Compare({ d }: { d: Declaration }) {
                     </tbody>
                 </table>
                 <div className="hint">% of one A500 frame, per call (call and return included; for C also the shim). Measured with all DMA off: the best case.</div>
+                <Variants d={d} />
             </>}
         </aside>
     );

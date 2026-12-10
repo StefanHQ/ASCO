@@ -112,5 +112,275 @@
         "date": "2026-12-10"
       }
     }
+  },
+  "variants": {
+    "table": {
+      "summary": "Each channel is a + table[e][b - a]: the multiply, rounding and shift become one lookup.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [
+        {
+          "name": "multiply table",
+          "bytes": 8224,
+          "shared": true,
+          "note": "257 rows (ease factor 0..256) x 32 bytes (b - a: -15..15), right behind the ease tables",
+          "short": "8 KB shared"
+        }
+      ],
+      "inputs": [
+        {
+          "name": "track",
+          "reg": "a0",
+          "type": "track*",
+          "layout": "track",
+          "note": "1 or more keys, sorted by t, no two on the same frame"
+        },
+        {
+          "name": "t",
+          "reg": "d7",
+          "type": "u16",
+          "note": "frame, 0..32767"
+        },
+        {
+          "name": "ease",
+          "reg": "a4",
+          "type": "s16*",
+          "note": "ease tables (5 x 256 words), then the multiply table (8224 bytes)"
+        }
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/tween_var.ts",
+          "symbol": "tweenColourTable",
+          "scope": [
+            "makeMulTable",
+            "factor",
+            "segment",
+            "tweenColourTable"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/adapters.ts",
+            "note": "reads the track from memory through the \"track\" layout; the multiply table is tween_var.ts's own (the same bytes the bench writes)"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/tween_var.s",
+          "symbol": "tween_col_tab",
+          "scope": [
+            "tween_col_tab"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; d4 is used but saved on the stack"
+          },
+          "note": "uses seg and factor from tween.s (verified with tween_col)",
+          "verified": {
+            "owner": "a0243373",
+            "self": "9ca6614c",
+            "date": "2026-12-10"
+          }
+        }
+      }
+    },
+    "baked": {
+      "summary": "The colour of every frame, made from the keys ahead of time: the player only reads a word.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [
+        {
+          "name": "baked track",
+          "per": "2 bytes per frame from the first key to the last, + 4",
+          "note": "replaces the keys",
+          "short": "2 B/frame"
+        }
+      ],
+      "layouts": {
+        "track": {
+          "head": [
+            {
+              "name": "t0",
+              "type": "u16",
+              "note": "frame of the first colour (the first key)"
+            }
+          ],
+          "count": "u16",
+          "item": [
+            {
+              "name": "v",
+              "type": "u16",
+              "note": "colour $0RGB of each frame from t0"
+            }
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "name": "track",
+          "reg": "a0",
+          "type": "baked*",
+          "layout": "track",
+          "note": "baked by the converter (amigo/src/adapters.ts, benchData)"
+        },
+        {
+          "name": "t",
+          "reg": "d7",
+          "type": "u16",
+          "note": "frame, 0..32767"
+        }
+      ],
+      "changes": [
+        "d1",
+        "d2",
+        "a0"
+      ],
+      "limits": [
+        "key t: 0..32767",
+        "the keys span fewer than 2048 frames (longer tracks are not baked)",
+        "key value: $000..$FFF (12-bit colour)"
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/tween_var.ts",
+          "symbol": "tweenColourBaked",
+          "scope": [
+            "bakeColour",
+            "tweenColourBaked"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/adapters.ts",
+            "note": "reads the baked track from memory through its layout"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/tween_var.s",
+          "symbol": "tween_col_bk",
+          "scope": [
+            "tween_col_bk"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "a0 and d7; a4 is not used"
+          },
+          "verified": {
+            "owner": "3efea09d",
+            "self": "8685b860",
+            "date": "2026-12-10"
+          }
+        }
+      }
+    },
+    "nodiv": {
+      "summary": "The divide becomes a multiply by a step stored with each key: p = (dt x mant) >> sh.",
+      "accuracy": {
+        "max": 1,
+        "per": "channel",
+        "note": "p is never above the exact p, at most 1 below: an ease step off by one"
+      },
+      "needs": [
+        {
+          "name": "step per key",
+          "per": "+4 bytes per key (10 instead of 6)",
+          "note": "mant and sh of the segment to the next key",
+          "short": "+4 B/key"
+        }
+      ],
+      "layouts": {
+        "track": {
+          "count": "u16",
+          "item": [
+            {
+              "name": "t",
+              "type": "u16",
+              "note": "frame, 0..32767"
+            },
+            {
+              "name": "v",
+              "type": "u16",
+              "note": "colour $0RGB"
+            },
+            {
+              "name": "ease",
+              "type": "u16",
+              "note": "0..4"
+            },
+            {
+              "name": "mant",
+              "type": "u16",
+              "note": "step to the next key: 32768..65535 (0 on the last key)"
+            },
+            {
+              "name": "sh",
+              "type": "u16",
+              "note": "its shift, 7..23 (0 on the last key)"
+            }
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "name": "track",
+          "reg": "a0",
+          "type": "track*",
+          "layout": "track",
+          "note": "keys with their steps, made by the converter (amigo/src/adapters.ts, benchData)"
+        },
+        {
+          "name": "t",
+          "reg": "d7",
+          "type": "u16",
+          "note": "frame, 0..32767"
+        },
+        {
+          "name": "ease",
+          "reg": "a4",
+          "type": "s16*",
+          "note": "ease tables: 5 x 256 words, each 0..256"
+        }
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/tween_var.ts",
+          "symbol": "tweenColourNodiv",
+          "scope": [
+            "stepOf",
+            "stepKeys",
+            "segment",
+            "tweenColourNodiv"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/adapters.ts",
+            "note": "reads the keys with their steps from memory through the layout"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/tween_var.s",
+          "symbol": "tween_col_nd",
+          "scope": [
+            "seg10",
+            "tween_col_nd"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; d4-d5 are used but saved on the stack"
+          },
+          "verified": {
+            "owner": "7bca64e7",
+            "self": "30c54d63",
+            "date": "2026-12-10"
+          }
+        }
+      }
+    }
   }
 }

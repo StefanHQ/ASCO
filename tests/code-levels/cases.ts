@@ -5,7 +5,7 @@
  * cases the cost is measured on. CASES at the end lists them by function.
  */
 import type { BenchCase } from '../../amigo/src/bench';
-import type { EaseId, IntKey } from '../../amigo/src/tween';
+import { tweenNumber, tweenColour, type EaseId, type IntKey } from '../../amigo/src/tween';
 
 const T_MAX = 32767, V_MIN = -16384, V_MAX = 16383;
 
@@ -102,13 +102,20 @@ function colCosts(): { name: string; c: BenchCase }[] {
     ];
 }
 
+/** The largest difference of the three 4-bit channels. */
+const colErr = (a: number, b: number) => Math.max(...[8, 4, 0].map(s => Math.abs(((a >> s) & 15) - ((b >> s) & 15))));
+
 export interface CaseSet {
+    /** The exact function's value for a case (what a variant is measured against). */
+    ref(c: BenchCase): number;
+    /** The error of a value against the exact one (for colours: the largest channel difference). */
+    err(exact: number, got: number): number;
     edges(): BenchCase[];
     random(seed: number, n: number): BenchCase[];
     costs(): { name: string; c: BenchCase }[];
 }
 /** The test inputs of each function the bench can run. */
 export const CASES: Record<string, CaseSet> = {
-    tween_num: { edges: numEdges, costs: numCosts, random: (seed, n) => randomCases(seed, n, (int, wide) => wide ? int(V_MIN, V_MAX) : int(0, 320)) },
-    tween_col: { edges: colEdges, costs: colCosts, random: (seed, n) => randomCases(seed, n, int => int(0, 0xFFF)) },
+    tween_num: { ref: c => tweenNumber(c.keys, c.t), err: (a, b) => Math.abs(a - b), edges: numEdges, costs: numCosts, random: (seed, n) => randomCases(seed, n, (int, wide) => wide ? int(V_MIN, V_MAX) : int(0, 320)) },
+    tween_col: { ref: c => tweenColour(c.keys, c.t), err: colErr, edges: colEdges, costs: colCosts, random: (seed, n) => randomCases(seed, n, int => int(0, 0xFFF)) },
 };

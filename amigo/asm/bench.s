@@ -10,6 +10,7 @@
 ;   0 tween_num (amigo/decl/tween_num.json): asm level (tween.s) or C level
 ;     (tween_num_c.s: gcc's code behind a shim)
 ;   1 tween_col (amigo/decl/tween_col.json): asm level
+;   2-4 its variants table, baked, nodiv (tween_var.s)
 ; All take a0 = track, d7 = t, a4 = ease tables and return a word in d0.
 ;
 ; Assembled with vasm: vasmm68k_mot -Fbin -m68000. JS loads it at BENCH ($070000).
@@ -31,7 +32,9 @@ B_BEFORE    equ 12              ; 16 longs: d0-d7, a0-a6, sp before the last che
 B_AFTER     equ 76              ; 16 longs: the same after it
 B_TARGET    equ 140             ; long  the function this batch calls (set by the bench)
 B_CASES     equ 144             ; per case 3 words: track (offset from BDATA), t, result
-; a track: word n, then n keys of word t, word value, word ease
+; a track: as the function's declared layout (for the exact functions: word n, then
+; n keys of word t, word value, word ease). Extra tables a function needs sit right
+; behind the ease tables (the table variant's multiply table).
 
 bench:      movem.l d0-d7/a0-a6,-(sp)
             lea     BDATA,a5
@@ -107,6 +110,10 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
 ; per function: its asm level, its C level (0 = none; JS never asks for it)
 .funcs:     dc.w    tween_num-.funcs,tween_num_c-.funcs
             dc.w    tween_col-.funcs,0
+            dc.w    tween_col_tab-.funcs,0
+            dc.w    tween_col_bk-.funcs,0
+            dc.w    tween_col_nd-.funcs,0
 
             include "tween.s"
+            include "tween_var.s"
             include "tween_num_c.s"

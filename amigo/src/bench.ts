@@ -14,7 +14,17 @@ import type { VAmigaHook } from './vamigahook';
 /** The levels that run on the Amiga. */
 export type AmigaLevel = 'asm' | 'c';
 /** The functions the bench can call, with their numbers in bench.s (.funcs). All take a track and a frame. */
-export const BENCH_FUNCS: Record<string, number> = { tween_num: 0, tween_col: 1 };
+export const BENCH_FUNCS: Record<string, number> = { tween_num: 0, tween_col: 1, 'tween_col.table': 2, 'tween_col.baked': 3, 'tween_col.nodiv': 4 };
+/**
+ * The data a batch gives the function: how a track is packed (its declared layout,
+ * or a variant's converter), words written right behind the ease tables, and
+ * which tracks the function can take at all.
+ */
+export interface BenchData { pack(keys: readonly IntKey[]): number[]; extra?: readonly number[]; fits?(keys: readonly IntKey[]): boolean; }
+/** Tracks packed with the declared layout (t, v, ease per key). */
+export const layoutData = (track: Layout): BenchData => ({ pack: keys => pack(track, keys.map(k => ({ t: k.t, v: k.v, ease: k.ease }))) });
+/** Header and ease tables: the bytes of a batch before its cases' tracks (plus the extra words). */
+export const BATCH_FIXED = 144 + 2560;
 /** What a batch calls: a function (by its declared name) at a level. */
 export interface Target { func: string; level: AmigaLevel; }
 export interface BenchCase { keys: readonly IntKey[]; t: number; }
@@ -53,12 +63,12 @@ const s16 = (v: number) => (v << 16) >> 16;
  * frame. mode 'dry': the same loop without the call, to time the loop itself.
  * Cases that share a keys array share one track.
  */
-export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, track: Layout, mode: 'run' | 'dry' = 'run'): Batch {
-    return run(E, step, cases, target, track, mode);
+export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, data: BenchData, mode: 'run' | 'dry' = 'run'): Batch {
+    return run(E, step, cases, target, data, mode);
 }
 /** written(size): called when the batch (size bytes at BDATA) is in memory, just before it runs. */
-/** track: the declared layout of a track; the bench packs every track with it. */
-function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, track: Layout, mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
+/** data: how the bench packs every track, and the extra words. */
+function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, data: BenchData, mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
     if (!cases.length || cases.length > BATCH_MAX) throw new Error('Amigo: a bench batch holds 1..' + BATCH_MAX + ' cases');
     const func = BENCH_FUNCS[target.func];
     if (func === undefined) throw new Error('Amigo: the bench has no function ' + target.func);
@@ -67,13 +77,14 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], targe
     while (w.length < B.CASES / 2 + cases.length * 3) w.push(0);
     const easeOff = w.length * 2;
     for (const v of EASE_TABLES) w.push(v & 0xFFFF);
+    for (const v of data.extra ?? []) w.push(v & 0xFFFF);
     const tracks = new Map<readonly IntKey[], number>();
     cases.forEach((c, i) => {
         let off = tracks.get(c.keys);
         if (off === undefined) {
             off = w.length * 2;
             tracks.set(c.keys, off);
-            w.push(...pack(track, c.keys.map(k => ({ t: k.t, v: k.v, ease: k.ease }))));
+            w.push(...data.pack(c.keys));
         }
         w[B.CASES / 2 + i * 3] = off;
         w[B.CASES / 2 + i * 3 + 1] = c.t & 0xFFFF;
@@ -105,9 +116,9 @@ function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], targe
  * Not seen: a write of the value that was already there, custom registers,
  * fast RAM.
  */
-export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, track: Layout): Checked {
+export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], target: Target, data: BenchData): Checked {
     let before = new Uint8Array(0);
-    const b = run(E, step, cases, target, track, 'check', size => {
+    const b = run(E, step, cases, target, data, 'check', size => {
         const guard = new Uint8Array(GUARD_END - size);
         for (let i = 0; i < guard.length; i++) { guardSeed = (Math.imul(guardSeed, 1664525) + 1013904223) >>> 0; guard[i] = guardSeed >>> 24; }
         E.writeBytes(MAP.BDATA + size, guard);

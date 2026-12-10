@@ -27,6 +27,21 @@ export interface LevelInfo {
     pinned?: boolean;       // edited by hand: no tool may overwrite this level's code
     note?: string;
 }
+/** How close a variant is to the exact function: max 0 = identical. */
+export interface Accuracy { max: number; per?: string; note?: string; }
+/** Memory a variant needs. */
+export interface Need { name: string; bytes?: number; per?: string; shared?: boolean; short?: string; note?: string; }
+/** The same function at another speed / quality level: its own levels, and what differs from the function. */
+export interface Variant {
+    summary: string;
+    accuracy: Accuracy;
+    needs: Need[];
+    layouts?: Record<string, Layout>;
+    inputs?: Param[];
+    changes?: string[];
+    limits?: string[];
+    levels: Partial<Record<Level, LevelInfo>>;
+}
 export interface Declaration {
     name: string;
     summary: string;
@@ -40,4 +55,30 @@ export interface Declaration {
     writes: string[];                   // memory it may write
     limits: string[];                   // the input ranges the levels must agree on
     levels: Record<Level, LevelInfo>;
+    variants?: Record<string, Variant>;
+    // set on a variant's unit (see units()):
+    base?: string;                      // the function it is a variant of
+    variant?: string;
+    accuracy?: Accuracy;
+    needs?: Need[];
+}
+
+const NO_LEVEL: LevelInfo = { file: '', symbol: '', scope: [], state: 'empty', note: 'no code at this level for this variant' };
+
+/**
+ * A declaration and its variants as units: "name", then "name.variant" for each.
+ * A variant's unit is the function with the variant's own levels, data and
+ * limits; its owner is its TS level.
+ */
+export function units(d: Declaration): Declaration[] {
+    const out = [d];
+    for (const [v, x] of Object.entries(d.variants ?? {})) {
+        out.push({
+            ...d, name: `${d.name}.${v}`, base: d.name, variant: v, summary: x.summary, owner: 'ts',
+            layouts: x.layouts ?? d.layouts, inputs: x.inputs ?? d.inputs, changes: x.changes ?? d.changes,
+            limits: x.limits ?? d.limits, accuracy: x.accuracy, needs: x.needs, variants: undefined,
+            levels: { ts: x.levels.ts ?? NO_LEVEL, c: x.levels.c ?? NO_LEVEL, asm: x.levels.asm ?? NO_LEVEL },
+        });
+    }
+    return out;
 }
