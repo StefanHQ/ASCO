@@ -1,0 +1,211 @@
+/*
+ * Paint mode's state and actions: the document, the tool, colours, grid, view and
+ * time, with undo. Plain TS outside React; panels subscribe (changed) and the
+ * status bar follows the mouse through its own channel (moved).
+ * Undo keeps whole-document snapshots that share the layers' pixel arrays: an
+ * action that draws replaces the layer's array with a copy first (touch).
+ */
+import * as D from './pdoc';
+import type { Doc, Layer, Colours } from './pdoc';
+import { decodePicture, encodeIndexedPng, type Picture } from './png';
+
+export type Tool = 'draw' | 'line' | 'eraser' | 'fill' | 'picker';
+export const TOOLS: { id: Tool; name: string; key: string; hint: string; d: string }[] = [
+    { id: 'draw', name: 'Draw', key: 'B', hint: 'drag to draw · left: foreground colour, right: background colour', d: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3' },
+    { id: 'line', name: 'Line', key: 'L', hint: 'drag from start to end · Shift: straight or 45°', d: 'M5 19L19 5' },
+    { id: 'eraser', name: 'Eraser', key: 'E', hint: 'drag to clear pixels of the layer', d: 'M4 16l9-9 6 6-6 6H8zM9 11l6 6M8 19h12' },
+    { id: 'fill', name: 'Fill', key: 'G', hint: 'click an area of the layer to fill it', d: 'M6 12l6-7 7 7-6 6a2 2 0 01-3 0zM5 12h14M19 16c1 1.5 1.5 2.5 1.5 3.2a1.5 1.5 0 01-3 0c0-.7.5-1.7 1.5-3.2' },
+    { id: 'picker', name: 'Colour picker', key: 'I', hint: 'click a pixel to take its colour · left: foreground, right: background', d: 'M12 8l4 4-8 8H4v-4zM14 6l4 4M15 5l2-2 4 4-2 2' },
+];
+export const FPS = 50;
+
+export const st = {
+    mode: 'demo' as 'demo' | 'paint',
+    doc: D.newDoc(),
+    layer: 1,                                         // id of the layer being painted
+    tool: 'draw' as Tool,
+    fg: 1, bg: 0, size: 1,
+    grid: false, gridSize: 16 as 8 | 16, snap: false,
+    zoom: 1,
+    time: { t: 0, playing: false, loop: false },
+    msg: '',
+    /** A picture waiting for the import dialog. */
+    pending: null as { pic: Picture; name: string; colours: number } | null,
+};
+/** Under the mouse (page pixel), for the status bar. */
+export const mouse = { x: 0, y: 0, inside: false };
+
+let version = 0, mver = 0;
+const subs = new Set<() => void>(), msubs = new Set<() => void>();
+export const subscribe = (fn: () => void) => { subs.add(fn); return () => { subs.delete(fn); }; };
+export const getVersion = () => version;
+export const subscribeMouse = (fn: () => void) => { msubs.add(fn); return () => { msubs.delete(fn); }; };
+export const getMouseVersion = () => mver;
+export function changed(): void { version++; for (const fn of subs) fn(); }
+export function moved(x: number, y: number, inside: boolean): void {
+    if (mouse.x === x && mouse.y === y && mouse.inside === inside) return;
+    mouse.x = x; mouse.y = y; mouse.inside = inside; mver++;
+    for (const fn of msubs) fn();
+}
+
+export const activeLayer = (): Layer | undefined => st.doc.layers.find(l => l.id === st.layer);
+
+// --- undo ---
+interface Snap { doc: Doc; layer: number; }
+const undoStack: Snap[] = [], redoStack: Snap[] = [];
+const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer });
+/** Call before any change to the document: the state as it is becomes an undo step. */
+export function checkpoint(): void { undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
+/** Before drawing into a layer: its pixels become a copy, so the undo step keeps the old ones. */
+export function touch(l: Layer): void { l.px = l.px.slice(); }
+export const canUndo = () => undoStack.length > 0, canRedo = () => redoStack.length > 0;
+function restore(from: Snap[], to: Snap[]): void {
+    const s = from.pop();
+    if (!s) return;
+    to.push(snap());
+    st.doc = s.doc; st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
+    changed();
+}
+export const undo = () => restore(undoStack, redoStack), redo = () => restore(redoStack, undoStack);
+
+// --- settings ---
+export function setMode(m: 'demo' | 'paint'): void { st.mode = m; changed(); }
+export function setTool(t: Tool): void { st.tool = t; changed(); }
+export function setColour(which: 'fg' | 'bg', c: number): void { st[which] = Math.max(0, Math.min(st.doc.colours - 1, c)); changed(); }
+export function swapColours(): void { const f = st.fg; st.fg = st.bg; st.bg = f; changed(); }
+export function setSize(n: number): void { st.size = Math.max(1, Math.min(16, Math.round(n) || 1)); changed(); }
+export function setGrid(on: boolean, size?: 8 | 16): void { st.grid = on; if (size) st.gridSize = size; changed(); }
+export function setSnap(on: boolean): void { st.snap = on; changed(); }
+export function setZoomShown(z: number): void { if (st.zoom !== z) { st.zoom = z; changed(); } }
+
+// --- palette ---
+export function setPaletteColour(i: number, c: number): void {
+    if (st.doc.palette[i] === (c & 0xFFF)) return;
+    st.doc.palette = st.doc.palette.slice(); st.doc.palette[i] = c & 0xFFF;
+    changed();
+}
+/** Changes the number of colours. Going down, pixels of the colours that go are mapped to the nearest colour kept. */
+export function setColours(n: Colours): void {
+    if (n === st.doc.colours) return;
+    checkpoint();
+    if (n < st.doc.colours) {
+        const map = st.doc.palette.map((c, i) => i < n ? i : D.nearest(st.doc.palette, n, c));
+        for (const l of st.doc.layers) { touch(l); for (let i = 0; i < l.px.length; i++) { const c = l.px[i]; if (c !== D.NONE && c >= n) l.px[i] = map[c]; } }
+    }
+    st.doc.colours = n; st.fg = Math.min(st.fg, n - 1); st.bg = Math.min(st.bg, n - 1);
+    changed();
+}
+
+// --- layers (doc.layers[0] is the bottom) ---
+export function selectLayer(id: number): void { st.layer = id; changed(); }
+export function addLayer(): void {
+    checkpoint();
+    const l = D.newLayer(st.doc, 'Layer ' + st.doc.nextId), at = st.doc.layers.findIndex(x => x.id === st.layer);
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id;
+    changed();
+}
+export function duplicateLayer(): void {
+    const src = activeLayer();
+    if (!src) return;
+    checkpoint();
+    const l: Layer = { ...src, id: st.doc.nextId++, name: src.name + ' copy', px: src.px.slice() }, at = st.doc.layers.indexOf(src);
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers.splice(at + 1, 0, l); st.layer = l.id;
+    changed();
+}
+export function deleteLayer(): void {
+    if (st.doc.layers.length < 2) return;
+    checkpoint();
+    const at = st.doc.layers.findIndex(l => l.id === st.layer);
+    st.doc.layers = st.doc.layers.filter(l => l.id !== st.layer);
+    st.layer = st.doc.layers[Math.max(0, at - 1)].id;
+    changed();
+}
+/** Moves a layer to stack position `to` (0 = bottom). */
+export function moveLayer(id: number, to: number): void {
+    const from = st.doc.layers.findIndex(l => l.id === id);
+    to = Math.max(0, Math.min(st.doc.layers.length - 1, to));
+    if (from < 0 || from === to) return;
+    checkpoint();
+    const ls = st.doc.layers.slice(), [l] = ls.splice(from, 1); ls.splice(to, 0, l); st.doc.layers = ls;
+    changed();
+}
+export function setLayer(id: number, patch: Partial<Pick<Layer, 'name' | 'visible' | 'x' | 'y'>>): void {
+    const i = st.doc.layers.findIndex(l => l.id === id);
+    if (i < 0) return;
+    checkpoint();
+    st.doc.layers = st.doc.layers.slice(); st.doc.layers[i] = { ...st.doc.layers[i], ...patch };
+    changed();
+}
+
+// --- time (the paint document's own) ---
+export function seek(t: number): void { st.time.t = Math.max(0, Math.min(st.doc.length - 1, Math.round(t))); changed(); }
+export function play(on: boolean): void { st.time.playing = on; if (on && st.time.t >= st.doc.length - 1) st.time.t = 0; changed(); }
+export function setLoop(on: boolean): void { st.time.loop = on; changed(); }
+export function setLength(seconds: number): void { st.doc.length = Math.max(1, Math.min(60 * FPS, Math.round(seconds * FPS))); st.time.t = Math.min(st.time.t, st.doc.length - 1); changed(); }
+let last = 0, acc = 0;
+function tick(now: number): void {
+    requestAnimationFrame(tick);
+    const dt = Math.min(100, now - last); last = now;
+    if (!st.time.playing) { acc = 0; return; }
+    acc += dt;
+    const step = Math.floor(acc / (1000 / FPS));
+    if (!step) return;
+    acc -= step * (1000 / FPS);
+    let t = st.time.t + step;
+    if (t >= st.doc.length) { if (st.time.loop) t %= st.doc.length; else { t = st.doc.length - 1; st.time.playing = false; } }
+    st.time.t = t;
+    changed();
+}
+if (typeof requestAnimationFrame === 'function') requestAnimationFrame(tick);
+
+// --- PNG ---
+/** A picture file was chosen. It comes straight in when its colours are the document's, or nothing is drawn yet and they fit; else the import dialog asks. */
+export async function importFile(file: File): Promise<void> {
+    try {
+        const pic = await decodePicture(file), seen = new Set<number>();
+        for (let i = 0; i < pic.data.length && seen.size <= 256; i += 4) if (pic.data[i + 3] >= 128) seen.add(Math.round(pic.data[i] / 17) << 8 | Math.round(pic.data[i + 1] / 17) << 4 | Math.round(pic.data[i + 2] / 17));
+        const name = file.name.replace(/\.[^.]*$/, '');
+        const n = st.doc.colours, inDoc = [...seen].every(c => st.doc.palette.indexOf(c) >= 0 && st.doc.palette.indexOf(c) < n);
+        const blank = st.doc.layers.every(l => l.px.every(v => v === D.NONE));
+        if (inDoc) finishImport({ pic, name, colours: seen.size }, 'doc', false);                      // its colours are the document's
+        else if (blank && seen.size <= n) finishImport({ pic, name, colours: seen.size }, 'image', false);   // nothing drawn yet: take its palette
+        else { st.pending = { pic, name, colours: seen.size }; changed(); }
+    } catch (e) { st.msg = 'import: ' + (e as Error).message; changed(); }
+}
+export function cancelImport(): void { st.pending = null; changed(); }
+/**
+ * Brings the picture in as a new layer of its own size. `palette`: 'image' takes the picture's colours as the
+ * document's palette (its own palette order, or reduced to the document's colour count); 'doc' keeps the document's
+ * palette and maps every pixel to its nearest colour.
+ */
+export function finishImport(p: { pic: Picture; name: string; colours: number }, palette: 'image' | 'doc', dither: boolean): void {
+    const { pic } = p, n = st.doc.colours;
+    checkpoint();
+    if (palette === 'image') {
+        let cols: number[];
+        if (pic.plte && pic.plte.length <= n) cols = pic.plte;
+        else {
+            const counts = new Map<number, number>();
+            for (let i = 0; i < pic.data.length; i += 4) if (pic.data[i + 3] >= 128) { const c = Math.round(pic.data[i] / 17) << 8 | Math.round(pic.data[i + 1] / 17) << 4 | Math.round(pic.data[i + 2] / 17); counts.set(c, (counts.get(c) ?? 0) + 1); }
+            cols = counts.size <= n ? [...counts.keys()] : D.reduce(counts, n);
+        }
+        // the other layers keep their look: their pixels follow their colours into the new palette
+        const old = st.doc.palette, pal = old.slice(); cols.forEach((c, i) => { pal[i] = c; });
+        for (const l of st.doc.layers) { touch(l); for (let i = 0; i < l.px.length; i++) if (l.px[i] !== D.NONE) l.px[i] = D.nearest(pal, n, old[l.px[i]]); }
+        st.doc.palette = pal;
+    }
+    const l = D.newLayer(st.doc, p.name, pic.w, pic.h);
+    l.px = D.toIndexed(pic.data, pic.w, pic.h, st.doc.palette, n, dither);
+    st.doc.layers = [...st.doc.layers, l]; st.layer = l.id; st.pending = null;
+    st.msg = `imported ${p.name}: ${pic.w} × ${pic.h}, ${p.colours > 256 ? 'over 256' : p.colours} colours`;
+    changed();
+}
+/** Downloads the page as an indexed PNG (the document's palette, in order). */
+export async function exportPng(): Promise<void> {
+    const px = new Uint8Array(D.DOC_W * D.DOC_H);
+    for (let y = 0; y < D.DOC_H; y++) for (let x = 0; x < D.DOC_W; x++) px[y * D.DOC_W + x] = D.pick(st.doc, x, y);
+    const blob = await encodeIndexedPng(D.DOC_W, D.DOC_H, px, st.doc.palette.slice(0, st.doc.colours));
+    const a = document.createElement('a'), url = URL.createObjectURL(blob);
+    a.href = url; a.download = 'paint.png'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

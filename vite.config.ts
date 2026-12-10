@@ -32,6 +32,7 @@ export default defineConfig({
                 spriteKeys: resolve(__dirname, 'tests/03-sprite-keys.html'),
                 aiKeys: resolve(__dirname, 'tests/04-ai-keys.html'),
                 modMusic: resolve(__dirname, 'tests/05-mod-music.html'),
+                paint: resolve(__dirname, 'tests/07-paint.html'),
             },
         },
     },
