@@ -19,6 +19,10 @@ export const BG_COLOUR = 0x223;
 export interface SpriteFrame {
     sprites: { ch: number; x: number; y: number; words: readonly number[] }[];   // words: 16 lines x (plane A, plane B)
     pairColours: readonly (readonly number[])[];                               // 4 pairs x 3 colours ($RGB)
+    /** Playfield (js.* only, no asm twin yet): its bitplanes behind the sprites, 1-5 (default 1, the empty one), at MAP.PF1. */
+    planes?: number;
+    /** Its colours from COLOR00 on ($RGB). Written before the pair colours: with 5 planes the sprites keep COLOR17-31. */
+    colours?: readonly number[];
 }
 
 /** Sprite DMA data from a 16 x 16 image (colour index 0-3 per pixel): per line plane A (bit 0), plane B (bit 1). */
@@ -75,7 +79,8 @@ export function writeSpriteFrame(E: VAmigaHook, f: SpriteFrame): void {
     for (let ch = 0; ch < 8; ch++) if (!used.has(ch)) E.write32(SPR_ADDR[ch], 0);
 
     const cop = new Copper();
-    cop.move32(REG.BPL1PTH, MAP.PF1);
+    for (let p = 0; p < (f.planes ?? 1); p++) cop.move32(REG.BPL1PTH + p * 4, MAP.PF1 + p * PLANE_BYTES);
+    f.colours?.forEach((c, i) => cop.move(REG.COLOR00 + i * 2, c));
     for (let ch = 0; ch < 8; ch++) cop.move32(REG.SPR0PTH + ch * 4, SPR_ADDR[ch]);
     for (let p = 0; p < 4; p++) for (let k = 0; k < 3; k++) cop.move(REG.COLOR00 + pairColourReg(p, k) * 2, f.pairColours[p][k]);
     E.writeWords(back, cop.end().words);

@@ -15,6 +15,8 @@ import { IMG_NAMES, type ImgName } from './images';
 import type { Track, Pos, Ease } from './keys';
 import { EASES } from './keys';
 import { defaultSongUrl } from './song';
+import { decodeIndexedPng } from './png';
+import { MAX_PLANES } from '../../amigo/src/playfield';
 
 export const BUILT_IN_SONG = 'elysium.mod';
 export const sc = {
@@ -43,6 +45,7 @@ interface SceneFile {
     pairColours: Track<number>[][];
     song: { file: string | null; name: string; offset: number } | null;
     sketch: { file: string | null; on: boolean; alpha: number };
+    picture: { file: string; x: number; y: number } | null;
 }
 export function serialize(): string {
     const f: SceneFile = {
@@ -51,6 +54,7 @@ export function serialize(): string {
         pairColours: Eng.scene.pairColours,
         song: Song.song.mod ? { file: sc.songFile, name: Song.song.name, offset: Song.song.offset } : null,
         sketch: { file: P.st.overlay.file, on: P.st.overlay.on, alpha: P.st.overlay.alpha },
+        picture: Eng.picture.file ? { file: Eng.picture.file, x: Eng.picture.x, y: Eng.picture.y } : null,
     };
     return JSON.stringify(f, null, 1);
 }
@@ -86,11 +90,13 @@ export function parse(text: string): SceneFile {
     });
     const song = j.song && typeof j.song === 'object' ? j.song as Record<string, unknown> : null;
     const sk = (j.sketch && typeof j.sketch === 'object' ? j.sketch : {}) as Record<string, unknown>;
+    const pic = (j.picture && typeof j.picture === 'object' ? j.picture : null) as Record<string, unknown> | null;
     return {
         format: 'asco-scene', version: 1, name: String(j.name ?? 'scene'), length: isNum(j.length) ? j.length : 500, sprites,
         pairColours: dpc.map((cs, p) => cs.map((d, k) => track<number>((pc[p] as unknown[] | undefined)?.[k], 'colour', isCol, d.value))),
         song: song ? { file: typeof song.file === 'string' ? song.file : null, name: String(song.name ?? ''), offset: isNum(song.offset) ? song.offset : 0 } : null,
         sketch: { file: typeof sk.file === 'string' ? sk.file : null, on: sk.on === true, alpha: isNum(sk.alpha) ? sk.alpha : 30 },
+        picture: pic && typeof pic.file === 'string' ? { file: pic.file, x: isNum(pic.x) ? pic.x : 0, y: isNum(pic.y) ? pic.y : 0 } : null,
     };
 }
 
@@ -99,6 +105,7 @@ async function apply(f: SceneFile, file: string | null): Promise<void> {
     if (!Eng.replaceScene(f.sprites.map(s => ({ ...s })), f.pairColours, f.length - 1)) { say('switch to god mode to open a scene'); return; }
     sc.name = f.name; sc.file = file;
     P.setOverlay({ file: f.sketch.file, on: f.sketch.on, alpha: f.sketch.alpha });
+    await setPicture(f.picture?.file ?? null, f.picture?.x ?? 0, f.picture?.y ?? 0);
     await applySong(f.song);
     sc.saved = serialize();
     changed();
@@ -117,6 +124,27 @@ async function applySong(s: SceneFile['song']): Promise<void> {
     Eng.changed();
 }
 
+// --- the picture (a file in demo/img/, shown as the playfield) ---
+/** Sets the scene's picture and reads it (null: none). A file that can't be shown leaves it set, with the reason. */
+export async function setPicture(file: string | null, x = Eng.picture.x, y = Eng.picture.y): Promise<void> {
+    if (!file) { Eng.setPicture(null, null, 0, 0); return; }
+    if (!Pr.proj.dir) { Eng.setPicture(file, null, x, y); say('the picture ' + file + ' is in the project: open the project folder'); return; }
+    try {
+        const d = await decodeIndexedPng(await (await Pr.readFile(file)).arrayBuffer());
+        let top = 0;
+        for (let i = 0; i < d.px.length; i++) if (d.px[i] > top) top = d.px[i];
+        if (top >= 1 << MAX_PLANES) throw new Error(`it uses colour ${top}: the playfield has at most 32 (5 planes)`);
+        const planes = Math.max(1, Math.ceil(Math.log2(Math.max(2, d.palette.length, top + 1))));
+        if (planes > MAX_PLANES) throw new Error(`its palette has ${d.palette.length} colours: at most 32`);
+        const palette = Array.from({ length: 1 << planes }, (_, i) => d.palette[i] ?? 0);
+        Eng.setPicture(file, { w: d.w, h: d.h, px: d.px, palette, planes }, x, y);
+        sc.msg = ''; changed();
+    } catch (e) { Eng.setPicture(file, null, x, y); say('picture ' + file + ': ' + (e as Error).message); }
+}
+// the picture was exported again (a paint document saved): show the new one
+Pr.whenWritten(path => { if (path === Eng.picture.file) void setPicture(path); });
+Pr.whenOpened(() => { if (Eng.picture.file && !Eng.picture.data) void setPicture(Eng.picture.file); });
+
 // --- actions ---
 /** Asks first when the scene has unsaved changes. */
 function guard(what: string, ok: () => void): void {
@@ -130,7 +158,7 @@ export function newScene(): void {
         const name = Pr.proj.dir ? (await Pr.freeName('demo/scenes', 'scene', '.scene')).replace(/\.scene$/, '') : 'scene';
         await apply({ format: 'asco-scene', version: 1, name, length: 500, sprites: [], pairColours: Eng.defaultPairColours(),
             song: Song.song.mod ? { file: sc.songFile, name: Song.song.name, offset: 0 } : null,      // the new scene keeps the song
-            sketch: { file: null, on: false, alpha: 30 } }, null);
+            sketch: { file: null, on: false, alpha: 30 }, picture: null }, null);
         sc.saved = ''; say('new scene ' + name);
     });
 }

@@ -12,6 +12,7 @@
 import * as Amigo from '../../amigo/src/amigo';
 import type { EmuWindow } from '../../amigo/src/amigo';
 import * as Spr from '../../amigo/src/sprites';
+import * as PF from '../../amigo/src/playfield';
 import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
 import * as Player from '../../amigo/src/player';
 import { EASE_IDS, type IntKey } from '../../amigo/src/tween';
@@ -41,7 +42,7 @@ export const scene: Scene = {
 export const time = { t: 0, end: 10 * FPS - 1, playing: false, loop: false, autokey: false };
 /** god: JS (Amigo) writes every frame. asm: the 68000 player runs the scene; the editor only watches. */
 export const mode = { asm: false, cost: 0, compare: '' };
-export const ui = { selected: null as number | null, songSel: false, status: 'starting', running: false,
+export const ui = { selected: null as number | null, songSel: false, picSel: false, status: 'starting', running: false,
     key: null as { tr: Track<unknown>; t: number } | null,            // selected key in the timeline
     songOpen: true,                                                    // the MOD root track shows its four note lanes
     songTall: false,                                                   // tall MOD tracks: waveform, volume curve, effects
@@ -84,7 +85,7 @@ export function addSprite(): void {
     while (scene.sprites.some(s => s.name === 'Sprite ' + n)) n++;
     const s: Sprite = { id: nextId++, name: 'Sprite ' + n, pair, pos: track<Pos>('pos', { x: 152, y: 120 }), img: track<ImgName>('img', 'bubble'), prompt: '' };
     scene.sprites.push(s);
-    ui.selected = s.id; ui.songSel = false;
+    ui.selected = s.id; ui.songSel = false; ui.picSel = false;
     refresh();
 }
 export function deleteSprite(id: number): void {
@@ -93,9 +94,11 @@ export function deleteSprite(id: number): void {
     if (ui.selected === id) { ui.selected = null; ui.key = null; }
     refresh();
 }
-export function select(id: number | null): void { if (id !== ui.selected) ui.key = null; ui.selected = id; ui.songSel = false; changed(); }
+export function select(id: number | null): void { if (id !== ui.selected) ui.key = null; ui.selected = id; ui.songSel = false; ui.picSel = false; changed(); }
 /** The Song node (Globals): the inspector shows its pattern view. */
-export function selectSong(): void { ui.selected = null; ui.key = null; ui.songSel = true; changed(); }
+export function selectSong(): void { ui.selected = null; ui.key = null; ui.songSel = true; ui.picSel = false; changed(); }
+/** The Picture node (Globals): the playfield behind the sprites. */
+export function selectPicture(): void { ui.selected = null; ui.key = null; ui.songSel = false; ui.picSel = true; changed(); }
 export function selectedSprite(): Sprite | null { return scene.sprites.find(s => s.id === ui.selected) ?? null; }
 
 /** Moves a sprite to another pair (not keyable). False if that pair already has two other sprites. */
@@ -116,7 +119,7 @@ export function replaceScene(sprites: Sprite[], pairColours: Track<number>[][], 
     hot.clear();
     scene.sprites = sprites; scene.pairColours = pairColours;
     nextId = Math.max(0, ...sprites.map(s => s.id)) + 1;
-    ui.selected = null; ui.key = null; ui.songSel = false; ai.revert = null; ai.msg = '';
+    ui.selected = null; ui.key = null; ui.songSel = false; ui.picSel = false; ai.revert = null; ai.msg = '';
     time.end = Math.max(FPS - 1, Math.min(60 * FPS - 1, end));
     time.playing = false;
     seek(Math.min(time.t, time.end));
@@ -227,12 +230,42 @@ export function seek(t: number): void {
 let loop: FrameLoop | null = null, W: EmuWindow | null = null;
 const IMG_WORDS = new Map<ImgName, number[]>((Object.keys(IMAGES) as ImgName[]).map(n => [n, Spr.spriteWords(IMAGES[n])]));
 
-/** The scene at time t (hot edits included), as Amigo's sprite frame. */
+/** The scene at time t (hot edits included), as Amigo's sprite frame. The picture only in god mode (it has no asm twin yet). */
 function frameAt(): Spr.SpriteFrame {
+    const pic = !mode.asm && picture.data;
     return {
         sprites: scene.sprites.map(s => { const p = shown(s.pos); return { ch: channelOf(s), x: p.x, y: p.y, words: IMG_WORDS.get(shown(s.img))! }; }),
         pairColours: scene.pairColours.map(cs => cs.map(tr => shown(tr))),
+        planes: pic ? pic.planes : 1,
+        colours: pic ? pic.palette : [Spr.BG_COLOUR, Spr.BG_COLOUR],
     };
+}
+
+// --- the picture: an exported picture as the playfield, behind the sprites (god mode) -----------------
+export interface PictureData { w: number; h: number; px: Uint8Array; palette: number[]; planes: number; }
+/** file: its file in the project (demo/img/...); x, y: where its top left sits on the screen; data: its pixels, once read. */
+export const picture = { file: null as string | null, x: 0, y: 0, data: null as PictureData | null };
+/** The picture placed on the 320 x 256 screen (colour 0 around it). */
+function screenPixels(d: PictureData): Uint8Array {
+    const out = new Uint8Array(Amigo.PIC_W * Amigo.PIC_H);
+    for (let y = Math.max(0, picture.y); y < Math.min(Amigo.PIC_H, picture.y + d.h); y++)
+        for (let x = Math.max(0, picture.x); x < Math.min(Amigo.PIC_W, picture.x + d.w); x++) out[y * Amigo.PIC_W + x] = d.px[(y - picture.y) * d.w + x - picture.x];
+    return out;
+}
+/** Writes the picture's bitplanes into chip RAM (or the empty plane without one). Not in asm mode: the player owns the screen there. */
+function applyPicture(): void { if (W && loop?.ready && !mode.asm) writePicture(W.vAmigaHook); }
+function writePicture(E: Amigo.VAmigaHook): void {
+    if (picture.data) PF.writePlayfield(E, screenPixels(picture.data), picture.data.planes); else PF.clearPlayfield(E);
+}
+/** Sets the scene's picture (null: none). `data` is its pixels as read from the file (null: not read). */
+export function setPicture(file: string | null, data: PictureData | null, x = picture.x, y = picture.y): void {
+    picture.file = file; picture.data = data; picture.x = Math.round(x); picture.y = Math.round(y);
+    applyPicture(); refresh();
+}
+export function setPicturePos(x: number, y: number): void {
+    if (locked() || (x === picture.x && y === picture.y)) return;
+    picture.x = Math.round(x); picture.y = Math.round(y);
+    applyPicture(); refresh();
 }
 
 /** God mode: write frame t, let the emulator draw it, write it again for the frame after. */
@@ -297,6 +330,7 @@ export async function setAsm(on: boolean): Promise<void> {
     if (on) {
         if (!playerCode) playerCode = new Uint8Array(await (await fetch('player.bin')).arrayBuffer());
         hot.clear();
+        PF.clearPlayfield(E);                                  // the player draws its own screen
         Player.loadPlayer(E, playerCode);
         Player.writePlayerScene(E, playerScene(), true);
         mode.asm = true; mode.compare = '';
@@ -306,6 +340,7 @@ export async function setAsm(on: boolean): Promise<void> {
         Player.setHook(E, false);
         mode.asm = false; mode.compare = '';
         Spr.setupSpriteScreen(E); Spr.startSpriteScreen(E);
+        applyPicture();
         if (!time.playing) godFrame();
     }
     pictureDirty = true;
@@ -337,6 +372,7 @@ export function start(w: EmuWindow): void {
             Spr.setupSpriteScreen(E);
             Spr.startSpriteScreen(E);
             ui.running = true;
+            writePicture(E);
             changed();
         },
         () => {

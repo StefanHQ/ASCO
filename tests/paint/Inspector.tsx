@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Eng from './engine';
-import { SceneSection } from './ScenePanels';
+import { SceneSection, PicturePanel } from './ScenePanels';
 import { useEngine, useTick } from './App';
 import { IMG_NAMES, type ImgName } from './images';
 import type { Pos, Track } from './keys';
@@ -55,6 +55,7 @@ export function Inspector() {
     const [picker, setPicker] = useState<{ pair: number; k: number; anchor: DOMRect } | null>(null);
     const closePicker = useCallback(() => setPicker(null), []);
     if (Eng.ui.songSel) return <SongPanel />;
+    if (Eng.ui.picSel) return <PicturePanel />;
     if (!s) return <aside className="panel inspector"><div className="ph">Inspector</div><SceneSection /></aside>;
 
     const pos = Eng.shown(s.pos), cols = Eng.scene.pairColours[s.pair];
