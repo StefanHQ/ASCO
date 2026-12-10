@@ -17,7 +17,7 @@ const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0
 
 export function PaintToolbar() {
     usePaint();
-    const file = useRef<HTMLInputElement>(null), s = P.st, pal = s.doc.palette;
+    const file = useRef<HTMLInputElement>(null), open = useRef<HTMLInputElement>(null), s = P.st, pal = s.doc.palette;
     return (
         <>
             <span className="tb-group">
@@ -36,6 +36,13 @@ export function PaintToolbar() {
             <span className="tb-group">
                 <button className="btn icon" disabled={!P.canUndo()} title="Undo (Ctrl+Z)" onClick={() => P.undo()}><Stroke d="M9 7L4 12l5 5M4 12h10a5 5 0 010 10h-2" /></button>
                 <button className="btn icon" disabled={!P.canRedo()} title="Redo (Ctrl+Shift+Z)" onClick={() => P.redo()}><Stroke d="M15 7l5 5-5 5M20 12H10a5 5 0 000 10h2" /></button>
+            </span>
+            <span className="tb-group">
+                <button className="btn" title="New, empty document (undo brings this one back)" onClick={() => P.newDocument()}>New</button>
+                <button className="btn" title="Open a .paint file" onClick={() => open.current?.click()}>Open</button>
+                <button className="btn" title={`Save the document as ${s.name}.paint. The browser also keeps a copy by itself.`} onClick={() => P.saveFile()}>Save</button>
+                <input ref={open} type="file" accept=".paint,application/json" style={{ display: 'none' }}
+                    onChange={e => { const f = e.target.files?.[0]; if (f) void P.openFile(f); e.target.value = ''; }} />
             </span>
             <span className="tb-group">
                 <button className="btn" title="Import a PNG as a new layer" onClick={() => file.current?.click()}>Import</button>
@@ -287,7 +294,7 @@ export function PaintStatus() {
 export function PaintInfo() {
     usePaint();
     const s = P.st;
-    return <span className="muted">{D.DOC_W} × {D.DOC_H} · {s.doc.colours} colours · {s.doc.layers.length} layers · layer {P.activeLayer()?.name ?? '-'} · zoom {s.zoom}×{s.grid ? ` · grid ${s.gridSize}` : ''}{s.snap ? ' · snap' : ''}</span>;
+    return <span className="muted">{s.name}.paint · {D.DOC_W} × {D.DOC_H} · {s.doc.colours} colours · {s.doc.layers.length} layers · layer {P.activeLayer()?.name ?? '-'} · zoom {s.zoom}×{s.grid ? ` · grid ${s.gridSize}` : ''}{s.snap ? ' · snap' : ''}</span>;
 }
 
 /** A picture with more colours than the document: how to bring it in. */

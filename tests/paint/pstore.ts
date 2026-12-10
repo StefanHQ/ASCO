@@ -8,6 +8,7 @@
 import * as D from './pdoc';
 import type { Doc, Layer, Colours } from './pdoc';
 import { decodePicture, encodeIndexedPng, type Picture } from './png';
+import * as F from './pfile';
 
 export type Tool = 'move' | 'rect' | 'lasso' | 'draw' | 'line' | 'eraser' | 'fill' | 'picker' | 'grab';
 /** `gap`: a little space after it in the toolbar; `dash`: its icon is drawn dashed. */
@@ -29,6 +30,8 @@ export const FPS = 50;
 
 export const st = {
     mode: 'demo' as 'demo' | 'paint',
+    /** The document's name: its file is <name>.paint. */
+    name: 'sketch',
     doc: D.newDoc(),
     layer: 1,                                         // id of the layer being painted
     tool: 'draw' as Tool,
@@ -69,9 +72,9 @@ export function moved(x: number, y: number, inside: boolean): void {
 export const activeLayer = (): Layer | undefined => st.doc.layers.find(l => l.id === st.layer);
 
 // --- undo ---
-interface Snap { doc: Doc; layer: number; }
+interface Snap { doc: Doc; layer: number; name: string; }
 const undoStack: Snap[] = [], redoStack: Snap[] = [];
-const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer });
+const snap = (): Snap => ({ doc: { ...st.doc, palette: st.doc.palette.slice(), layers: st.doc.layers.map(l => ({ ...l })) }, layer: st.layer, name: st.name });
 /** Call before any change to the document: the state as it is becomes an undo step. */
 export function checkpoint(): void { if (st.float) commitFloat(); undoStack.push(snap()); if (undoStack.length > 100) undoStack.shift(); redoStack.length = 0; }
 /** Before drawing into a layer: its pixels become a copy, so the undo step keeps the old ones. */
@@ -82,7 +85,8 @@ function restore(from: Snap[], to: Snap[]): void {
     const s = from.pop();
     if (!s) return;
     to.push(snap());
-    st.doc = D.atTime(s.doc, st.time.t); st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
+    st.doc = D.atTime(s.doc, Math.min(st.time.t, s.doc.length - 1)); st.name = s.name; st.sel = null;
+    st.layer = s.doc.layers.some(l => l.id === s.layer) ? s.layer : s.doc.layers[s.doc.layers.length - 1].id;
     changed();
 }
 export const undo = () => restore(undoStack, redoStack), redo = () => restore(redoStack, undoStack);
@@ -343,6 +347,43 @@ export async function exportPng(): Promise<void> {
     for (let y = 0; y < D.DOC_H; y++) for (let x = 0; x < D.DOC_W; x++) px[y * D.DOC_W + x] = D.pick(st.doc, x, y);
     const blob = await encodeIndexedPng(D.DOC_W, D.DOC_H, px, st.doc.palette.slice(0, st.doc.colours));
     const a = document.createElement('a'), url = URL.createObjectURL(blob);
-    a.href = url; a.download = 'paint.png'; a.click();
+    a.href = url; a.download = st.name + '.png'; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// --- the document as a file, and the browser's own copy ---
+function adopt(doc: Doc, name: string): void {
+    st.float = null; st.sel = null; st.time.t = 0; st.time.playing = false;
+    st.doc = D.atTime(doc, 0); st.name = name; st.layer = doc.layers[doc.layers.length - 1].id; st.open = new Set([st.layer]);
+    st.fg = Math.min(st.fg, doc.colours - 1); st.bg = Math.min(st.bg, doc.colours - 1);
+}
+/** A new, empty document (an undo step: undo brings the old one back). */
+export function newDocument(): void { checkpoint(); adopt(D.newDoc(), 'sketch'); st.msg = 'new document'; changed(); }
+/** Downloads the document as <name>.paint. */
+export function saveFile(): void {
+    commitFloat();
+    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([F.serialize(st.doc)], { type: 'application/json' }));
+    a.href = url; a.download = st.name + '.paint'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    st.msg = 'saved ' + st.name + '.paint'; changed();
+}
+/** Opens a .paint file in place of the document (an undo step). */
+export async function openFile(file: File): Promise<void> {
+    try {
+        const doc = F.parse(await file.text());
+        checkpoint(); adopt(doc, file.name.replace(/\.[^.]*$/, ''));
+        st.msg = 'opened ' + file.name;
+    } catch (e) { st.msg = 'open: ' + (e as Error).message; }
+    changed();
+}
+// The browser keeps its own copy a moment after every change, and brings it back on the next visit.
+if (typeof indexedDB !== 'undefined') {
+    let timer = 0, ready = false;
+    F.kept().then(k => { if (k) { adopt(k.doc, k.name); changed(); } }).catch(() => { /* nothing kept, or it can't be read: start empty */ })
+        .finally(() => { ready = true; });
+    subscribe(() => {
+        if (!ready || st.float) return;
+        clearTimeout(timer);
+        timer = window.setTimeout(() => { F.keep(st.name, st.doc).catch(() => { st.msg = 'the browser could not keep a copy of the sketch'; }); }, 800);
+    });
 }
