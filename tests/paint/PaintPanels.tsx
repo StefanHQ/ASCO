@@ -13,6 +13,7 @@ import { ICON, Svg } from './Timeline';
 import { openMenu, type MenuItem } from './ContextMenu';
 import { LeftTabs, useProject } from './ProjectPanel';
 import * as Pr from './project';
+import { exportSize, chipBytes, slots } from './pexport';
 
 export function usePaint(): number { return useSyncExternalStore(P.subscribe, P.getVersion); }
 const Stroke = ({ d, dash }: { d: string; dash?: boolean }) => <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={dash ? '3 3' : undefined}><path d={d} /></svg>;
@@ -148,6 +149,65 @@ function DocSection() {
                     onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); P.setDocName(text); }} onChange={e => setText(e.target.value)}
                     onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setText(s.name); (e.target as HTMLInputElement).blur(); } }} />
             </div>
+            <GodExport />
+        </>
+    );
+}
+
+/** The god export: how the picture god mode uses is made from this document. */
+function GodExport() {
+    const s = P.st, g = s.doc.god, set = P.setExport;
+    const { w, h } = exportSize(g), sl = slots(g), kb = chipBytes(w, h, g.planes) / 1024;
+    const out = s.file ? P.exportPath(s.file) : 'demo/img/' + s.name + '.png';
+    return (
+        <>
+            <div className="prop">
+                <span className="lbl">god</span>
+                <input type="checkbox" checked={g.on} title={`Export for god mode: ${out}, rebuilt on every save`} onChange={e => set({ on: e.target.checked, frame: e.target.checked ? s.time.t : g.frame })} />
+                {g.on && <><span className="spacer" />
+                    <button className={'btn' + (s.preview ? ' on' : '')} title="Show the export over the canvas, as god mode gets it" onClick={() => P.setPreview(!s.preview)}>Preview</button></>}
+            </div>
+            {g.on && <>
+                <div className="prop">
+                    <span className="lbl">size</span>
+                    <select className="field" value={g.sizeBy} title="Size as a percentage of the page, or in pixels" onChange={e => set({ sizeBy: e.target.value as 'percent' | 'pixels' })}>
+                        <option value="percent">%</option><option value="pixels">px</option>
+                    </select>
+                    {g.sizeBy === 'percent'
+                        ? <Num value={g.percent} set={v => set({ percent: v })} min={1} max={320} title="Size in percent of the 320 × 256 page" />
+                        : <><Num value={g.w} set={v => set({ w: v })} min={1} max={1024} title="Width in pixels" /><Num value={g.h} set={v => set({ h: v })} min={1} max={1024} title="Height in pixels" /></>}
+                    <span className="mono muted">{w}×{h}</span>
+                </div>
+                <div className="prop">
+                    <span className="lbl">resample</span>
+                    <select className="field" value={g.resample} title="Nearest: each pixel takes the one it lands on. Smooth: the average of the pixels it covers, then reduced again." onChange={e => set({ resample: e.target.value as 'nearest' | 'smooth' })}>
+                        <option value="nearest">nearest</option><option value="smooth">smooth</option>
+                    </select>
+                </div>
+                <div className="prop">
+                    <span className="lbl">planes</span>
+                    <select className="field" value={g.planes} title="Bitplanes: 2 to the power of this many colours. 5 planes takes CPU time during the display and shares colours 16-31 with the sprites."
+                        onChange={e => set({ planes: +e.target.value as D.ExportSettings['planes'] })}>
+                        {[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n}</option>)}
+                    </select>
+                    <span className="lbl slots">slots</span>
+                    <Num value={sl.from} set={v => set({ from: v })} min={0} max={31} width={40} title="First colour slot the picture may use" />
+                    <Num value={sl.to} set={v => set({ to: v })} min={0} max={31} width={40} title="Last colour slot the picture may use (the others stay free)" />
+                </div>
+                <div className="prop">
+                    <span className="lbl">dither</span>
+                    <select className="field" value={g.dither} title="Mixing neighbouring colours for the ones in between. Ordered: a regular pattern. Floyd-Steinberg: spread error." onChange={e => set({ dither: e.target.value as D.ExportSettings['dither'] })}>
+                        <option value="none">none</option><option value="ordered">ordered</option><option value="fs">Floyd-Steinberg</option>
+                    </select>
+                </div>
+                <div className="prop">
+                    <span className="lbl">frame</span>
+                    <Num value={g.frame} set={v => set({ frame: v })} min={0} max={s.doc.length - 1} title="The frame of the document that is exported" />
+                    <button className="btn" title="Export the frame shown now" onClick={() => set({ frame: s.time.t })}>Now</button>
+                </div>
+                <div className={'prop mono ' + (g.planes > 4 ? 'warnline' : 'muted')} title={g.planes > 4 ? 'The 5th plane takes CPU time during the display, and colours 16-31 are shared with the sprites' : `${g.planes} planes × ${Math.ceil(w / 16) * 2} bytes × ${h} lines`}>
+                    {kb.toFixed(1)} KB chip · {sl.to - sl.from + 1} colours</div>
+            </>}
         </>
     );
 }

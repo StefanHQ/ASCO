@@ -24,7 +24,21 @@ export interface Layer {
     sx: number; sy: number; rot: number; skew: number;
     tracks: Partial<Record<Prop, PKey[]>>;
 }
-export interface Doc { colours: Colours; palette: number[]; layers: Layer[]; length: number; nextId: number; }
+/**
+ * How the document is exported for god mode (the derived picture in demo/img/): its size (a percentage of the
+ * page, or exact pixels), how it is resampled, how many bitplanes, which colour slots it may use (from..to:
+ * the others stay free for other uses), the dither, and which frame of an animated document is taken.
+ */
+export interface ExportSettings {
+    on: boolean;
+    sizeBy: 'percent' | 'pixels'; percent: number; w: number; h: number;
+    resample: 'nearest' | 'smooth';
+    planes: 1 | 2 | 3 | 4 | 5; from: number; to: number;
+    dither: 'none' | 'ordered' | 'fs';
+    frame: number;
+}
+export const defaultExport = (): ExportSettings => ({ on: false, sizeBy: 'percent', percent: 100, w: DOC_W, h: DOC_H, resample: 'nearest', planes: 4, from: 0, to: 15, dither: 'none', frame: 0 });
+export interface Doc { colours: Colours; palette: number[]; layers: Layer[]; length: number; nextId: number; god: ExportSettings; }
 
 /** A 32-colour start palette ($RGB): a dark-to-light ramp family that reads well on an Amiga. */
 const START = [0x000, 0xFFF, 0x113, 0x225, 0x436, 0x748, 0xA47, 0xD55, 0xF84, 0xFB4, 0xFE8, 0x254, 0x385, 0x6B6, 0x889, 0xCCD,
@@ -35,7 +49,7 @@ export function newLayer(doc: Doc, name: string, w = DOC_W, h = DOC_H, x = 0, y 
     return l;
 }
 export function newDoc(): Doc {
-    const doc: Doc = { colours: 16, palette: START.slice(), layers: [], length: 250, nextId: 1 };
+    const doc: Doc = { colours: 16, palette: START.slice(), layers: [], length: 250, nextId: 1, god: defaultExport() };
     doc.layers.push(newLayer(doc, 'Layer 1'));
     return doc;
 }
@@ -292,7 +306,8 @@ export function reduce(counts: Map<number, number>, n: number): number[] {
  * True-colour pixels (RGBA bytes) to palette indices. Transparent pixels (alpha under 128) become NONE.
  * `dither`: Floyd-Steinberg error diffusion, in 8-bit colour.
  */
-export function toIndexed(data: Uint8ClampedArray, w: number, h: number, palette: number[], n: number, dither: boolean): Uint8Array {
+export function toIndexed(data: Uint8ClampedArray, w: number, h: number, palette: number[], n: number, dither: boolean | 'ordered'): Uint8Array {
+    if (dither === 'ordered') return toIndexedOrdered(data, w, h, palette, n);
     const out = new Uint8Array(w * h), err = dither ? new Float32Array((w + 2) * 2 * 3) : null;
     const cache = new Map<number, number>();
     for (let y = 0; y < h; y++) {
@@ -312,6 +327,23 @@ export function toIndexed(data: Uint8ClampedArray, w: number, h: number, palette
                 put(e + 3, 7 / 16); put(W + e - 3, 3 / 16); put(W + e, 5 / 16); put(W + e + 3, 1 / 16);
             }
         }
+    }
+    return out;
+}
+
+/** Ordered dither (4 x 4 Bayer): a fixed pattern added before each pixel takes its nearest colour. Regular, and it does not crawl in animation. */
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function toIndexedOrdered(data: Uint8ClampedArray, w: number, h: number, palette: number[], n: number): Uint8Array {
+    const out = new Uint8Array(w * h), cache = new Map<number, number>(), amp = 34;   // about two steps of a 4-bit channel
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (data[i + 3] < 128) { out[y * w + x] = NONE; continue; }
+        const d = (BAYER[(y & 3) * 4 + (x & 3)] / 16 - 15 / 32) * amp;
+        const r = Math.max(0, Math.min(255, data[i] + d)), g = Math.max(0, Math.min(255, data[i + 1] + d)), b = Math.max(0, Math.min(255, data[i + 2] + d));
+        const c12 = Math.round(r / 17) << 8 | Math.round(g / 17) << 4 | Math.round(b / 17);
+        let k = cache.get(c12);
+        if (k === undefined) { k = nearest(palette, n, c12); cache.set(c12, k); }
+        out[y * w + x] = k;
     }
     return out;
 }

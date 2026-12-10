@@ -10,6 +10,7 @@ import type { Doc, Layer, Colours } from './pdoc';
 import { decodePicture, encodeIndexedPng, type Picture } from './png';
 import * as F from './pfile';
 import * as Pr from './project';
+import { buildExport } from './pexport';
 
 export type Tool = 'move' | 'rect' | 'lasso' | 'draw' | 'line' | 'eraser' | 'fill' | 'picker' | 'grab';
 /** `gap`: a little space after it in the toolbar; `dash`: its icon is drawn dashed. */
@@ -37,6 +38,8 @@ export const st = {
     file: null as string | null,
     /** Changed since it was last saved or opened. */
     dirty: false,
+    /** Show the god export over the canvas, as god mode will get it. */
+    preview: false,
     doc: D.newDoc(),
     layer: 1,                                         // id of the layer being painted
     tool: 'draw' as Tool,
@@ -396,13 +399,34 @@ export async function saveFile(): Promise<void> {
         if (old && old !== path && old.startsWith('proto/') && await Pr.exists(old)) await Pr.removeFile(old);
         st.file = path; st.dirty = false; docVer++;
         st.msg = 'saved ' + path + (old && old !== path ? ' (was ' + old + ')' : '');
-        for (const fn of onSaved) await fn(path);
+        const built = await writeExport(old);
+        if (built) st.msg += ' · ' + built;
     } catch (e) { st.msg = 'save: ' + (e as Error).message; }
     changed();
 }
-const onSaved = new Set<(path: string) => Promise<void> | void>();
-/** Called after the document was saved into the project (exports are rebuilt from there). */
-export function whenSaved(fn: (path: string) => Promise<void> | void): void { onSaved.add(fn); }
+/** demo/img/<name>.png for a document file proto/<name>.paint. */
+export const exportPath = (docFile: string): string => 'demo/img/' + docFile.slice(docFile.lastIndexOf('/') + 1).replace(/\.paint$/, '') + '.png';
+/**
+ * Rebuilds the document's god export into the project, when it is on. Renamed (`old`: its file before): the picture
+ * made from the old name goes (it is derived: it would only be stale). Returns what it wrote, for the status bar.
+ */
+async function writeExport(old: string | null): Promise<string> {
+    if (!st.file) return '';
+    if (old && old !== st.file && await Pr.exists(exportPath(old))) await Pr.removeFile(exportPath(old));
+    if (!st.doc.god.on) return '';
+    const e = buildExport(st.doc), path = exportPath(st.file);
+    await Pr.writeFile(path, await encodeIndexedPng(e.w, e.h, e.px, e.palette));
+    return `${path} (${e.w} × ${e.h}, ${e.planes} planes)`;
+}
+/** Changes the god export settings (an undo step). */
+export function setExport(patch: Partial<D.ExportSettings>): void {
+    checkpoint();
+    const g = { ...st.doc.god, ...patch };
+    if (patch.planes !== undefined) { const max = (1 << g.planes) - 1; g.to = Math.min(g.to, max); g.from = Math.min(g.from, g.to); if (patch.to === undefined && st.doc.god.to === (1 << st.doc.god.planes) - 1) g.to = max; }
+    st.doc = { ...st.doc, god: g };
+    changed();
+}
+export function setPreview(on: boolean): void { st.preview = on; changed(); }
 /** Opens a .paint file in place of the document (an undo step). */
 export async function openFile(file: File): Promise<void> {
     try {
