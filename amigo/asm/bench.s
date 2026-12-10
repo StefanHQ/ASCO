@@ -16,9 +16,14 @@ BDATA       equ $071000
 ; batch header at BDATA (written by amigo/src/bench.ts)
 B_N         equ 0               ; word  cases to run; cleared by the bench when done
 B_FLAGS     equ 2               ; word  bit 0: dry run (the loop without the call, to time the overhead)
+                                ;       bit 1: check run (see .check)
 B_RUNS      equ 4               ; word  +1 for every batch run
+B_CHANGED   equ 6               ; word  check run: bit set = that register changed in a call
+                                ;       (bits 0-7 d0-d7, 8-14 a0-a6, 15 sp); JS clears it
 B_EASE      equ 8               ; long  ease tables: 5 x 256 words, 0..256
-B_CASES     equ 12              ; per case 3 words: track (offset from BDATA), t, result
+B_BEFORE    equ 12              ; 16 longs: d0-d7, a0-a6, sp before the last checked call
+B_AFTER     equ 76              ; 16 longs: the same after it
+B_CASES     equ 140             ; per case 3 words: track (offset from BDATA), t, result
 ; a track: word n, then n keys of word t, word value, word ease
 
 bench:      movem.l d0-d7/a0-a6,-(sp)
@@ -32,14 +37,51 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
 .next:      move.w  (a3)+,d0
             lea     0(a5,d0.w),a0       ; a0 = track
             move.w  (a3)+,d7            ; d7 = t
-            btst    #0,d5
+            btst    #1,d5
+            bne.s   .check
+            btst    #0,d5               ; the dry run takes the same path up to here
             bne.s   .dry
-            bsr.s   tween_num
+            bsr     tween_num
 .dry:       move.w  d0,(a3)+            ; result
             dbf     d6,.next
             clr.w   B_N(a5)
             addq.w  #1,B_RUNS(a5)
 .out:       movem.l (sp)+,d0-d7/a0-a6
             rts
+
+; Check run: is the function's declaration true? Every register that is not an
+; input gets a pattern before the call, all registers are stored before and
+; after it, and each one that changed sets its bit in B_CHANGED. A result that
+; differs from the plain run means the function reads a register that is not
+; an input.
+.check:     movem.l d5-d6/a3/a5,-(sp)   ; the loop's own registers
+            swap    d7
+            move.w  #$7D7D,d7           ; t is a word: pattern in the high word
+            swap    d7
+            movem.l .fill(pc),d0-d6/a1-a3/a5-a6
+            movem.l d0-d7/a0-a6,BDATA+B_BEFORE
+            move.l  sp,BDATA+B_BEFORE+60
+            bsr     tween_num
+            movem.l d0-d7/a0-a6,BDATA+B_AFTER
+            move.l  sp,BDATA+B_AFTER+60
+            move.l  BDATA+B_BEFORE+60,sp
+            movem.l (sp)+,d5-d6/a3/a5
+            lea     B_BEFORE(a5),a0
+            lea     B_AFTER(a5),a1
+            moveq   #0,d1               ; register number
+            moveq   #0,d2               ; changed bits
+.cmp:       cmpm.l  (a0)+,(a1)+
+            beq.s   .same
+            bset    d1,d2
+.same:      addq.w  #1,d1
+            cmp.w   #16,d1
+            bne.s   .cmp
+            or.w    d2,B_CHANGED(a5)
+            move.l  B_EASE(a5),a4       ; in case the function changed it
+            move.l  B_AFTER(a5),d0      ; the result
+            bra.s   .dry
+
+.fill:      dc.l    $D0D0A5A5,$D1D1A5A5,$D2D2A5A5,$D3D3A5A5,$D4D4A5A5,$D5D5A5A5,$D6D6A5A5
+            dc.l    $A1A15A5B,$A2A25A5B,$A3A35A5B,$A5A55A5B,$A6A65A5B
 
             include "tween.s"

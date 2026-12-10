@@ -11,10 +11,19 @@ import type { VAmigaHook } from './vamigahook';
 
 export interface BenchCase { keys: readonly IntKey[]; t: number; }
 export interface Batch { results: number[]; clocks: number; }
+/** What a check run saw besides the results. */
+export interface Checked extends Batch {
+    changed: number;                            // bit set = that register changed in a call (REG_NAMES order)
+    writes: { addr: number; len: number }[];    // chip RAM the batch wrote outside its results
+}
+export const REG_NAMES = ['d0', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'sp'] as const;
 
 /** Cases per batch: a batch must finish well inside one frame. */
 export const BATCH_MAX = 100;
-const B = { N: 0, FLAGS: 2, RUNS: 4, EASE: 8, CASES: 12 } as const;
+const B = { N: 0, FLAGS: 2, RUNS: 4, CHANGED: 6, EASE: 8, BEFORE: 12, CASES: 140 } as const;
+const GUARD_END = 0x8000;                            // bytes from BDATA that a check run owns: batch, then guard pattern
+let guardSeed = 1;
+const STACK_TOP = 0x07F000, STACK_WATCH = 1024;     // the host's stack (host.s): it changes with every interrupt
 
 /** Loads the assembled bench, points the host's frame hook at it and turns all DMA off (the best case for timing). */
 export function loadBench(E: VAmigaHook, code: Uint8Array): void {
@@ -29,13 +38,17 @@ const s16 = (v: number) => (v << 16) >> 16;
 /**
  * Runs one batch on the Amiga and returns each case's result (signed 16-bit)
  * and the batch's run time in colour clocks. step() must run one emulator
- * frame. dry: the same loop without the call, to time the loop itself.
+ * frame. mode 'dry': the same loop without the call, to time the loop itself.
  * Cases that share a keys array share one track.
  */
-export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], dry = false): Batch {
+export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], mode: 'run' | 'dry' = 'run'): Batch {
+    return run(E, step, cases, mode);
+}
+/** written(size): called when the batch (size bytes at BDATA) is in memory, just before it runs. */
+function run(E: VAmigaHook, step: () => void, cases: readonly BenchCase[], mode: 'run' | 'dry' | 'check', written?: (size: number) => void): Batch {
     if (!cases.length || cases.length > BATCH_MAX) throw new Error('Amigo: a bench batch holds 1..' + BATCH_MAX + ' cases');
-    const w: number[] = [0, dry ? 1 : 0, E.read16(MAP.BDATA + B.RUNS), 0, 0, 0];
-    for (let i = 0; i < cases.length * 3; i++) w.push(0);
+    const w: number[] = [0, mode === 'dry' ? 1 : mode === 'check' ? 2 : 0, E.read16(MAP.BDATA + B.RUNS), 0];
+    while (w.length < B.CASES / 2 + cases.length * 3) w.push(0);
     const easeOff = w.length * 2;
     for (const v of EASE_TABLES) w.push(v & 0xFFFF);
     const tracks = new Map<readonly IntKey[], number>();
@@ -55,6 +68,7 @@ export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchC
     w[B.EASE / 2] = ease >>> 16; w[B.EASE / 2 + 1] = ease & 0xFFFF;
     E.writeWords(MAP.BDATA, w);
     E.write16(MAP.BDATA + B.N, cases.length);                   // last: this starts the batch
+    written?.(w.length * 2);
     for (let i = 0; E.read16(MAP.BDATA + B.N) !== 0; i++) {
         if (i === 4) throw new Error('Amigo: the bench did not run');
         step();
@@ -63,4 +77,39 @@ export function runBatch(E: VAmigaHook, step: () => void, cases: readonly BenchC
     const raw = E.readBytes(MAP.BDATA + B.CASES, cases.length * 6);
     const results = cases.map((_, i) => s16((raw[i * 6 + 4] << 8) | raw[i * 6 + 5]));
     return { results, clocks };
+}
+
+/**
+ * A check run of one batch: is the function's declaration true? The bench
+ * fills every register that is not an input with a pattern and reports which
+ * registers a call changed; here all of chip RAM is compared before and after,
+ * and every byte that changed outside the results is reported. The memory
+ * behind the batch (up to BDATA + GUARD_END) is filled with a new pattern
+ * first, so a write just past the data shows even if it stores a 0.
+ * Not seen: a write of the value that was already there, custom registers,
+ * fast RAM.
+ */
+export function checkBatch(E: VAmigaHook, step: () => void, cases: readonly BenchCase[]): Checked {
+    let before = new Uint8Array(0);
+    const b = run(E, step, cases, 'check', size => {
+        const guard = new Uint8Array(GUARD_END - size);
+        for (let i = 0; i < guard.length; i++) { guardSeed = (Math.imul(guardSeed, 1664525) + 1013904223) >>> 0; guard[i] = guardSeed >>> 24; }
+        E.writeBytes(MAP.BDATA + size, guard);
+        before = E.chip().slice();
+    });
+    const after = E.chip();
+    // what may change: the bench's own header and results, the host's stack and its status block
+    const ok = (a: number) =>
+        (a >= MAP.BDATA && a < MAP.BDATA + B.CASES)
+        || (a >= MAP.BDATA + B.CASES && a < MAP.BDATA + B.CASES + cases.length * 6 && (a - MAP.BDATA - B.CASES) % 6 >= 4)
+        || (a >= STACK_TOP - STACK_WATCH && a < STACK_TOP)
+        || (a >= MAP.STATUS && a < MAP.STATUS + 64);
+    const writes: Checked['writes'] = [];
+    for (let a = 0; a < before.length; a++) {
+        if (before[a] === after[a] || ok(a)) continue;
+        const last = writes[writes.length - 1];
+        if (last && last.addr + last.len === a) last.len++;
+        else writes.push({ addr: a, len: 1 });
+    }
+    return { ...b, changed: E.read16(MAP.BDATA + B.CHANGED), writes };
 }

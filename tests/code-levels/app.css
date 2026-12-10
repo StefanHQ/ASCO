@@ -57,6 +57,7 @@ table { border-collapse: collapse; }
 .badge.empty { color: var(--dim); }
 .badge.ok { border-color: var(--ok); color: var(--ok); }
 .badge.stale { border-color: var(--key); color: var(--key); }
+.badge.bad { border-color: var(--bad); color: var(--bad); }
 .codehead { padding: var(--space-2) 0 2px; }
 .codenote { padding-bottom: 2px; }
 .code { flex: 1; min-height: 120px; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-3); overflow: auto; tab-size: 4;
@@ -76,3 +77,7 @@ table { border-collapse: collapse; }
 .statusbar { flex: none; height: 26px; display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3);
   background: var(--panel); border-top: 1px solid var(--line); font-size: var(--font-small); color: var(--muted); }
 .statusbar > span:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.declcheck th { text-align: left; font-weight: 400; color: var(--muted); padding: 2px var(--space-2) 2px 0; vertical-align: top; white-space: nowrap; }
+.declcheck td { padding: 2px var(--space-2) 2px 0; vertical-align: top; }
+.declcheck .mark { color: var(--ok); }
+.declcheck tr.bad td { color: var(--bad); }

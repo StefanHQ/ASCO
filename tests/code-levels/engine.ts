@@ -6,7 +6,7 @@
  */
 import * as Amigo from '../../amigo/src/amigo';
 import { frameLoop, type FrameLoop } from '../../amigo/src/frames';
-import { loadBench, runBatch, BATCH_MAX, type BenchCase } from '../../amigo/src/bench';
+import { loadBench, runBatch, checkBatch, BATCH_MAX, REG_NAMES, type BenchCase } from '../../amigo/src/bench';
 import { FRAME_CLOCKS } from '../../amigo/src/player';
 import { tweenNumber } from '../../amigo/src/tween';
 import type { Declaration, Level } from '../../amigo/src/decl';
@@ -37,8 +37,18 @@ export const canCompare = (d: Declaration) => d.name in TS_TWIN;
 // --- state ---------------------------------------------------------------------------
 export const RANDOM_CASES = 2000;
 export interface Diff { n: number; c: BenchCase; ts: number; asm: number; }
+/** The declaration check: what the asm did besides returning results. */
+export interface DeclCheck {
+    changed: string[];          // registers a call changed (the output register too)
+    undeclared: string[];       // changed, but neither the output nor in "changes"
+    unused: string[];           // in "changes", but never changed
+    inputDiffs: number;         // results that changed when the other registers held a pattern
+    writes: { addr: number; len: number }[];    // chip RAM written outside the results (the first places)
+    ok: boolean;
+}
 export interface Result {
     name: string; seed: number; total: number; equal: number; diffs: Diff[];     // the first differences
+    decl: DeclCheck;
     costs: { name: string; pct: number }[];                                      // % of the frame for one call
     avgPct: number;                                                              // over the random cases
 }
@@ -48,10 +58,14 @@ export const ui = {
     seed: 1, running: false, error: '', result: null as Result | null,
 };
 export const selected = (): Declaration | undefined => decls.find(d => d.name === ui.selected);
-/** A level is verified when the last compare of this function found no difference. */
+/** A level is verified when the last compare of this function found no difference and it kept to the declaration. */
+export function breaksDecl(d: Declaration, level: Level): boolean {
+    const r = ui.result;
+    return level === 'asm' && !!r && r.name === d.name && !r.decl.ok;
+}
 export function verified(d: Declaration, level: Level): boolean {
     const r = ui.result;
-    return level === 'asm' && !!r && r.name === d.name && r.equal === r.total;
+    return level === 'asm' && !!r && r.name === d.name && r.equal === r.total && r.decl.ok;
 }
 
 let version = 0;
@@ -77,16 +91,23 @@ export async function start(w: EmuWindow): Promise<void> {
 // --- compare -----------------------------------------------------------------------------
 function compare(d: Declaration, seed: number): Result {
     const E = W!.vAmigaHook, step = () => loop!.stepQuiet(), twin = TS_TWIN[d.name];
-    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, dry);
+    const run = (cases: BenchCase[], dry = false) => runBatch(E, step, cases, dry ? 'dry' : 'run');
     const diffs: Diff[] = [];
     let total = 0, equal = 0;
+    let changedBits = 0, inputDiffs = 0;
+    const writes: DeclCheck['writes'] = [];
     /** Runs the cases in batches, checks each result; returns the colour clocks of the full batches and their count. */
     const check = (cases: BenchCase[]) => {
         let clocks = 0, timed = 0;
         for (let i = 0; i < cases.length; i += BATCH_MAX) {
             const part = cases.slice(i, i + BATCH_MAX);
+            // first as a check run (registers, memory, hidden inputs), then the plain run
+            const k = checkBatch(E, step, part);
             const b = run(part);
             if (part.length === BATCH_MAX) { clocks += b.clocks; timed += BATCH_MAX; }
+            changedBits |= k.changed;
+            inputDiffs += k.results.filter((r, j) => r !== b.results[j]).length;
+            for (const w of k.writes) if (writes.length < 8 && !writes.some(x => x.addr === w.addr)) writes.push(w);
             part.forEach((c, j) => {
                 const ts = (twin(c) << 16) >> 16;
                 total++;
@@ -103,8 +124,17 @@ function compare(d: Declaration, seed: number): Result {
     const some = costCases();
     const dry = run(fill(some[0].c), true).clocks;
     const pct = (clocks: number, calls: number) => (clocks - dry * calls / BATCH_MAX) / calls / FRAME_CLOCKS * 100;
+    const changed = REG_NAMES.filter((_, i) => changedBits & (1 << i));
+    const allowed = new Set([d.output.reg, ...d.changes]);
+    const undeclared = changed.filter(r => !allowed.has(r));
+    const decl: DeclCheck = {
+        changed, undeclared, unused: d.changes.filter(r => !changed.includes(r as typeof REG_NAMES[number])),
+        inputDiffs, writes,
+        // every write counts: tween_num declares none (a function that declares writes needs its ranges allowed here)
+        ok: !undeclared.length && !inputDiffs && !writes.length,
+    };
     return {
-        name: d.name, seed, total, equal, diffs,
+        name: d.name, seed, total, equal, diffs, decl,
         costs: some.map(s => ({ name: s.name, pct: pct(run(fill(s.c)).clocks, BATCH_MAX) })),
         avgPct: pct(rnd.clocks, rnd.timed),
     };
