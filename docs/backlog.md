@@ -30,6 +30,7 @@ Closed issues move to **Done**.
 - #26 Backlog: cheaper asm player
 - #27 Backlog: profiling and debug tools
 - #44 CI and vasm: build host.adf and player.bin without a local rebuild · area:ci, area:asm
+- #58 Code levels: mark compiled code in asm mode · area:asm
 - #8 Backlog: PR preview links (Netlify or Cloudflare Pages)
 - #41 Upstream PR to vAmiga for the SortedRingBuffer equal-key fix · area:emulator
 - #43 Emulator: remove the "newer version available" note · area:emulator
