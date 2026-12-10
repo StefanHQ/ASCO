@@ -126,7 +126,13 @@ How code is made and kept in sync in ASCO. Not built yet; tried out test by test
 - The emulator's "newer version available" note.
 - **CI and vasm (Dec 9):** vasm's source is no longer public (the GitHub mirror was purged Dec 8), so CI can't build host.adf / player.bin. Today CI uses the prebuilt files in `amigo/prebuilt/`; asm changes need a local rebuild + commit. Later: a Linux vasm binary in the repo (owner says OK), or port the asm to GNU as.
 - **Music (test 05):** check the MOD audio against the real emulator clock (only tested with a simulated 50 Hz clock; audio restarts if it drifts more than 60 ms).
-- **Music, next slices:** asm mode with LSP (converter lspx or LSPConvert, player asm, Paula DMA cost shown in the profiler); song control track and triggers (keys start music, music triggers keys); parked: mute button, sound while scrubbing.
+- **Music, next slices:** asm mode with LSP (converter lspx or LSPConvert, player asm, Paula DMA cost shown in the profiler); song control track and triggers (keys start music, music triggers keys); parked ideas: mute button and sound while scrubbing are now done (PR #33).
+- **Music, nice to have (ideas, not agreed):**
+  1. Sample trigger mode: stepping frame by frame, or hitting a keyframe, plays a sample.
+  2. Channel volume shown as a curve in the timeline.
+     1. Master volume, and an editable volume curve that converts to tracker volume (Cxx) data.
+  3. Collapsed MOD track shows in colour how many channels play at a time, plus average and max volume as an overview.
+  4. Edit the song data in the inspector only. Never edit data in the timeline (the timeline only shows it).
 
 ## Where to work
 | Where | For |
