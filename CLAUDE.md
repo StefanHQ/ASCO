@@ -12,6 +12,7 @@ Roadmap and decisions: `docs/roadmap.md`.
 - If a spec doesn't map cleanly onto the code, **stop and ask**. Don't work around it.
 - If the work grows beyond what was agreed, **pause and validate** before continuing.
 - Don't do unasked extras (docs, refactors, features). Note side ideas, raise them when a topic closes.
+- Backlog = GitHub issues, indexed in `docs/backlog.md`. New idea → create the issue (label `area:*`, maybe `type:*`) and add its line. At the end of a feature phase the review resyncs the file with the open issues.
 - Short, scannable answers. When introducing a new term or file: one line each of what / why / how.
 - Performance is reported as **% of the A500 frame budget**, not ms.
 - Hardware-first, demoscene mindset: every feature should map to something a real 68000 + OCS can do.
