@@ -9,7 +9,8 @@ Closed issues move to **Done**.
 
 ## Open
 
-### Music
+### Music (parked 2026-12-10: start from #60)
+- #60 Music: state of the audio editing and next steps (parked) · area:music
 - #45 Music: check the MOD audio against the real emulator clock · area:music
 - #46 Music: asm mode with LSP · area:music, area:asm
 - #47 Music: song control track and triggers · area:music
