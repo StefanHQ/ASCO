@@ -18,6 +18,9 @@ Closed issues move to **Done**.
 - #49 Music: master volume (the volume curve itself is done: PRs #53, #56) · area:music, type:nice-to-have
 - #50 Music: collapsed MOD track as an overview · area:music, type:nice-to-have
 
+### Paint
+- #68 Paint: state after the first pass, and what is left (slices D, E, F) · area:paint
+
 ### Timeline and keys
 - #18 Timeline: cut / copy / paste keys
 - #19 Keys: Flicker interpolation
