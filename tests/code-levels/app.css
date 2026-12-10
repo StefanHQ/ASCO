@@ -88,3 +88,4 @@ table { border-collapse: collapse; }
 .levelres { margin-bottom: var(--space-2); }
 .res .lv { display: inline-block; min-width: 38px; }
 .compare { width: 440px; }
+.ph .fname { text-transform: none; letter-spacing: 0; color: var(--fg); }

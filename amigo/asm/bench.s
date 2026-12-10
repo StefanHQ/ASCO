@@ -6,8 +6,11 @@
 ; batch at BDATA and sets B_N; the bench runs it once, writes every result
 ; next to its case and clears B_N. With B_N = 0 it does nothing.
 ;
-; Function under test: tween_num (interface: amigo/decl/tween_num.json), at the
-; asm level (tween.s) or the C level (tween_num_c.s: gcc's code behind a shim).
+; Functions under test (the number in the high byte of B_FLAGS, see .funcs):
+;   0 tween_num (amigo/decl/tween_num.json): asm level (tween.s) or C level
+;     (tween_num_c.s: gcc's code behind a shim)
+;   1 tween_col (amigo/decl/tween_col.json): asm level
+; All take a0 = track, d7 = t, a4 = ease tables and return a word in d0.
 ;
 ; Assembled with vasm: vasmm68k_mot -Fbin -m68000. JS loads it at BENCH ($070000).
 ; ---------------------------------------------------------------------------
@@ -19,6 +22,7 @@ B_N         equ 0               ; word  cases to run; cleared by the bench when 
 B_FLAGS     equ 2               ; word  bit 0: dry run (the loop without the call, to time the overhead)
                                 ;       bit 1: check run (see .check)
                                 ;       bit 2: the C level instead of the asm level
+                                ;       bits 8-15: the function's number
 B_RUNS      equ 4               ; word  +1 for every batch run
 B_CHANGED   equ 6               ; word  check run: bit set = that register changed in a call
                                 ;       (bits 0-7 d0-d7, 8-14 a0-a6, 15 sp); JS clears it
@@ -36,11 +40,17 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
             subq.w  #1,d6
             move.w  B_FLAGS(a5),d5
             move.l  B_EASE(a5),a4       ; a4 = ease tables
-            lea     tween_num(pc),a2
+            move.w  d5,d0
+            lsr.w   #8,d0               ; function number
+            add.w   d0,d0
             btst    #2,d5
             beq.s   .asm
-            lea     tween_num_c(pc),a2
-.asm:       move.l  a2,B_TARGET(a5)     ; a2 = the function under test
+            addq.w  #1,d0               ; its C level
+.asm:       add.w   d0,d0
+            lea     .funcs(pc),a2
+            move.w  0(a2,d0.w),d0
+            lea     0(a2,d0.w),a2
+            move.l  a2,B_TARGET(a5)     ; a2 = the function under test
             lea     B_CASES(a5),a3
 .next:      move.w  (a3)+,d0
             lea     0(a5,d0.w),a0       ; a0 = track
@@ -93,6 +103,10 @@ bench:      movem.l d0-d7/a0-a6,-(sp)
 
 .fill:      dc.l    $D0D0A5A5,$D1D1A5A5,$D2D2A5A5,$D3D3A5A5,$D4D4A5A5,$D5D5A5A5,$D6D6A5A5
             dc.l    $A1A15A5B,$A2A25A5B,$A3A35A5B,$A5A55A5B,$A6A65A5B
+
+; per function: its asm level, its C level (0 = none; JS never asks for it)
+.funcs:     dc.w    tween_num-.funcs,tween_num_c-.funcs
+            dc.w    tween_col-.funcs,0
 
             include "tween.s"
             include "tween_num_c.s"

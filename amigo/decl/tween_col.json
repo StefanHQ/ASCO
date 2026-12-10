@@ -1,0 +1,116 @@
+{
+  "name": "tween_col",
+  "summary": "Value of a colour track at frame t: each 4-bit channel of $RGB blends on its own, like tween_num.",
+  "owner": "ts",
+  "path": "fast",
+  "layouts": {
+    "track": {
+      "count": "u16",
+      "item": [
+        {
+          "name": "t",
+          "type": "u16",
+          "note": "frame, 0..32767"
+        },
+        {
+          "name": "v",
+          "type": "u16",
+          "note": "colour $0RGB, $000..$FFF"
+        },
+        {
+          "name": "ease",
+          "type": "u16",
+          "note": "0..4: linear, in, out, inOut, hold"
+        }
+      ]
+    }
+  },
+  "inputs": [
+    {
+      "name": "track",
+      "reg": "a0",
+      "type": "track*",
+      "layout": "track",
+      "note": "1 or more keys, sorted by t, no two on the same frame"
+    },
+    {
+      "name": "t",
+      "reg": "d7",
+      "type": "u16",
+      "note": "frame, 0..32767"
+    },
+    {
+      "name": "ease",
+      "reg": "a4",
+      "type": "s16*",
+      "note": "ease tables: 5 x 256 words, each 0..256"
+    }
+  ],
+  "output": {
+    "reg": "d0",
+    "type": "u16",
+    "note": "colour $0RGB in the low word; the high word is not defined"
+  },
+  "changes": [
+    "d1",
+    "d2",
+    "d3",
+    "a0",
+    "a1"
+  ],
+  "reads": [
+    "track",
+    "ease"
+  ],
+  "writes": [],
+  "limits": [
+    "key t: 0..32767",
+    "key value: $000..$FFF (12-bit colour)",
+    "key ease: 0..4 (linear, in, out, inOut, hold)"
+  ],
+  "levels": {
+    "ts": {
+      "file": "amigo/src/tween.ts",
+      "symbol": "tweenColour",
+      "scope": [
+        "factor",
+        "lerp",
+        "segment",
+        "tweenColour"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/adapters.ts",
+        "note": "reads the track from memory through the \"track\" layout into a keys array; the ease tables are tween.ts's own"
+      }
+    },
+    "c": {
+      "file": "amigo/c/tween_col.c",
+      "symbol": "tween_col",
+      "scope": [
+        "tween_col"
+      ],
+      "state": "empty"
+    },
+    "asm": {
+      "file": "amigo/asm/tween.s",
+      "symbol": "tween_col",
+      "scope": [
+        "seg",
+        "factor",
+        "tween_col"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers, as they are; d4 and d5 are used but saved on the stack"
+      },
+      "verified": {
+        "owner": "7e656a1f",
+        "self": "c912d8ff",
+        "date": "2026-12-10"
+      }
+    }
+  }
+}

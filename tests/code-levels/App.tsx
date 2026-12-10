@@ -46,7 +46,7 @@ export function App() {
                 {d ? <><Function d={d} /><Compare d={d} /></> : <section className="panel fn">No declarations.</section>}
             </main>
             <footer className="statusbar">
-                <span>one function, its declaration and its levels · Run compare: the same inputs through the TS twin and, on the Amiga, the asm and the C level</span>
+                <span>each function with its declaration and its levels · Run compare: the same inputs through the TS twin and, on the Amiga, the asm and the C level</span>
                 <span className="muted">emulator: {Eng.ui.status}</span>
             </footer>
         </div>
@@ -184,7 +184,7 @@ function LevelBlock({ level, r }: { level: Level; r: Eng.LevelResult }) {
 
 /** Run compare, the results per level and the cost. */
 function Compare({ d }: { d: Declaration }) {
-    const r = Eng.ui.result && Eng.ui.result.name === d.name ? Eng.ui.result : null;
+    const r = Eng.ui.results[d.name] ?? null;
     const can = Eng.canCompare(d);
     const ran = r ? Eng.AMIGA_LEVELS.filter(l => r.levels[l]) : [];
     const asm = r?.levels.asm, c = r?.levels.c;
@@ -195,7 +195,7 @@ function Compare({ d }: { d: Declaration }) {
     };
     return (
         <aside className="panel compare">
-            <div className="ph">Compare · asm and C against {LEVEL_NAME[d.owner]}</div>
+            <div className="ph">Compare · <span className="mono fname">{d.name}</span> · asm and C against {LEVEL_NAME[d.owner]}</div>
             <div className="prop">
                 <button className="btn run" disabled={!Eng.ui.ready || Eng.ui.running || !can} onClick={() => Eng.runCompare()}>
                     {Eng.ui.running ? 'Running…' : 'Run compare'}

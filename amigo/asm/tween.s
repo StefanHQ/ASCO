@@ -1,6 +1,6 @@
 ; ---------------------------------------------------------------------------
 ; Amigo tween: the 68000 twin of amigo/src/tween.ts (integer tween).
-; Included by player.s and bench.s. Interface of tween_num: amigo/decl/tween_num.json.
+; Included by player.s and bench.s. Interfaces: amigo/decl/tween_num.json, tween_col.json.
 ; a0 = track, d7 = t, a4 = ease tables.
 ; Result in d0. Uses d0-d3, a0-a1.
 
