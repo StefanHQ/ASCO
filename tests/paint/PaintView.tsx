@@ -13,6 +13,7 @@
 import { useEffect, useRef } from 'react';
 import * as P from './pstore';
 import * as D from './pdoc';
+import { buildExport } from './pexport';
 
 /** A piece as a small canvas in the palette's colours, kept until the piece or the palette changes. */
 const pieceCache = new WeakMap<D.Piece, { pal: number[]; cv: HTMLCanvasElement }>();
@@ -24,6 +25,19 @@ function pieceCanvas(p: D.Piece, pal: number[]): HTMLCanvasElement {
     for (let i = 0; i < p.px.length; i++) out[i] = p.px[i] === D.NONE ? 0 : rgb[p.px[i]];
     ctx.putImageData(img, 0, 0);
     pieceCache.set(p, { pal, cv });
+    return cv;
+}
+
+/** The god export as a canvas, made again only when the document changed. */
+let expVer = -1, expCv: HTMLCanvasElement | null = null;
+function exportCanvas(): HTMLCanvasElement {
+    if (expCv && expVer === P.getVersion()) return expCv;
+    const e = buildExport(P.st.doc), cv = document.createElement('canvas');
+    cv.width = e.w; cv.height = e.h;
+    const ctx = cv.getContext('2d')!, img = ctx.createImageData(e.w, e.h), out = new Uint32Array(img.data.buffer), rgb = e.palette.map(D.rgba);
+    for (let i = 0; i < e.px.length; i++) out[i] = rgb[e.px[i]];
+    ctx.putImageData(img, 0, 0);
+    expVer = P.getVersion(); expCv = cv;
     return cv;
 }
 
@@ -248,6 +262,12 @@ export function PaintView() {
                 o.setLineDash([4, 4]); o.lineDashOffset = 0; o.strokeStyle = '#000'; path(); o.stroke();
                 o.lineDashOffset = 4; o.strokeStyle = '#fff'; path(); o.stroke(); o.setLineDash([]);
             };
+            if (P.st.preview && P.st.doc.god.on) {                                                          // the god export, as god mode gets it
+                const e = exportCanvas();
+                o.fillStyle = 'rgba(11,13,18,.85)'; o.fillRect(ox, oy, D.DOC_W * z, D.DOC_H * z);
+                o.imageSmoothingEnabled = false; o.drawImage(e, ox, oy, e.width * z, e.height * z);
+                o.strokeStyle = '#e2894b'; o.strokeRect(ox - .5, oy - .5, e.width * z + 1, e.height * z + 1);
+            }
             const sel = P.st.sel, f = P.st.float;
             if (f) {                                                                                        // lifted pixels, their box and handles
                 paintPiece(f.xf.piece, f.x, f.y, 1);

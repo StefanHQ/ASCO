@@ -254,3 +254,5 @@ select.field { padding: 2px 4px; }
 .trow .tname { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trow.dir .tname { color: var(--muted); }
 .actions .btn { white-space: nowrap; }
+.lbl.slots { min-width: 0; margin-left: 4px; }
+.warnline { color: var(--key); }

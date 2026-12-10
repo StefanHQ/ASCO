@@ -14,6 +14,7 @@ export function serialize(doc: Doc): string {
         format: 'asco-paint', version: 1, width: D.DOC_W, height: D.DOC_H, colours: doc.colours, length: doc.length, nextId: doc.nextId,
         palette: doc.palette.map(c => c.toString(16).padStart(3, '0')),
         layers: doc.layers.map(l => ({ ...l, px: b64(l.px) })),
+        god: doc.god,
     });
 }
 /** Reads a .paint file. Throws with a plain reason when it is not one, or is damaged. */
@@ -33,7 +34,14 @@ export function parse(text: string): Doc {
             sx: num(r.sx, 100), sy: num(r.sy, 100), rot: num(r.rot, 0), skew: num(r.skew, 0), tracks: (r.tracks && typeof r.tracks === 'object' ? r.tracks : {}) as Layer['tracks'] };
     });
     if (!layers.length) throw new Error('it has no layers');
-    return { colours, palette, layers, length: Math.max(1, Math.min(3000, num(j.length, 250))), nextId: Math.max(num(j.nextId, 1), ...layers.map(l => l.id + 1)) };
+    const g = (j.god && typeof j.god === 'object' ? j.god : {}) as Partial<D.ExportSettings>, dg = D.defaultExport();
+    const pick = <T>(v: unknown, ok: readonly T[], d: T): T => ok.includes(v as T) ? v as T : d;
+    const god: D.ExportSettings = {
+        on: g.on === true, sizeBy: pick(g.sizeBy, ['percent', 'pixels'] as const, dg.sizeBy), percent: num(g.percent, dg.percent), w: num(g.w, dg.w), h: num(g.h, dg.h),
+        resample: pick(g.resample, ['nearest', 'smooth'] as const, dg.resample), planes: pick(g.planes, [1, 2, 3, 4, 5] as const, dg.planes),
+        from: num(g.from, dg.from), to: num(g.to, dg.to), dither: pick(g.dither, ['none', 'ordered', 'fs'] as const, dg.dither), frame: num(g.frame, 0),
+    };
+    return { colours, palette, layers, length: Math.max(1, Math.min(3000, num(j.length, 250))), nextId: Math.max(num(j.nextId, 1), ...layers.map(l => l.id + 1)), god };
 }
 
 // --- the browser's own store (IndexedDB): the kept document, the remembered project folder ---
