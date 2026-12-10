@@ -1,0 +1,68 @@
+{
+  "name": "rand16",
+  "summary": "The next number of a 16-bit xorshift (7, 9, 8): the same seed gives the same numbers in god mode and on the Amiga.",
+  "owner": "ts",
+  "path": "fast",
+  "bench": "call",
+  "inputs": [
+    {
+      "name": "state",
+      "reg": "d0",
+      "type": "u16",
+      "note": "not 0 (0 stays 0)"
+    }
+  ],
+  "output": {
+    "reg": "d0",
+    "type": "u16",
+    "note": "the next state, which is also the random number; 65535 states, then it repeats"
+  },
+  "changes": [
+    "d1"
+  ],
+  "reads": [],
+  "writes": [],
+  "limits": [
+    "state 1..65535"
+  ],
+  "levels": {
+    "ts": {
+      "file": "amigo/src/lib/rand.ts",
+      "symbol": "rand16",
+      "scope": [
+        "rand16"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/lib/twins.ts",
+        "note": "d0 in, the next state out"
+      }
+    },
+    "c": {
+      "file": "amigo/c/rand16.c",
+      "symbol": "rand16",
+      "scope": [
+        "rand16"
+      ],
+      "state": "empty"
+    },
+    "asm": {
+      "file": "amigo/asm/lib/rand.s",
+      "symbol": "rand16",
+      "scope": [
+        "rand16"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers, as they are"
+      },
+      "verified": {
+        "owner": "db162375",
+        "self": "f02a27c2",
+        "date": "2026-12-10"
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-const C_TYPES = { u16: 'uint16_t', s16: 'int16_t', 'track*': 'const uint16_t *', 's16*': 'const int16_t *' };
+const C_TYPES = { u8: 'uint8_t', u16: 'uint16_t', s16: 'int16_t', 'u8*': 'uint8_t *', 'const u8*': 'const uint8_t *', 'track*': 'const uint16_t *', 's16*': 'const int16_t *' };
 const ctype = t => C_TYPES[t] ?? t;
 
 function cStub(d) {
@@ -14,12 +14,12 @@ function cStub(d) {
  * C level, empty. Made from amigo/decl/${d.name}.json: the interface lives there.
  *
 ${d.inputs.map(p => ` * in   ${p.name} (${p.reg}): ${p.note ?? p.type}`).join('\n')}
- * out  ${d.output.reg}: ${d.output.type}
+ * out  ${d.output ? d.output.reg + ': ' + d.output.type : 'nothing (writes memory)'}
 ${d.limits.map(l => ` * limit  ${l}`).join('\n')}
  */
 #include <stdint.h>
 
-${ctype(d.output.type)} ${d.levels.c.symbol}(${args});
+${d.output ? ctype(d.output.type) : 'void'} ${d.levels.c.symbol}(${args});
 `;
 }
 const MAKERS = { c: cStub };

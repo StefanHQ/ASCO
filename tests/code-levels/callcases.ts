@@ -1,0 +1,83 @@
+/*
+ * Test inputs for the library's functions (the bench's call mode): fixed edge
+ * cases, random cases from a seed, and the cases the cost is measured on.
+ * A plan knows how much memory it needs; the batcher gives it an address.
+ */
+import type { CallCase } from '../../amigo/src/benchcall';
+
+export interface CallPlan {
+    label: string;
+    heap: number;                   // bytes of memory it needs
+    work: number;                   // bytes it processes (to keep a batch inside one frame)
+    build(at: number): CallCase;    // at: where its memory starts (even)
+}
+export interface CallCost { name: string; c: CallPlan; count: number; cpu?: boolean; }
+export interface CallSet { edges(): CallPlan[]; random(seed: number, n: number): CallPlan[]; costs(): CallCost[]; }
+
+/** Seeded bytes (mulberry32). */
+function bytes(seed: number, n: number): Uint8Array {
+    const out = new Uint8Array(n);
+    let a = seed >>> 0;
+    for (let i = 0; i < n; i++) {
+        a = (a + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), a | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        out[i] = ((t ^ (t >>> 14)) >>> 0) >>> 24;
+    }
+    return out;
+}
+function rng(seed: number) {
+    let a = seed >>> 0;
+    return (lo: number, hi: number) => {
+        a = (a + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), a | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return lo + Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * (hi - lo + 1));
+    };
+}
+
+const fill = (len: number, value: number, seed: number): CallPlan => ({
+    label: `len ${len}, value $${value.toString(16).toUpperCase().padStart(2, '0')}`, heap: len, work: len,
+    build: at => ({ regs: { a0: at, d0: len, d1: value }, init: [{ addr: at, bytes: bytes(seed, len) }], out: [{ addr: at, len }] }),
+});
+const copy = (len: number, seed: number): CallPlan => ({
+    label: `len ${len}`, heap: len * 2 + 16, work: len,
+    build: at => {
+        const dst = at + len + 16;
+        return {
+            regs: { a0: at, a1: dst, d0: len },
+            init: [{ addr: at, bytes: bytes(seed, len) }, { addr: dst, bytes: bytes(seed ^ 0x5555, len) }],
+            out: [{ addr: dst, len }],
+        };
+    },
+});
+const rand = (state: number): CallPlan => ({
+    label: `state ${state}`, heap: 0, work: 0,
+    build: () => ({ regs: { d0: state }, init: [], out: [] }),
+});
+
+const LENS = [0, 2, 4, 6, 46, 48, 50, 94, 96, 126, 128, 130, 254, 256, 258, 1022, 1024, 4096, 8192];
+const memCosts = (make: (len: number) => CallPlan): CallCost[] => [
+    { name: '1 KB', c: make(1024), count: 10 },
+    { name: '10 KB', c: make(10240), count: 1 },
+    { name: '1 KB, CPU busy', c: make(1024), count: 1, cpu: true },
+    { name: '10 KB, CPU busy', c: make(10240), count: 1, cpu: true },
+];
+
+export const CALL_CASES: Record<string, CallSet> = {
+    mem_fill: {
+        edges: () => LENS.flatMap((len, i) => [0x00, 0xFF, 0x80, 0x5A].map((v, j) => fill(len, v, i * 4 + j + 1))),
+        random: (seed, n) => { const r = rng(seed); return Array.from({ length: n }, (_, i) => fill(r(0, 2048) * 2, r(0, 255), seed * 7919 + i)); },
+        costs: () => memCosts(len => fill(len, 0xA5, 1)),
+    },
+    mem_copy: {
+        edges: () => LENS.map((len, i) => copy(len, i + 1)),
+        random: (seed, n) => { const r = rng(seed); return Array.from({ length: n }, (_, i) => copy(r(0, 2048) * 2, seed * 7919 + i)); },
+        costs: () => memCosts(len => copy(len, 1)),
+    },
+    rand16: {
+        edges: () => [1, 2, 0x8000, 0xFFFF, 0x7FFF, 0x0101, 0xACE1].map(rand),
+        random: (seed, n) => { const r = rng(seed); return Array.from({ length: n }, () => rand(r(1, 0xFFFF))); },
+        costs: () => [{ name: '1 call', c: rand(0xACE1), count: 100 }],
+    },
+};
