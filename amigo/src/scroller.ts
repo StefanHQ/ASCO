@@ -140,5 +140,8 @@ export function scrollWords(f: ReturnType<typeof scrollFrame>): number[] {
     }
     return w;
 }
-/** The buffer offset of each buffer row (data for asm.scroll_frame: it looks rows up instead of multiplying). */
-export const rowOffsets = (lay: ScrollLayout): number[] => Array.from({ length: lay.rows }, (_, r) => r * lay.rowBytes);
+/**
+ * Data for asm.scroll_frame: per buffer row, its offset - 2 (the fetch starts one word before the line's first
+ * word; the asm adds that word's bytes). It looks rows up instead of multiplying.
+ */
+export const rowOffsets = (lay: ScrollLayout): number[] => Array.from({ length: lay.rows }, (_, r) => r * lay.rowBytes - 2);

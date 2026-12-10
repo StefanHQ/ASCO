@@ -2,7 +2,7 @@
  * asm.scroll_frame (amigo/asm/scroller.s, run by scrollbench.s) against its TS level
  * (scrollFrame + scrollWords): random states and layouts, the copper words compared word
  * for word, and the routine's cost from the host's hook timing, in % of a PAL frame.
- * Dev server only (not built): npm run dev, then /checks/scroller-bench.html. Needs
+ * Dev server only (not built): npm run dev, then /check-scroller.html (next to the test pages: the emulator is emu/ beside the page). Needs
  * public/scrollbench.bin (amigo/prebuilt/). Result in window.result.
  */
 import * as Amigo from '../../amigo/src/amigo';
@@ -17,8 +17,8 @@ let seed = 12345;
 const rnd = (lo: number, hi: number) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return lo + seed % (hi - lo + 1); };
 
 async function main() {
-    const w = await Amigo.boot(document.getElementById('emu') as HTMLIFrameElement, '../host.adf', log);
-    const code = new Uint8Array(await (await fetch('../scrollbench.bin')).arrayBuffer());
+    const w = await Amigo.boot(document.getElementById('emu') as HTMLIFrameElement, 'host.adf', log);
+    const code = new Uint8Array(await (await fetch('scrollbench.bin')).arrayBuffer());
     let ready = false;
     const loop = frameLoop(w, () => { loadBench(w.vAmigaHook, code); ready = true; }, () => { /* nothing */ });
     while (!ready) await new Promise(r => setTimeout(r, 50));
@@ -55,7 +55,32 @@ async function main() {
             if (!first) first = { s, w: w0, h, planes, n, want: want.length, at: diff, got: got.slice(Math.max(0, diff - 2), diff + 6).map(v => v.toString(16)), exp: want.slice(Math.max(0, diff - 2), diff + 6).map(v => v.toString(16)) };
         }
     }
-    const result = { cases, bad, first, worstPct: +(worst * 100).toFixed(2), avgPct: +(sum / Math.max(1, cases) * 100).toFixed(2), maxWords: words };
+    // named scenes: the cost of typical frames (the ship of the paint test, and a full-screen picture)
+    const scenes: Record<string, { w: number; h: number; planes: number; s: ScrollState }> = {
+        'ship still': { w: 96, h: 64, planes: 4, s: { x: 100, y: 90, sy: 100, skew: 0, vis: true } },
+        'ship scaled': { w: 96, h: 64, planes: 4, s: { x: 100, y: 90, sy: 40, skew: 0, vis: true } },
+        'ship skewed': { w: 96, h: 64, planes: 4, s: { x: 100, y: 90, sy: 100, skew: 30, vis: true } },
+        'ship both': { w: 96, h: 64, planes: 4, s: { x: 100, y: 90, sy: 150, skew: 30, vis: true } },
+        'ship off': { w: 96, h: 64, planes: 4, s: { x: 100, y: 90, sy: 100, skew: 0, vis: false } },
+        'screen still': { w: 320, h: 256, planes: 4, s: { x: 0, y: 0, sy: 100, skew: 0, vis: true } },
+        'screen skewed': { w: 320, h: 256, planes: 4, s: { x: 0, y: 0, sy: 100, skew: 20, vis: true } },
+        'screen both': { w: 320, h: 256, planes: 4, s: { x: 0, y: 0, sy: 70, skew: 20, vis: true } },
+    };
+    const sceneCost: Record<string, string> = {};
+    for (const [name, c] of Object.entries(scenes)) {
+        let cmin = 0, cmax = 0;
+        for (const src of lineSources(c.s, c.w, c.h)) if (src.row >= 0) { cmin = Math.min(cmin, src.col); cmax = Math.max(cmax, src.col); }
+        const lay = scrollLayout(c.w, c.h, c.planes, cmin, cmax), s = c.s;
+        const want = scrollWords(scrollFrame(lay, SCROLL_BASE, s));
+        E.writeWords(ROWOFF, rowOffsets(lay).flatMap(v => [v >>> 16, v & 0xFFFF]));
+        E.writeWords(PAR, [s.x, s.y, s.sy, s.skew, s.vis ? 1 : 0, c.h, c.planes, lay.padL, lay.rows, SCROLL_BASE >>> 16, SCROLL_BASE & 0xFFFF,
+            lay.planeBytes >>> 16, lay.planeBytes & 0xFFFF, TAN >>> 16, TAN & 0xFFFF, ROWOFF >>> 16, ROWOFF & 0xFFFF].map(v => v & 0xFFFF));
+        E.write32(SB + 6, OUT); E.write16(SB, 1);
+        for (let k = 0; E.read16(SB) !== 0; k++) { if (k === 4) throw new Error('the bench did not run'); step(); }
+        const n = E.read16(SB + 4), ok = n === want.length && want.every((v, j) => v === E.read16(OUT + j * 2));
+        sceneCost[name] = `${(hookCost(E) / FRAME_CLOCKS * 100).toFixed(2)}% cop ${n / 2}${ok ? '' : ' WRONG'}`;
+    }
+    const result = { sceneCost, cases, bad, first, worstPct: +(worst * 100).toFixed(2), avgPct: +(sum / Math.max(1, cases) * 100).toFixed(2), maxWords: words };
     (window as unknown as { result: unknown }).result = result;
     log(JSON.stringify(result));
 }
