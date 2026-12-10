@@ -67,6 +67,12 @@ export function loadSong(data: ArrayBuffer, name: string): void {
     setRender(r);
 }
 
+/** No song: the scene has none. */
+export function unloadSong(): void {
+    stopSrc(); clearTimeout(later); pending = false;
+    song.mod = null; song.render = null; song.name = ''; song.data = null; song.dirty = false; song.msg = '';
+}
+
 // --- editing ---------------------------------------------------------------------
 let later = 0, pending = false;
 

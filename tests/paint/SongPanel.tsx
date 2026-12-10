@@ -12,6 +12,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Eng from './engine';
 import * as Song from './song';
+import * as S from './sceneio';
 import { useEngine, useTick } from './App';
 import { noteName, notePeriod, MOD_ROWS, type Cell } from '../../amigo/src/mod';
 
@@ -175,7 +176,7 @@ export function SongPanel() {
     useEngine();
     const file = useRef<HTMLInputElement>(null);
     const { mod, render } = Song.song;
-    const load = async (f: File | undefined) => { if (f) Eng.loadSong(await f.arrayBuffer(), f.name); };
+    const load = async (f: File | undefined) => { if (f) await S.loadSongFile(f); };
     const failed = Song.song.msg.startsWith('song:');           // the last load failed: say why where the name goes
     return (
         <aside className={'panel inspector wide' + (Eng.mode.asm ? ' ro' : '')}>

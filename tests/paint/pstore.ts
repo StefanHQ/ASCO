@@ -54,7 +54,7 @@ export const st = {
     /** Layers whose tracks are open in the timeline. */
     open: new Set<number>([1]),
     /** The sketch drawn over the demo (DEMO mode): only a picture on top, at the demo's time. */
-    overlay: { on: false, alpha: 30 },
+    overlay: { on: false, alpha: 30, file: null as string | null },             // file: the linked paint document in proto/ (null: the one open in PAINT)
     zoom: 1,
     time: { t: 0, playing: false, loop: false },
     msg: '',

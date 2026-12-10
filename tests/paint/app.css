@@ -256,3 +256,5 @@ select.field { padding: 2px 4px; }
 .actions .btn { white-space: nowrap; }
 .lbl.slots { min-width: 0; margin-left: 4px; }
 .warnline { color: var(--key); }
+.tabs .sketch .sketchsel { height: 22px; max-width: 150px; padding: 0 4px; }
+.ell { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
