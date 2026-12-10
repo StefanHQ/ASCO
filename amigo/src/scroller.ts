@@ -1,6 +1,6 @@
 /*
- * A scrolling, Y-scaled and skewed playfield (js.* level: the TS twin of a 68000
- * routine still to write). The picture is a bitmap of any size; per frame it gets
+ * A scrolling, Y-scaled and skewed playfield (the TS level of asm.scroll_frame, the 68000
+ * routine in amigo/asm/scroller.s). The picture is a bitmap of any size; per frame it gets
  * a position (x, y: its top left on the screen), a Y scale (%), a skew (degrees:
  * each line shifted sideways, about the picture's centre) and on / off. The
  * hardware does all of it with no CPU drawing:
@@ -15,9 +15,9 @@
  * Buffer: the bitmap with blank columns either side (so every line's 21 words lie
  * inside it) and one blank row above and below it (lines off the picture show
  * that); the planes one after the other.
- * The same per-line maths as the paint document's drawing (pdoc.composite):
- * screen line L shows bitmap row floor((L + .5 - cy) / sy + h / 2) from column
- * floor(.5 - x - tan(skew) * (L + .5 - cy)), cy = y + h / 2.
+ * The per-line maths is 16.16 fixed point (see fixed()), the same numbers as the 68000 routine
+ * (asm.scroll_frame in amigo/asm/scroller.s): close to the paint drawing (pdoc.composite), which
+ * uses floats: a line may differ by one row or column there.
  */
 import { REG, PIC_H } from './amigo';
 
@@ -35,13 +35,38 @@ export interface ScrollLayout {
     bytes: number;           // all planes
 }
 
-/** The bitmap row and the first bitmap column shown on screen line L, or row -1 when the line is off the picture. */
-export function lineSource(s: ScrollState, w: number, h: number, L: number): { row: number; col: number } {
-    if (!s.vis || s.sy <= 0) return { row: -1, col: 0 };
-    const k = Math.tan(Math.max(-85, Math.min(85, s.skew)) * Math.PI / 180), dy = L + .5 - (s.y + h / 2);
-    const row = Math.floor(dy / (s.sy / 100) + h / 2);
-    if (row < 0 || row >= h) return { row: -1, col: 0 };
-    return { row, col: Math.floor(.5 - s.x - k * dy) };
+// --- fixed point: the numbers the 68000 uses (asm.scroll_frame), and so the truth ---
+/** The ranges the state is clamped to: they keep every product inside 32 bits. */
+export const LIMITS = { x: 1024, y: 512, syMin: 10, syMax: 1000, skew: 85, h: 512 } as const;
+/** tan of -85..85 degrees in 16.16 (data: the asm gets the same table). */
+export const TAN_TABLE: readonly number[] = Array.from({ length: 2 * LIMITS.skew + 1 }, (_, i) => Math.round(Math.tan((i - LIMITS.skew) * Math.PI / 180) * 65536));
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
+/**
+ * A frame's per-line steppers, as the asm computes them once per frame:
+ *   inv   = floor(100 * 65536 / sy)          bitmap rows per screen line, 16.16
+ *   k     = tan(skew), 16.16 (table)        columns per line
+ *   n     = 1 - 2y - h                      twice the first line's distance from the centre, + 1
+ *   row0  = floor(n * inv / 2) + h * 32768  the bitmap row of line 0, 16.16
+ *   col0  = 32768 - floor(n * k / 2)        its first column + x, 16.16 (plus .5 for rounding)
+ * line L: row = floor((row0 + L inv) / 65536), col = floor((col0 - L k) / 65536) - x.
+ * null: invisible (sy is clamped to its limits, so a squashed picture still shows).
+ */
+export interface Fixed { x: number; inv: number; k: number; row0: number; col0: number; }
+export function fixed(s: ScrollState, h: number): Fixed | null {
+    if (!s.vis || s.sy <= 0) return null;
+    const x = clamp(s.x, -LIMITS.x, LIMITS.x), y = clamp(s.y, -LIMITS.y, LIMITS.y), sy = clamp(s.sy, LIMITS.syMin, LIMITS.syMax);
+    const inv = Math.floor(6553600 / sy), k = TAN_TABLE[clamp(s.skew, -LIMITS.skew, LIMITS.skew) + LIMITS.skew], n = 1 - 2 * y - h;
+    return { x, inv, k, row0: Math.floor(n * inv / 2) + h * 32768, col0: 32768 - Math.floor(n * k / 2) };
+}
+/** The bitmap row and the first bitmap column shown on each screen line (row -1 / -2: the line is above / below the picture, or it is off). */
+export function lineSources(s: ScrollState, w: number, h: number): { row: number; col: number }[] {
+    const f = fixed(s, h), out: { row: number; col: number }[] = [];
+    for (let L = 0; L < PIC_H; L++) {
+        if (!f) { out.push({ row: -1, col: 0 }); continue; }
+        const row = Math.floor((f.row0 + L * f.inv) / 65536);
+        out.push(row < 0 || row >= h ? { row: row < 0 ? -1 : -2, col: 0 } : { row, col: Math.floor((f.col0 - L * f.k) / 65536) - f.x });
+    }
+    return out;
 }
 
 /** The buffer for a bitmap whose lines start between columns colMin and colMax (from lineSource, over the whole animation). */
@@ -65,17 +90,18 @@ export function scrollChunky(lay: ScrollLayout, px: Uint8Array): Uint8Array {
  * modulo) and the writes at the start of each later line where the scroll or modulo changes.
  */
 export function scrollFrame(lay: ScrollLayout, base: number, s: ScrollState): { top: [number, number][]; lines: { y: number; moves: [number, number][] }[] } {
+    if (!fixed(s, lay.h)) return { top: [[REG.DDFSTRT, DDFSTRT_SCROLL], [REG.BPLCON0, 0x200]], lines: [] };     // off: no planes, nothing to point at
     // per line: the buffer offset its fetch starts at, and its fine scroll
     const at: number[] = [], fine: number[] = [];
-    for (let L = 0; L < PIC_H; L++) {
-        const src = lineSource(s, lay.w, lay.h, L), row = src.row < 0 ? (L < s.y + lay.h / 2 ? 0 : lay.rows - 1) : src.row + 1;
+    for (const src of lineSources(s, lay.w, lay.h)) {
+        const row = src.row === -1 ? 0 : src.row === -2 ? lay.rows - 1 : src.row + 1;
         const X = src.row < 0 ? lay.padL : src.col + lay.padL;                  // the buffer column at the screen's left edge
         const word = ((X + 15) >> 4) - 1;                                        // the first word fetched: one before the window
         at.push(row * lay.rowBytes + word * 2);
         fine.push((16 - (X & 15)) & 15);
     }
     const ptr = (p: number) => base + p * lay.planeBytes;
-    const top: [number, number][] = [[REG.DDFSTRT, DDFSTRT_SCROLL], [REG.BPLCON0, ((s.vis && s.sy > 0 ? lay.planes : 0) << 12) | 0x200]];
+    const top: [number, number][] = [[REG.DDFSTRT, DDFSTRT_SCROLL], [REG.BPLCON0, (lay.planes << 12) | 0x200]];
     for (let p = 0; p < lay.planes; p++) top.push([REG.BPL1PTH + p * 4, (ptr(p) + at[0]) >>> 16], [REG.BPL1PTH + p * 4 + 2, (ptr(p) + at[0]) & 0xFFFF]);
     const mod = (L: number) => at[L + 1] - at[L] - FETCH_BYTES;
     const lines: { y: number; moves: [number, number][] }[] = [];
@@ -100,3 +126,22 @@ export function scrollFrame(lay: ScrollLayout, base: number, s: ScrollState): { 
     for (const l of lines) { const last = merged[merged.length - 1]; if (last && last.y === l.y) last.moves.push(...l.moves); else merged.push({ y: l.y, moves: [...l.moves] }); }
     return { top, lines: merged };
 }
+
+/** The frame's copper words, as asm.scroll_frame writes them (and writeSpriteFrame adds them): top moves, then per line a wait and its moves. */
+export function scrollWords(f: ReturnType<typeof scrollFrame>): number[] {
+    const w: number[] = [];
+    for (const [r, v] of f.top) w.push(r & 0x1FE, v & 0xFFFF);
+    let wrapped = false;
+    for (const l of f.lines) {
+        const line = 0x2C + l.y;
+        if (line > 255 && !wrapped) { w.push(0xFFDF, 0xFFFE); wrapped = true; }
+        w.push(((line & 0xFF) << 8) | 0x07, 0xFFFE);
+        for (const [r, v] of l.moves) w.push(r & 0x1FE, v & 0xFFFF);
+    }
+    return w;
+}
+/**
+ * Data for asm.scroll_frame: per buffer row, its offset - 2 (the fetch starts one word before the line's first
+ * word; the asm adds that word's bytes). It looks rows up instead of multiplying.
+ */
+export const rowOffsets = (lay: ScrollLayout): number[] => Array.from({ length: lay.rows }, (_, r) => r * lay.rowBytes - 2);

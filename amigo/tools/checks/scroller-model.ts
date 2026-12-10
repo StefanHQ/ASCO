@@ -1,7 +1,7 @@
 // Run: npx esbuild amigo/tools/checks/scroller-model.ts --bundle --platform=node --outfile=build/scroller-model.js && node build/scroller-model.js
 // Simulates the hardware on the scroller's copper writes (fetch 21 words from the pointer, fine scroll, modulo)
 // and compares the screen with lineSource's picture, for many states.
-import { scrollLayout, scrollFrame, scrollChunky, lineSource, SCROLL_BASE, FETCH_BYTES } from '../../src/scroller';
+import { scrollLayout, scrollFrame, scrollChunky, lineSources, SCROLL_BASE, FETCH_BYTES } from '../../src/scroller';
 import { REG } from '../../src/amigo';
 const W = 70, H = 45;
 const px = new Uint8Array(W * H); for (let i = 0; i < px.length; i++) px[i] = 1 + (i * 7 + (i / W | 0) * 3) % 15;
@@ -11,7 +11,7 @@ for (const x of [-100, -37, -1, 0, 3, 15, 16, 17, 100, 290, 330]) for (const y o
   for (const sy of [100, 37, 50, 150, 300]) for (const skew of [0, 10, -25, 45, 70]) states.push({ x, y, sy, skew, vis: true });
 // layout over all states
 let cmin = 0, cmax = 0;
-for (const s of states) for (let L = 0; L < 256; L++) { const r = lineSource(s, W, H, L); if (r.row >= 0) { cmin = Math.min(cmin, r.col); cmax = Math.max(cmax, r.col); } }
+for (const s of states) for (let L = 0; L < 256; L++) { const r = lineSources(s, W, H)[L]; if (r.row >= 0) { cmin = Math.min(cmin, r.col); cmax = Math.max(cmax, r.col); } }
 const lay = scrollLayout(W, H, 1, cmin, cmax);
 const buf = scrollChunky(lay, px), BW = lay.rowBytes * 8;
 for (const s of states) {
@@ -21,12 +21,12 @@ for (const s of states) {
   const apply = (m: [number, number][]) => { for (const [r, v] of m) reg.set(r, v); };
   apply(f.top);
   let ptr = ((reg.get(REG.BPL1PTH)! << 16) | reg.get(REG.BPL1PTH + 2)!) - SCROLL_BASE;
-  const byLine = new Map(f.lines.map(l => [l.y, l.moves]));
+  const byLine = new Map(f.lines.map(l => [l.y, l.moves])), srcs = lineSources(s, W, H);
   for (let L = 0; L < 256; L++) {
     const m = byLine.get(L);
     if (m) { apply(m); if (m.some(([r]) => r === REG.BPL1PTH)) ptr = ((reg.get(REG.BPL1PTH)! << 16) | reg.get(REG.BPL1PTH + 2)!) - SCROLL_BASE; }
     const d = reg.get(REG.BPLCON1)! & 15;
-    const src = lineSource(s, W, H, L);
+    const src = srcs[L];
     for (let x = 0; x < 320; x++) {
       const b = x + 16 - d;                           // bit in the fetched stream
       const off = ptr * 8 + b;                        // buffer bit

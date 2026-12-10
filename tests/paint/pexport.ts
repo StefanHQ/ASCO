@@ -13,7 +13,7 @@
  */
 import * as D from './pdoc';
 import type { Doc, ExportSettings, Layer, PKey } from './pdoc';
-import { lineSource, scrollLayout, scrollFrame, SCROLL_END, SCROLL_BASE, type ScrollState, type ScrollLayout } from '../../amigo/src/scroller';
+import { lineSources, scrollLayout, scrollFrame, SCROLL_END, SCROLL_BASE, type ScrollState, type ScrollLayout } from '../../amigo/src/scroller';
 
 export interface Exported { w: number; h: number; px: Uint8Array; palette: number[]; planes: number; colours: number; }
 
@@ -133,8 +133,9 @@ export function animState(k: KeysFile, t: number): ScrollState {
 /** The 320 x 256 screen the Amiga shows for a layer export in state s: colour indices, 0 where the picture is not. */
 export function amigaView(e: Exported, s: ScrollState): Uint8Array {
     const out = new Uint8Array(D.DOC_W * D.DOC_H);
+    const lines = lineSources(s, e.w, e.h);
     for (let L = 0; L < D.DOC_H; L++) {
-        const src = lineSource(s, e.w, e.h, L);
+        const src = lines[L];
         if (src.row < 0) continue;
         for (let x = 0; x < D.DOC_W; x++) { const c = src.col + x; if (c >= 0 && c < e.w) out[L * D.DOC_W + x] = e.px[src.row * e.w + c]; }
     }
@@ -154,7 +155,7 @@ export function animCost(e: Exported, k: KeysFile): AnimCost {
     let colMin = 0, colMax = 0;
     for (let t = 0; t < k.length; t++) {
         const s = animState(k, t);
-        for (let L = 0; L < D.DOC_H; L++) { const src = lineSource(s, e.w, e.h, L); if (src.row >= 0) { colMin = Math.min(colMin, src.col); colMax = Math.max(colMax, src.col); } }
+        for (const src of lineSources(s, e.w, e.h)) { if (src.row >= 0) { colMin = Math.min(colMin, src.col); colMax = Math.max(colMax, src.col); } }
     }
     const lay = scrollLayout(e.w, e.h, e.planes, colMin, colMax), fits = lay.bytes <= SCROLL_END - SCROLL_BASE;
     let max = 0, sum = 0;

@@ -4,7 +4,7 @@
  * asked before unsaved changes would be lost.
  */
 import { copperCount, type KeysFile } from './pexport';
-import { scrollFrame, SCROLL_BASE } from '../../amigo/src/scroller';
+import { scrollFrame, SCROLL_BASE, FETCH_WORDS } from '../../amigo/src/scroller';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import * as S from './sceneio';
 import * as P from './pstore';
@@ -13,7 +13,7 @@ import { useProject } from './ProjectPanel';
 import * as Eng from './engine';
 import { useEngine } from './App';
 import { chipBytes } from './pexport';
-import { busShare, cpuShare } from '../../amigo/src/playfield';
+import { busShare, cpuShare, LINE_WORDS } from '../../amigo/src/playfield';
 
 export function useScene(): number { return useSyncExternalStore(S.subscribe, S.getVersion); }
 
@@ -85,8 +85,8 @@ export function PicturePanel() {
                         {d.w}×{d.h} · {d.planes} planes · {(chipBytes(320, 256, d.planes) / 1024).toFixed(1)} KB chip</div>}
                     {d.anim && d.keys && <AnimRows d={d} />}
                     <div className={'prop mono ' + (d.planes > 4 ? 'warnline' : 'muted')}
-                        title={d.planes > 4 ? 'The 5th plane fetches in the CPU\'s bus slots: the CPU waits there when it wants the bus. Colours 16-31 are the sprites\' (the sprites win).' : 'Lores planes 1-4 fetch in slots the CPU does not use'}>
-                        DMA {pct(busShare(d.planes))} of the bus · CPU {pct(cpuShare(d.planes))}</div>
+                        title={(d.anim ? `Scrolling: ${FETCH_WORDS} words a line per plane (one early, for the fine scroll). ` : '') + (d.planes > 4 ? 'The 5th plane fetches in the CPU\'s bus slots: the CPU waits there when it wants the bus. Colours 16-31 are the sprites\' (the sprites win).' : 'Lores planes 1-4 fetch in slots the CPU does not use')}>
+                        DMA {pct(busShare(d.planes, d.anim ? FETCH_WORDS : LINE_WORDS))} of the bus · CPU {pct(cpuShare(d.planes, d.anim ? FETCH_WORDS : LINE_WORDS))}</div>
                 </>}
                 {!d && <div className="prop warnline">{S.sc.msg || 'not read'}</div>}
             </>}
