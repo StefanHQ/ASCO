@@ -73,11 +73,11 @@ public/       not in git: host.adf and emu/, copied into the build as they are
 - Every change: branch → PR (GitHub Actions builds it) → merge → GitHub Pages. PR builds are not
   deployed, so live checks happen after the merge.
 - Local: `npm install`, `npm run emu` (emulator → public/emu), `npm run dev`. Copy `amigo/prebuilt/host.adf`, `player.bin` and `bench.bin` into `public/`.
-- **asm changes:** vasm's source is no longer public, so CI can't build it. After changing `amigo/host/host.s` or a file in `amigo/asm/` (`tween.s` is included by both `player.s` and `bench.s`), rebuild locally and commit the results to `amigo/prebuilt/`:
+- **asm changes:** the toolchain comes from the kit (`kit/`, a pinned submodule): `git submodule update --init && source kit/setup.sh` gives `vasmm68k_mot` (vasm 2.0f, built from the kit's pinned mirror; the first build downloads outside code: the user OKs it once in chat). Then rebuild what changed (flags as in the kit's docs/PIPELINE.md) and commit the results to `amigo/prebuilt/`:
   `vasmm68k_mot -quiet -Fbin -m68010 -o build/host.bin amigo/host/host.s && node amigo/tools/mkadf.mjs build/host.bin amigo/prebuilt/host.adf`
-  `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/player.bin amigo/asm/player.s`
-  `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/bench.bin amigo/asm/bench.s`
-  `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/scrollbench.bin amigo/asm/scrollbench.s` (after changing `scroller.s`)
+  `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/player.bin amigo/asm/player.s` (same for `bench.s`, and `scrollbench.s` after changing `scroller.s`)
+  CI does not assemble yet (#44 moves that into CI with the kit's vasm).
+- **Kit rules:** what Claude does alone or asks, the toolchain, the `amiga-coder` skill's main copy: `kit/docs/PERMISSIONS.md`, `kit/CLAUDE.md`. They apply here too; this file keeps only ASCO's own.
 - **C changes:** after changing a file in `amigo/c/`, run `sh amigo/tools/build-c.sh` (needs `gcc-m68k-linux-gnu`), then rebuild `bench.bin` (it includes the C binary) and commit `amigo/prebuilt/`.
 - Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`, `.../tests/06-code-levels.html` (the Amigo API tests).
 - When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
