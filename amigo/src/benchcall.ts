@@ -7,7 +7,7 @@
  * memory it wrote and the stack.
  */
 import { MAP } from './amigo';
-import { hookCost } from './player';
+import { FRAME_CLOCKS } from './player';
 import { BENCH_FUNCS, REG_NAMES } from './bench';
 import type { VAmigaHook } from './vamigahook';
 
@@ -15,12 +15,14 @@ export type CallReg = typeof REG_NAMES[number];
 /** The registers a record holds: d0-d7, a0-a6 (not sp). */
 export const CALL_REGS = REG_NAMES.slice(0, 15);
 export const RECORD = 128;
-const B = { N: 0, FLAGS: 2, RUNS: 4, TARGET: 140, CASES: 144 } as const;
+const B = { N: 0, FLAGS: 2, RUNS: 4, CIA: 28, BEAM: 32, TARGET: 140, CASES: 144 } as const;
 const FLAG = { dry: 1, call: 8 } as const;
 /** Bytes from BDATA a batch may use: header, records, then the cases' memory (the rest up to 0x8000 is a guard). */
 export const CALL_ROOM = 0x7000;
 const GUARD_END = 0x8000;
 const STACK_TOP = 0x07F000, STACK_WATCH = 1024;
+/** Frames a batch may take (long functions run over several frames). */
+const STEP_MAX = 120;
 
 export interface Block { addr: number; len: number; }
 /** One call: its input registers, the memory to set up before it, the memory it may write (its output). */
@@ -28,6 +30,7 @@ export interface CallCase {
     regs: Partial<Record<CallReg, number>>;
     init: { addr: number; bytes: Uint8Array }[];
     out: Block[];
+    scratch?: Block[];              // memory it may write but that is not a result (a work buffer)
 }
 export interface CallRun {
     clocks: number;
@@ -80,10 +83,14 @@ export function runCalls(E: VAmigaHook, step: () => void, cases: readonly CallCa
     }
     E.write16(MAP.BDATA + B.N, cases.length);                   // last: this starts the batch
     for (let i = 0; E.read16(MAP.BDATA + B.N) !== 0; i++) {
-        if (i === 4) throw new Error('Amigo: the bench did not run');
+        if (i === STEP_MAX) throw new Error('Amigo: the bench did not run');
         step();
     }
-    const clocks = hookCost(E);
+    // the beam gives the position within a frame; the CIA timer (E clock = 5 colour clocks) how many frames went by
+    const pos = (v: number) => ((v >>> 8) & 0x1FF) * 227 + (v & 0xFF);
+    const beam = pos(E.read32(MAP.BDATA + B.BEAM + 4)) - pos(E.read32(MAP.BDATA + B.BEAM));
+    const cia = ((0xFFFF - E.read16(MAP.BDATA + B.CIA)) * 65536 + (0xFFFF - E.read16(MAP.BDATA + B.CIA + 2))) * 5;
+    const clocks = beam + Math.round((cia - beam) / FRAME_CLOCKS) * FRAME_CLOCKS;
     const mem = E.chip().slice();
     const long = (a: number) => ((mem[a] << 24) | (mem[a + 1] << 16) | (mem[a + 2] << 8) | mem[a + 3]) >>> 0;
     const rec = (i: number) => MAP.BDATA + B.CASES + i * RECORD;
@@ -91,7 +98,7 @@ export function runCalls(E: VAmigaHook, step: () => void, cases: readonly CallCa
     const stackOk = cases.map((_, i) => long(rec(i) + 120) === long(rec(i) + 124));
     const writes: Block[] = [];
     if (before) {
-        const outs = cases.flatMap(c => c.out);
+        const outs = cases.flatMap(c => [...c.out, ...(c.scratch ?? [])]);
         const ok = (a: number) =>
             (a >= MAP.BDATA && a < heapStart(cases.length))
             || outs.some(o => a >= o.addr && a < o.addr + o.len)

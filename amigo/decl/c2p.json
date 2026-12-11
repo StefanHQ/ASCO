@@ -1,0 +1,215 @@
+{
+  "name": "c2p",
+  "summary": "Chunky (1 byte a pixel, 0..15) to 4 bitplanes, any row and plane step.",
+  "owner": "ts",
+  "path": "fast",
+  "bench": "call",
+  "inputs": [
+    {
+      "name": "chunky",
+      "reg": "a0",
+      "type": "const u8*",
+      "note": "w*h bytes, rows one after the other, values 0..15"
+    },
+    {
+      "name": "planes",
+      "reg": "a1",
+      "type": "u8*",
+      "note": "plane p, row y at planes + y*rowStep + p*planeStep"
+    },
+    {
+      "name": "w",
+      "reg": "d0",
+      "type": "u16",
+      "note": "pixels, multiple of 16, 16..1024"
+    },
+    {
+      "name": "h",
+      "reg": "d1",
+      "type": "u16",
+      "note": "rows, 1..1024"
+    },
+    {
+      "name": "rowStep",
+      "reg": "d2",
+      "type": "u16",
+      "note": "bytes from a plane row to the next (interleaved: 4*w/8)"
+    },
+    {
+      "name": "planeStep",
+      "reg": "d3",
+      "type": "u16",
+      "note": "bytes from a plane to the next (interleaved: w/8)"
+    },
+    {
+      "name": "work",
+      "reg": "a2",
+      "type": "u8*",
+      "note": "w*h/2 bytes, the blitter variant only"
+    }
+  ],
+  "changes": [
+    "d0",
+    "d1",
+    "a0"
+  ],
+  "reads": [
+    "chunky: w*h bytes"
+  ],
+  "writes": [
+    "planes: 4 planes of h rows of w/8 bytes"
+  ],
+  "limits": [
+    "w multiple of 16",
+    "chunky values 0..15",
+    "addresses even"
+  ],
+  "levels": {
+    "ts": {
+      "file": "amigo/src/lib/c2p.ts",
+      "symbol": "c2p",
+      "scope": [
+        "c2p"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "adapter",
+        "file": "amigo/src/lib/twins.ts",
+        "note": "the registers in by name; works on a byte copy of chip RAM at the same addresses"
+      }
+    },
+    "c": {
+      "file": "amigo/c/c2p.c",
+      "symbol": "c2p",
+      "scope": [
+        "c2p"
+      ],
+      "state": "empty"
+    },
+    "asm": {
+      "file": "amigo/asm/lib/c2p.s",
+      "symbol": "c2p_ex",
+      "scope": [
+        "c2p_ex",
+        "c2p_ptrs"
+      ],
+      "state": "ai",
+      "binding": {
+        "kind": "registers",
+        "note": "the declared registers; d2-d7, a2-a6 used but saved"
+      },
+      "verified": {
+        "owner": "d59dc33a",
+        "self": "b0ee605a",
+        "date": "2026-12-11"
+      }
+    }
+  },
+  "variants": {
+    "merge": {
+      "summary": "16 pixels at a time: packed to nibbles in 2 longs, then 4 merges.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/c2p.ts",
+          "symbol": "c2p",
+          "scope": [
+            "c2p"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/c2p.s",
+          "symbol": "c2p_mg",
+          "scope": [
+            "c2p_mg",
+            "c2p_ptrs"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; d2-d7, a2-a6 used but saved"
+          },
+          "verified": {
+            "owner": "d59dc33a",
+            "self": "2282ab39",
+            "date": "2026-12-11"
+          }
+        }
+      }
+    },
+    "blitter": {
+      "summary": "The blitter, 2 passes (merges of 2 and 1 bits), from packed chunky in its own pixel order.",
+      "accuracy": {
+        "max": 0
+      },
+      "needs": [
+        {
+          "name": "blitter",
+          "short": "blitter",
+          "note": "6 blits; c2p_btgo writes the same registers without starting them: the CPU's share"
+        },
+        {
+          "name": "packed",
+          "short": "packed",
+          "note": "chunky is packed, 2 pixels a byte, in the order of c2pPackBlit (amigo/src/lib/c2p.ts): w*h/2 bytes"
+        }
+      ],
+      "writes": [
+        "planes: 4 planes of h rows of w/8 bytes",
+        "work: w*h/2 bytes"
+      ],
+      "limits": [
+        "w multiple of 16, 16..1024; h 1..1024",
+        "chunky packed (c2pPackBlit), w*h/2 bytes",
+        "everything in chip RAM",
+        "blitter DMA on"
+      ],
+      "levels": {
+        "ts": {
+          "file": "amigo/src/lib/c2p.ts",
+          "symbol": "c2p",
+          "scope": [
+            "c2p"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "adapter",
+            "file": "amigo/src/lib/twins.ts",
+            "note": "the function's twin: the variants give the same bytes"
+          }
+        },
+        "asm": {
+          "file": "amigo/asm/lib/c2p.s",
+          "symbol": "c2p_bt",
+          "scope": [
+            "c2p_bt",
+            "c2p_btgo",
+            "c2p_btx",
+            "c2p_run",
+            "c2p_half",
+            "c2p_go"
+          ],
+          "state": "ai",
+          "binding": {
+            "kind": "registers",
+            "note": "the declared registers; a0 = packed chunky; d2-d7, a2-a6 used but saved"
+          },
+          "verified": {
+            "owner": "d59dc33a",
+            "self": "51d9722d",
+            "date": "2026-12-11"
+          }
+        }
+      }
+    }
+  }
+}

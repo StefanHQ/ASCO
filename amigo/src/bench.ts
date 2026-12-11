@@ -20,6 +20,7 @@ export const BENCH_FUNCS: Record<string, number> = {
     mem_fill: 5, 'mem_fill.movem': 6, 'mem_fill.blitter': 7, 'mem_fill.blitter:go': 8,
     mem_copy: 9, 'mem_copy.movem': 10, 'mem_copy.blitter': 11, 'mem_copy.blitter:go': 12,
     rand16: 13,
+    c2p: 14, 'c2p.merge': 15, 'c2p.blitter': 16, 'c2p.blitter:go': 17,
 };
 /**
  * The data a batch gives the function: how a track is packed (its declared layout,
