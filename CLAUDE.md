@@ -48,8 +48,8 @@ amigo/        src/amigo.ts (core), src/mod.ts (MOD parser + renderer, pure), src
               "variants" become units "name.variant", see units() in src/decl.ts),
               src/scope.ts (one function's code out of a file + its hash), tools/stamp.mjs (records a passing compare in the
               declaration: hashes of the level's and the owner's code; the page shows owner / stale / changed / pinned from them)
-tests/        test pages: index.html = always the newest test (now 06-code-levels, React, in code-levels/),
-              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html. 07-paint.html (in paint/) = the editor with PAINT mode and project folders (proto/ demo/ disk/, see paint/project.ts); it is not the index page yet. ui/tokens.css = design tokens
+tests/        test pages: index.html = the paint editor (07-paint, in paint/; the default page),
+              older tests keep a numbered name: 01-blits.html, 02-god-scrub.html, 03-sprite-keys.html, 04-ai-keys.html, 05-mod-music.html, 06-code-levels.html (React, in code-levels/). The paint editor has PAINT mode and project folders (proto/ demo/ disk/, see paint/project.ts). ui/tokens.css = design tokens
 docs/         roadmap.md
 archive/      old virtual-OCS simulator and v2 React editor; read-only, not built (see archive/README.md)
 .github/      build.yml: amigo/prebuilt → public/ (host.adf, player.bin, bench.bin), emulator → public/emu, tsc + vite build → site/tests/,
@@ -79,6 +79,6 @@ public/       not in git: host.adf and emu/, copied into the build as they are
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/bench.bin amigo/asm/bench.s`
   `vasmm68k_mot -quiet -Fbin -m68000 -o amigo/prebuilt/scrollbench.bin amigo/asm/scrollbench.s` (after changing `scroller.s`)
 - **C changes:** after changing a file in `amigo/c/`, run `sh amigo/tools/build-c.sh` (needs `gcc-m68k-linux-gnu`), then rebuild `bench.bin` (it includes the C binary) and commit `amigo/prebuilt/`.
-- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`, `.../tests/07-paint.html`.
+- Live pages: `https://stefanhq.github.io/ASCO/tests/` (newest test), `.../tests/01-blits.html`, `.../tests/02-god-scrub.html`, `.../tests/03-sprite-keys.html`, `.../tests/04-ai-keys.html`, `.../tests/05-mod-music.html`, `.../tests/06-code-levels.html` (the Amigo API tests).
 - When a new test starts, the current index page gets its numbered name (e.g. `03-sprite-keys.html`) and the new test becomes `index.html`.
 - After a deploy, browsers may keep old files for up to 10 minutes (Cmd+Shift+R).

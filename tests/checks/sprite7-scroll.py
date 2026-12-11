@@ -4,7 +4,7 @@ from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     b = p.chromium.launch(args=['--autoplay-policy=no-user-gesture-required']); ctx = b.new_context(viewport={'width': 1500, 'height': 950}); pg = ctx.new_page()
     errs=[]; pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.goto('http://127.0.0.1:5199/07-paint.html')
+    pg.goto('http://127.0.0.1:5199/index.html')
     pg.evaluate("Promise.all([import('/paint/pstore.ts'),import('/paint/project.ts'),import('/paint/engine.ts'),import('/paint/sceneio.ts'),import('/paint/pdoc.ts'),import('/paint/pexport.ts')]).then(([P,Pr,E,S,D,X])=>{window.P=P;window.Pr=Pr;window.E=E;window.S=S;window.D=D;window.X=X})")
     t0=time.time()
     while time.time()-t0 < 240:
