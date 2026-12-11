@@ -26,13 +26,13 @@ export default defineConfig({
         target: 'es2022',
         rollupOptions: {
             input: {
-                index: resolve(__dirname, 'tests/index.html'),
+                codeLevels: resolve(__dirname, 'tests/06-code-levels.html'),
                 blits: resolve(__dirname, 'tests/01-blits.html'),
                 godScrub: resolve(__dirname, 'tests/02-god-scrub.html'),
                 spriteKeys: resolve(__dirname, 'tests/03-sprite-keys.html'),
                 aiKeys: resolve(__dirname, 'tests/04-ai-keys.html'),
                 modMusic: resolve(__dirname, 'tests/05-mod-music.html'),
-                paint: resolve(__dirname, 'tests/07-paint.html'),
+                index: resolve(__dirname, 'tests/index.html'),
             },
         },
     },
