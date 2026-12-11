@@ -16,6 +16,7 @@
 ;   5-8   mem_fill, its movem and blitter variants, the blitter's start only
 ;   9-12  mem_copy, the same
 ;   13    rand16
+;   14-17 c2p, its merge and blitter variants, the blitter's set-up only
 ;
 ; Assembled with vasm: vasmm68k_mot -Fbin -m68000. JS loads it at BENCH ($070000).
 ; ---------------------------------------------------------------------------
@@ -125,12 +126,30 @@ B_CUR       equ 12              ; long  the current record
 B_LEFT      equ 16              ; word  records left - 1
 B_TMP       equ 20              ; long
 B_A6OUT     equ 24              ; long
+B_CIA       equ 28              ; 2 words: CIA-B timer B, timer A at the end of the batch
+                                ; (counted down from $FFFF:$FFFF at its start, E clock = 5
+                                ; colour clocks): JS uses it to count the frames a batch took
+B_BEAM      equ 32              ; 2 longs: VPOSR:VHPOSR at the batch's start and end (the
+                                ; host's own, around the hook, are overwritten when a long
+                                ; batch makes it run again for a missed vertical blank)
+CIAB        equ $bfd000
 
 .call:      btst    #0,d5
             beq.s   .cgo
             lea     .nop(pc),a2
             move.l  a2,B_TARGET(a5)
 .cgo:       move.w  d6,B_LEFT(a5)
+            lea     CIAB,a0             ; timer A counts the E clock, timer B its underflows
+            move.b  #0,$e00(a0)         ; CRA, CRB: stop
+            move.b  #0,$f00(a0)
+            move.b  #$ff,$400(a0)       ; latches $FFFF
+            move.b  #$ff,$500(a0)
+            move.b  #$ff,$600(a0)
+            move.b  #$ff,$700(a0)
+            move.b  #$51,$f00(a0)       ; TB: start, load, count TA underflows
+            move.b  #$11,$e00(a0)       ; TA: start, load, E clock, continuous
+            lea     B_BEAM(a5),a1
+            bsr     .beam
 .cnext:     move.l  a3,BDATA+B_CUR
             move.l  sp,120(a3)
             movem.l (a3),d0-d7/a0-a6
@@ -148,7 +167,30 @@ B_A6OUT     equ 24              ; long
             lea     BDATA,a5
             subq.w  #1,B_LEFT(a5)
             bpl.s   .cnext
+            lea     CIAB,a0
+.cia:       moveq   #0,d0
+            move.b  $700(a0),d0         ; TB high, low
+            lsl.w   #8,d0
+            move.b  $600(a0),d0
+            moveq   #0,d1
+            move.b  $500(a0),d1         ; TA high, low
+            lsl.w   #8,d1
+            move.b  $400(a0),d1
+            cmp.b   $600(a0),d0         ; TB moved meanwhile: read again
+            bne.s   .cia
+            move.w  d0,B_CIA(a5)
+            move.w  d1,B_CIA+2(a5)
+            lea     B_BEAM+4(a5),a1
+            bsr     .beam
             bra     .end
+.beam:      move.l  $dff004,d0          ; VPOSR:VHPOSR; again if the line's high bit moved
+            move.w  $dff004,d1
+            swap    d0
+            cmp.w   d0,d1
+            bne.s   .beam
+            swap    d0
+            move.l  d0,(a1)
+            rts
 .nop:       rts
 
 ; per function: its asm level, its C level (0 = none; JS never asks for it)
@@ -166,9 +208,14 @@ B_A6OUT     equ 24              ; long
             dc.w    mem_copy_bt-.funcs,0
             dc.w    mem_copy_btgo-.funcs,0
             dc.w    rand16-.funcs,0
+            dc.w    c2p_ex-.funcs,0
+            dc.w    c2p_mg-.funcs,0
+            dc.w    c2p_bt-.funcs,0
+            dc.w    c2p_btgo-.funcs,0
 
             include "tween.s"
             include "tween_var.s"
             include "lib/mem.s"
             include "lib/rand.s"
+            include "lib/c2p.s"
             include "tween_num_c.s"

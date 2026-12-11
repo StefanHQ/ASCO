@@ -247,9 +247,9 @@ function callBatches(plans: CallPlan[]): CallPlan[][] {
  * The cases of a batch at their addresses (16 free bytes after each case's memory: an overrun shows).
  * records: how many records the batch has (more than the plans when one case is called many times).
  */
-function place(plans: CallPlan[], records = plans.length): CallCase[] {
+function place(plans: CallPlan[], records = plans.length, unit?: string): CallCase[] {
     let at = heapStart(records);
-    return plans.map(p => { const c = p.build(at); at += (p.heap + 16 + 1) & ~1; return c; });
+    return plans.map(p => { const c = p.build(at, unit); at += (p.heap + 16 + 1) & ~1; return c; });
 }
 
 function compareCall(d: Declaration, level: AmigaLevel, seed: number): LevelResult {
@@ -273,9 +273,9 @@ function compareCall(d: Declaration, level: AmigaLevel, seed: number): LevelResu
     const check = (plans: CallPlan[]) => {
         let clocks = 0, calls = 0;
         for (const part of callBatches(plans)) {
-            const cases = place(part);
-            const a = runCalls(E, step, cases, d.name, { pattern: 0, check: true });
-            const b = runCalls(E, step, cases, d.name, { pattern: 1 });
+            const cases = place(part), run = place(part, part.length, d.name);   // run: the unit's own input, if it has one
+            const a = runCalls(E, step, run, d.name, { pattern: 0, check: true });
+            const b = runCalls(E, step, run, d.name, { pattern: 1 });
             clocks += net(a.clocks, cases.length); calls += cases.length;
             for (const w of a.writes) if (writes.length < 8 && !writes.some(x => x.addr === w.addr)) writes.push(w);
             // the TS twin, on a byte copy of the memory as the cases set it up
@@ -315,7 +315,7 @@ function compareCall(d: Declaration, level: AmigaLevel, seed: number): LevelResu
         inputDiffs, writes, ok: !undeclared.length && !inputDiffs && !writes.length,
     };
     const costs = set.costs().map(cc => {
-        const cs = place([cc.c], cc.count);
+        const cs = place([cc.c], cc.count, d.name);
         const fn = cc.cpu && (d.name + ':go') in BENCH_FUNCS ? d.name + ':go' : d.name;
         return pct(net(runCalls(E, step, Array.from({ length: cc.count }, () => cs[0]), fn).clocks, cc.count), cc.count);
     });
