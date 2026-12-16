@@ -2,10 +2,10 @@
 // What: reads polygon / polyline / path (M L H V Z, absolute and relative) from each SVG, one file = one frame.
 // Why: the first source for the mask player; later sources (traced, keyed) write the same JSON.
 // How: node svg2lines.mjs out.json frame_000.svg frame_001.svg ...
-// Maps each viewBox into the player's region (x 64..256, y 32..224 of the 320x256 plane), aspect kept, centred.
+// Maps each viewBox into the player's region (x 0..319, y 38..217 of the 320x256 plane: 320x180, 16:9), aspect kept, centred.
 // JSON: { format, version, plane:[320,256], frames:[ { lines:[[x1,y1,x2,y2]...] (ints), ref:[ [[x,y]...closed? ] ] (floats, the original outlines) } ] }
 import { readFileSync, writeFileSync } from 'node:fs';
-const RX0 = 64, RY0 = 32, RW = 192, RH = 192;
+const RX0 = 0, RY0 = 38, RW = 320, RH = 180;
 const [out, ...files] = process.argv.slice(2);
 if (!out || files.length === 0) { console.error('usage: node svg2lines.mjs out.json frame.svg ...'); process.exit(1); }
 

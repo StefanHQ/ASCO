@@ -10,8 +10,8 @@ import type { Blit } from '../../amigo/src/amigo';
 import { REG } from '../../amigo/src/amigo';
 
 export const STRIDE = 40;                       // bytes per bitplane row (lores)
-export const RX0 = 64, RW = 192;                // fill region in pixels: x start, width (multiples of 16)
-export const RY0 = 32, RH = 192;                // fill region in rows
+export const RX0 = 0, RW = 320;                 // fill region in pixels: x start, width (multiples of 16): a 16:9 Amiga frame
+export const RY0 = 38, RH = 180;                // fill region in rows (centred in the 256-line plane)
 export const RWORDS = RW / 16;
 
 // Blitter registers that Amigo.REG does not list yet
@@ -47,7 +47,7 @@ function polygon(pts: Pt[], step = 1): Line[] {
 /** The line list of one frame. blob: n edges, no overlap. star: n edges that cross each other
  *  (n odd, every third vertex joined). two: two blobs that overlap, n edges in total. */
 export function shapeLines(kind: ShapeKind, n: number, t: number): Line[] {
-    if (kind === 'blob') return polygon(blobPoints(n, t, 160, 128, 66, 26));
+    if (kind === 'blob') return polygon(blobPoints(n, t, 160, 128, 60, 24));
     if (kind === 'star') {
         const m = n | 1;                                        // odd
         return polygon(blobPoints(m, 0, 160, 128, 86, 0), Math.max(2, (m - 1) >> 1));
