@@ -17,7 +17,7 @@ const { MAP, REG, LINES_PER_FRAME } = Amigo;
 
 // chip RAM used by this test (beyond Amigo's map): long copper lists and the CPU blit list
 const COP_A = 0x090000, COP_B = 0x0A0000, CPU_LIST = 0x0B0000;
-const PLANE = MAP.PF1;                      // one bitplane: the mask
+const PLANES = [MAP.PF1, MAP.PF2];          // one bitplane, double buffered: one is drawn while the other is shown
 
 type Mode = 'copper' | 'cpu';
 type Part = 'clear' | 'lines' | 'fill';
@@ -30,7 +30,7 @@ const SWEEP_N = [8, 16, 32, 64, 128, 256];
 const HOLD = 24, SKIP = 4;                  // frames per setting, frames ignored after a change
 
 const ui = { mode: 'copper' as Mode, shape: 'blob' as ShapeKind, n: 32, lines: true, fill: true, animate: true };
-const S = { t: 0.7, back: COP_A as number, frame: 0 };
+const S = { t: 0.7, back: COP_A as number, frame: 0, draw: 0, done: 1 };   // draw = index being drawn now, done = last one drawn
 
 // --- tasks: sweep and verify run inside the frame hook ----------------------------
 interface Cfg { mode: Mode; shape: ShapeKind; n: number; part: Part; fixedT?: number; }
@@ -46,10 +46,11 @@ const key = (c: Cfg): string => c.mode + '/' + c.n + '/' + c.part;
 // --- one frame ---------------------------------------------------------------------
 let lastDrawn = 0;
 function applyCfg(E: VAmigaHook, mode: Mode, parts: { lines: boolean; fill: boolean }, lines: Line[]): void {
-    const { blits, drawn } = frameBlits(lines, PLANE, parts);
+    const { blits, drawn } = frameBlits(lines, PLANES[S.draw], parts);
     lastDrawn = drawn;
     const cop = new Amigo.Copper();
-    cop.move32(REG.BPL1PTH, PLANE);
+    cop.move32(REG.BPL1PTH, PLANES[S.done]);    // show the finished plane while this frame draws the other
+    S.done = S.draw; S.draw ^= 1;
     if (mode === 'copper') {
         cop.wait(2);
         Amigo.copperBlits(cop, blits);
@@ -80,7 +81,7 @@ function overran(st: Status, mode: Mode): boolean {
 }
 
 function setup(E: VAmigaHook): void {
-    E.chip().fill(0, PLANE, PLANE + Amigo.PLANE_BYTES);
+    for (const pl of PLANES) E.chip().fill(0, pl, pl + Amigo.PLANE_BYTES);
     E.pokeReg(REG.DMACON, 0x7FFF);
     E.pokeReg(REG.BPLCON0, 0x1200);         // one bitplane, colour
     E.pokeReg(REG.BPLCON1, 0x0000);
@@ -139,7 +140,7 @@ function frame(E: VAmigaHook, onStatus: (st: Status, mode: Mode, drawn: number) 
 // --- Verify: the picture against the software model ----------------------------------
 function verifyStep(E: VAmigaHook, c: Cfg): string {
     const lines = shapeLines(c.shape, c.n, c.fixedT ?? 0);
-    const got: Grid = readGrid(E.chip(), PLANE);
+    const got: Grid = readGrid(E.chip(), PLANES[S.done]);
     const set = got.reduce((a, b) => a + b, 0);
     const tag = c.shape + ' n=' + c.n + ' ' + c.part;
     const singList: Sing[] = ['first', 'last'];
@@ -191,7 +192,7 @@ function finishSweep(t: SweepTask): void {
         '>100 = the work does not fit in a frame (the list started late or ran past the end)'];
     for (const mode of ['copper', 'cpu'] as Mode[]) {
         out.push('', (mode === 'copper' ? 'COPPER feeds the blitter' : 'CPU (host list runner) feeds the blitter'));
-        out.push('lines |  clear |  +lines  |  +fill   | per extra line | 25 Hz total');
+        out.push('lines |  clear |  +lines  |  +fill   | per extra line | 50 Hz total | 25 Hz total');
         let prev: { n: number; lines: number } | null = null;
         for (const n of SWEEP_N) {
             const a = t.res.get(mode + '/' + n + '/clear'), b = t.res.get(mode + '/' + n + '/lines'), c = t.res.get(mode + '/' + n + '/fill');
@@ -199,6 +200,7 @@ function finishSweep(t: SweepTask): void {
             const cell = (r: { lines: number; late: number }): string => r.late ? ' >100 ' : pc(r.lines, LINES_PER_FRAME) + ' ';
             const marg = prev && !b.late ? ((b.lines - prev.lines) / (n - prev.n) / LINES_PER_FRAME * 100).toFixed(3).padStart(8) + '%' : '       -';
             out.push(String(n).padStart(5) + ' | ' + cell(a) + ' | ' + cell(b) + ' | ' + cell(c) + ' | ' + marg.padStart(14) +
+                ' | ' + (c.late ? '   >100  ' : pc(c.lines, LINES_PER_FRAME) + '%    ') +
                 ' | ' + (c.late ? ' >50 ' : pc(c.lines, LINES_PER_FRAME * 2) + '%'));
             prev = b.late ? null : { n, lines: b.lines };
         }
@@ -212,8 +214,8 @@ const log = (s: string): void => { $('log').textContent = s; };
 
 function showStatus(st: Status, mode: Mode, drawn: number): void {
     const lines = lineCost(st, mode);
-    $('cost').textContent = mode.toUpperCase() + ' ' + (lines / LINES_PER_FRAME * 100).toFixed(1) + '% of the frame (' +
-        lines + ' lines, ' + drawn + ' edges) | 25 Hz: ' + (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '%';
+    $('cost').textContent = mode.toUpperCase() + ' | 50 Hz: ' + (lines / LINES_PER_FRAME * 100).toFixed(1) + '% | 25 Hz: ' +
+        (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' edges)';
 }
 
 $<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as ShapeKind; };
