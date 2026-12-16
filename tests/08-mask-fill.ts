@@ -13,7 +13,21 @@ import {
     type ShapeKind, type Sing, type FillVar, type Grid, type Line,
 } from './mask-fill/mask';
 
+import maskData from '../vectorplayer/data/test.json';
+
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
+
+// --- data: the line lists made by vectorplayer/tools/svg2lines.mjs ---------------------
+type Shape = ShapeKind | 'data';
+interface RefPoly { closed: boolean; pts: [number, number][]; }
+interface DataFrame { lines: Line[]; ref: RefPoly[]; }
+const DATA = (maskData as unknown as { frames: DataFrame[] }).frames;
+const DATA_HOLD = 2;                        // vertical blanks per data frame (25 Hz)
+/** the line list of a shape; for 'data', t is the frame number */
+function linesFor(shape: Shape, n: number, t: number): Line[] {
+    if (shape === 'data') return DATA[((Math.floor(t) % DATA.length) + DATA.length) % DATA.length].lines;
+    return shapeLines(shape, n, t);
+}
 
 // chip RAM used by this test (beyond Amigo's map): long copper lists and the CPU blit list
 const COP_A = 0x090000, COP_B = 0x0A0000, CPU_LIST = 0x0B0000;
@@ -26,14 +40,42 @@ const PARTS_OF: Record<Part, { lines: boolean; fill: boolean }> = {
     lines: { lines: true, fill: false },
     fill: { lines: true, fill: true },
 };
+/** the reference overlay: the original SVG outlines of the frame that is on screen, over the emulator picture */
+function drawOverlay(): void {
+    const ov = $<HTMLCanvasElement>('ov');
+    const fr = $<HTMLIFrameElement>('emu');
+    const cv = fr.contentDocument?.getElementById('canvas');
+    if (!ui.ref || ui.shape !== 'data' || S.shown < 0 || !cv) { ov.style.display = 'none'; return; }
+    const r = cv.getBoundingClientRect();
+    const px = fr.offsetLeft + r.left, py = fr.offsetTop + r.top;
+    ov.style.display = 'block';
+    ov.style.left = px + 'px'; ov.style.top = py + 'px';
+    if (ov.width !== Math.round(r.width) || ov.height !== Math.round(r.height)) { ov.width = Math.round(r.width); ov.height = Math.round(r.height); }
+    const g = ov.getContext('2d')!;
+    g.clearRect(0, 0, ov.width, ov.height);
+    // The emulator canvas shows a window a little larger than the 320 x 256 plane (border around it):
+    // measured from a known frame, plane x -8.9 .. 327 and y -8.1 .. 259 (1.917 canvas px per plane px).
+    const kx = ov.width / 335.9, ky = ov.height / 267.1;
+    const ox = 8.9, oy = 8.1;
+    const f = DATA[((S.shown % DATA.length) + DATA.length) % DATA.length];
+    g.strokeStyle = 'rgba(0,255,255,0.85)'; g.fillStyle = 'rgba(0,255,255,0.18)'; g.lineWidth = 1;
+    g.beginPath();
+    for (const poly of f.ref) {
+        poly.pts.forEach(([x, y], i) => (i ? g.lineTo((x + ox) * kx, (y + oy) * ky) : g.moveTo((x + ox) * kx, (y + oy) * ky)));
+        if (poly.closed) g.closePath();
+    }
+    g.fill('evenodd');
+    g.stroke();
+}
+
 const SWEEP_N = [8, 16, 32, 64, 128, 256];
 const HOLD = 24, SKIP = 4;                  // frames per setting, frames ignored after a change
 
-const ui = { mode: 'copper' as Mode, shape: 'blob' as ShapeKind, n: 32, lines: true, fill: true, animate: true };
-const S = { t: 0.7, back: COP_A as number, frame: 0, draw: 0, done: 1 };   // draw = index being drawn now, done = last one drawn
+const ui = { mode: 'copper' as Mode, shape: 'blob' as Shape, n: 32, lines: true, fill: true, animate: true, ref: false };
+const S = { t: 0.7, d: 0, prevD: 0, shown: -1, back: COP_A as number, frame: 0, draw: 0, done: 1 };   // draw = index being drawn now, done = last one drawn
 
 // --- tasks: sweep and verify run inside the frame hook ----------------------------
-interface Cfg { mode: Mode; shape: ShapeKind; n: number; part: Part; fixedT?: number; }
+interface Cfg { mode: Mode; shape: Shape; n: number; part: Part; fixedT?: number; }
 interface SweepTask {
     kind: 'sweep'; cfgs: Cfg[]; i: number; held: number; sum: number; cnt: number; late: number;
     res: Map<string, { lines: number; drawn: number; late: number }>;
@@ -132,14 +174,23 @@ function frame(E: VAmigaHook, onStatus: (st: Status, mode: Mode, drawn: number) 
         if (c.fixedT === undefined) S.t += 0.05;
     } else if (ui.animate) S.t += 0.05;
 
-    const lines = shapeLines(shape, n, t);
+    let lines: Line[];
+    if (shape === 'data' && !task) {
+        if (ui.animate && S.frame % DATA_HOLD === 0) S.d++;
+        lines = linesFor('data', n, S.d);
+        S.shown = S.prevD; S.prevD = S.d;       // the shown plane is the one drawn one frame ago
+    } else {
+        lines = linesFor(shape, n, t);
+        S.shown = -1;
+    }
     applyCfg(E, mode, parts, lines);
+    drawOverlay();
     if (!task && S.frame % 10 === 0) onStatus(st, mode, lastDrawn);
 }
 
 // --- Verify: the picture against the software model ----------------------------------
 function verifyStep(E: VAmigaHook, c: Cfg): string {
-    const lines = shapeLines(c.shape, c.n, c.fixedT ?? 0);
+    const lines = linesFor(c.shape, c.n, c.fixedT ?? 0);
     const got: Grid = readGrid(E.chip(), PLANES[S.done]);
     const set = got.reduce((a, b) => a + b, 0);
     const tag = c.shape + ' n=' + c.n + ' ' + c.part;
@@ -167,7 +218,7 @@ function verifyStep(E: VAmigaHook, c: Cfg): string {
 
 function startVerify(): void {
     const cfgs: Cfg[] = [];
-    const shapes: [ShapeKind, number][] = [['blob', 24], ['star', 7], ['two', 24]];
+    const shapes: [Shape, number][] = [['blob', 24], ['star', 7], ['two', 24], ['data', 0]];
     for (const [shape, n] of shapes)
         for (const part of ['lines', 'fill'] as Part[]) cfgs.push({ mode: 'copper', shape, n, part, fixedT: 0 });
     task = { kind: 'verify', cfgs, i: 0, held: 0, report: [] };
@@ -218,12 +269,13 @@ function showStatus(st: Status, mode: Mode, drawn: number): void {
         (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' edges)';
 }
 
-$<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as ShapeKind; };
+$<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as Shape; };
 $<HTMLSelectElement>('n').onchange = (e) => { ui.n = Number((e.target as HTMLSelectElement).value); };
 $<HTMLSelectElement>('mode').onchange = (e) => { ui.mode = (e.target as HTMLSelectElement).value as Mode; };
 $<HTMLInputElement>('lines').onchange = (e) => { ui.lines = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('fill').onchange = (e) => { ui.fill = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('animate').onchange = (e) => { ui.animate = (e.target as HTMLInputElement).checked; };
+$<HTMLInputElement>('ref').onchange = (e) => { ui.ref = (e.target as HTMLInputElement).checked; };
 $('sweep').onclick = () => startSweep();
 $('verify').onclick = () => startVerify();
 
@@ -242,7 +294,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             frame(E, showStatus);
         });
         // for automated runs: the page exposes its tasks
-        (window as unknown as Record<string, unknown>).maskTest = { startSweep, startVerify, out: () => $('out').textContent, status: () => Amigo.status(E) };
+        (window as unknown as Record<string, unknown>).maskTest = { startSweep, startVerify, out: () => $('out').textContent, status: () => Amigo.status(E), shownFrame: () => S.shown };
         log('running');
     })
     .catch((e: Error) => { log('ERROR ' + e.message); console.error(e); });
