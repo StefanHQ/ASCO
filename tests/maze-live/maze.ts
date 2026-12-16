@@ -1,0 +1,206 @@
+/*
+ * Maze core (test 10): the map, the camera, sparse rays and the span list.
+ * Pure code, no emulator. Everything here is "god mode" JS (js.*): the display
+ * trick of test 9 is fed from it, nothing in here has a 68000 twin yet.
+ *
+ * A frame = the camera looks at a grid of walls (90 degrees to each other).
+ * Rays are cast every few columns; where neighbouring rays hit different wall
+ * planes the column of the change is found exactly by bisection. A flat wall
+ * plane has a straight top edge on the screen (1/z is linear in x), so one
+ * span = columns x0..x1 of one plane, a grey and the two ends of its top edge.
+ */
+
+export const W = 320;                       // screen columns
+export const HALF = 90;                     // rows above the horizon (the mask stores these)
+export const FOCAL = 160;                   // px: 90 degrees field of view
+export const K = 80;                        // wall half height (0.5 cell) x focal: top edge y = HALF - K / z
+export const LIGHT_MIN = 0.80;              // shade: |cos| between the wall normal and the view direction
+export const DARK_MAX = 0.60;               //   >= LIGHT_MIN light (3), < DARK_MAX dark (1), else mid (2)
+export const RADIUS = 0.25;                 // the camera stays this far (cells) from a wall
+
+export const MAP_TEXT = [
+    '################',
+    '#..............#',
+    '#.####.#####.#.#',
+    '#.#....#...#.#.#',
+    '#.#.####.#.#.#.#',
+    '#.#......#...#.#',
+    '#.######.#####.#',
+    '#..............#',
+    '######.###.###.#',
+    '#....#...#.#...#',
+    '#.##.###.#.#.###',
+    '#.#....#.#.#...#',
+    '#.#.##.#.#.###.#',
+    '#...#..#...#...#',
+    '#.###.######.#.#',
+    '#..............#',
+];
+export const MAP_W = MAP_TEXT[0].length, MAP_H = MAP_TEXT.length;
+
+export function solid(cx: number, cy: number): boolean {
+    if (cx < 0 || cy < 0 || cx >= MAP_W || cy >= MAP_H) return true;
+    return MAP_TEXT[cy][cx] === '#';
+}
+
+export interface Pose { x: number; y: number; yaw: number; }     // cells, cells, radians (0 = east, y grows south)
+export const START: Pose = { x: 1.5, y: 1.5, yaw: 0 };
+
+/** The camera's vectors for one frame: forward f, right r (screen x grows to the right). */
+export interface Cam { px: number; py: number; fx: number; fy: number; rx: number; ry: number; }
+export function camOf(p: Pose): Cam {
+    const fx = Math.cos(p.yaw), fy = Math.sin(p.yaw);
+    return { px: p.x, py: p.y, fx, fy, rx: -fy, ry: fx };
+}
+
+/** Walks the pose by (forward, strafe) cells, sliding along walls. */
+export function walk(p: Pose, fwd: number, turn: number): Pose {
+    const yaw = p.yaw + turn;
+    const dx = Math.cos(yaw) * fwd, dy = Math.sin(yaw) * fwd;
+    const free = (x: number, y: number): boolean =>
+        !solid(Math.floor(x - RADIUS), Math.floor(y - RADIUS)) && !solid(Math.floor(x + RADIUS), Math.floor(y - RADIUS)) &&
+        !solid(Math.floor(x - RADIUS), Math.floor(y + RADIUS)) && !solid(Math.floor(x + RADIUS), Math.floor(y + RADIUS));
+    let x = p.x, y = p.y;
+    if (free(x + dx, y)) x += dx;
+    if (free(x, y + dy)) y += dy;
+    return { x, y, yaw };
+}
+
+export interface Stats { rays: number; steps: number; }
+export const newStats = (): Stats => ({ rays: 0, steps: 0 });
+
+/** Screen column -> position across the view plane (-1 .. 1). */
+export const uOf = (x: number): number => (x + 0.5 - W / 2) / FOCAL;
+
+export interface Hit {
+    key: number;                            // the wall plane: same key = same flat plane (coplanar cells share it)
+    side: 0 | 1;                            // 0: the plane is x = const, 1: y = const
+    plane: number;                          // the plane's coordinate (cell units)
+    z: number;                              // perpendicular distance
+}
+
+/** One grid ray (DDA) through screen column x. */
+export function cast(cam: Cam, x: number, st: Stats): Hit {
+    st.rays++;
+    const u = uOf(x);
+    const dx = cam.fx + u * cam.rx, dy = cam.fy + u * cam.ry;
+    let mx = Math.floor(cam.px), my = Math.floor(cam.py);
+    const ddx = dx === 0 ? 1e30 : Math.abs(1 / dx), ddy = dy === 0 ? 1e30 : Math.abs(1 / dy);
+    const sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    let sdx = (dx < 0 ? cam.px - mx : mx + 1 - cam.px) * ddx;
+    let sdy = (dy < 0 ? cam.py - my : my + 1 - cam.py) * ddy;
+    let side: 0 | 1 = 0;
+    for (;;) {
+        st.steps++;
+        if (sdx < sdy) { sdx += ddx; mx += sx; side = 0; } else { sdy += ddy; my += sy; side = 1; }
+        if (solid(mx, my)) break;
+    }
+    const z = side === 0 ? sdx - ddx : sdy - ddy;
+    const plane = side === 0 ? (sx > 0 ? mx : mx + 1) : (sy > 0 ? my : my + 1);
+    const step = side === 0 ? sx : sy;
+    return { key: ((side * 64 + plane) * 2) + (step > 0 ? 1 : 0), side, plane, z };
+}
+
+export interface Span {
+    x0: number; x1: number;                 // columns, inclusive
+    key: number; side: 0 | 1; plane: number;
+    shade: number;                          // 1 dark, 2 mid, 3 light
+    ya: number; yb: number;                 // the top edge (rows above the horizon, real) at the centre of x0 and of x1
+}
+
+/** The shade of a wall plane: its normal against the view direction. */
+export function shadeOf(cam: Cam, side: 0 | 1): number {
+    const c = Math.abs(side === 0 ? cam.fx : cam.fy);
+    return c >= LIGHT_MIN ? 3 : c < DARK_MAX ? 1 : 2;
+}
+
+/** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
+export function topEdge(cam: Cam, side: 0 | 1, plane: number, x: number): number {
+    const u = uOf(x);
+    const inv = side === 0 ? (cam.fx + u * cam.rx) / (plane - cam.px) : (cam.fy + u * cam.ry) / (plane - cam.py);
+    return HALF - K * inv;
+}
+
+/** Sparse rays every `spacing` columns, then bisection where neighbours hit different planes. */
+export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
+    const xs: number[] = [];
+    for (let x = 0; x < W; x += spacing) xs.push(x);
+    if (xs[xs.length - 1] !== W - 1) xs.push(W - 1);
+    const hits = xs.map((x) => cast(cam, x, st));
+    const starts: { x: number; hit: Hit }[] = [{ x: 0, hit: hits[0] }];
+    const refine = (xa: number, ha: Hit, xb: number, hb: Hit): void => {
+        if (ha.key === hb.key) return;                          // one flat plane between them (a thin pillar could hide)
+        if (xb - xa === 1) { starts.push({ x: xb, hit: hb }); return; }
+        const xm = (xa + xb) >> 1;
+        const hm = cast(cam, xm, st);
+        refine(xa, ha, xm, hm);
+        refine(xm, hm, xb, hb);
+    };
+    for (let i = 0; i + 1 < xs.length; i++) refine(xs[i], hits[i], xs[i + 1], hits[i + 1]);
+    return starts.map((s, i) => {
+        const x0 = s.x, x1 = (i + 1 < starts.length ? starts[i + 1].x : W) - 1;
+        return {
+            x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane, shade: shadeOf(cam, s.hit.side),
+            ya: topEdge(cam, s.hit.side, s.hit.plane, x0), yb: topEdge(cam, s.hit.side, s.hit.plane, x1),
+        };
+    });
+}
+
+/** The grey of every column from a span list (0 = nothing: a black hole). */
+export function shadeColumns(spans: Span[]): Uint8Array {
+    const out = new Uint8Array(W);
+    for (const s of spans) out.fill(s.shade, s.x0, s.x1 + 1);
+    return out;
+}
+
+/** Rows of ceiling per column for a span list: the rounded top edge, clamped to the stored rows. */
+export function ceilingColumns(spans: Span[]): Uint8Array {
+    const out = new Uint8Array(W);
+    for (const s of spans) {
+        const n = s.x1 - s.x0;
+        for (let x = s.x0; x <= s.x1; x++) {
+            const y = n === 0 ? s.ya : s.ya + (s.yb - s.ya) * (x - s.x0) / n;
+            out[x] = Math.min(HALF, Math.max(0, Math.round(y)));
+        }
+    }
+    return out;
+}
+
+export interface Truth { key: Int32Array; shade: Uint8Array; ceil: Uint8Array; }
+
+/** The ground truth: one ray for every column, each with its own distance. */
+export function truth(cam: Cam): Truth {
+    const st = newStats();
+    const key = new Int32Array(W), shade = new Uint8Array(W), ceil = new Uint8Array(W);
+    for (let x = 0; x < W; x++) {
+        const h = cast(cam, x, st);
+        key[x] = h.key;
+        shade[x] = shadeOf(cam, h.side);
+        ceil[x] = Math.min(HALF, Math.max(0, Math.round(HALF - K / h.z)));
+    }
+    return { key, shade, ceil };
+}
+
+/** Colour class per pixel of the 320 x 180 picture: 1-3 wall greys, 4 = open space (floor, ceiling), 0 = black. */
+export function composite(shade: Uint8Array, mask: (x: number, y: number) => boolean): Uint8Array {
+    const out = new Uint8Array(W * 2 * HALF);
+    for (let y = 0; y < 2 * HALF; y++) {
+        const my = y < HALF ? y : 2 * HALF - 1 - y;
+        for (let x = 0; x < W; x++) out[y * W + x] = mask(x, my) ? 4 : shade[x];
+    }
+    return out;
+}
+
+/** A fixed, repeatable set of poses for the checks (open cells, random offsets and yaws). */
+export function testPoses(n: number): Pose[] {
+    let s = 12345;
+    const rnd = (): number => { s = (s * 1103515245 + 12345) & 0x7FFFFFFF; return s / 0x7FFFFFFF; };
+    const out: Pose[] = [START];
+    while (out.length < n) {
+        const cx = Math.floor(rnd() * MAP_W), cy = Math.floor(rnd() * MAP_H);
+        if (solid(cx, cy)) continue;
+        const p = { x: cx + 0.3 + 0.4 * rnd(), y: cy + 0.3 + 0.4 * rnd(), yaw: rnd() * 2 * Math.PI };
+        out.push(p);
+    }
+    return out;
+}

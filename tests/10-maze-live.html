@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 10: maze live</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
+  header b { color: #fff; }
+  button, select { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  #log { color: #999; }
+  #status { color: #fff; }
+  main { flex: 1; display: flex; min-height: 0; }
+  iframe { flex: 1; border: 0; background: #000; min-width: 0; }
+  pre#out { width: 520px; margin: 0; padding: 8px; overflow: auto; background: #181818; color: #cde; font: 12px/1.35 monospace; }
+</style>
+</head>
+<body>
+<header>
+  <b>Maze live</b>
+  <select id="rays" title="Distance between the sparse rays, in columns. Where neighbours differ the exact column is found by bisection">
+    <option value="8">rays 8</option><option value="16" selected>rays 16</option><option value="32">rays 32</option>
+  </select>
+  <button id="verify" title="Walk 24 fixed poses at each ray distance: hardware vs model, sparse result vs a 320-ray ground truth, cost in % of the frame">Verify</button>
+  <span id="status" title="Blitter cost in % of the frame (CPU-fed list), work counts, late frames">-</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <iframe id="emu" title="vAmigaHook"></iframe>
+  <pre id="out"></pre>
+</main>
+<script type="module" src="./10-maze-live.ts"></script>
+</body>
+</html>

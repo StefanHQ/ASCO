@@ -22,3 +22,25 @@ Tests for demo-effect ideas on the real chipset, kept apart from the editor (lik
 **Needs for run.py:** `npm run emu`, `cp amigo/prebuilt/host.adf public/`, `npm run dev`, playwright and google-chrome.
 
 **Result:** the picture equals the model (the mirror rule applied to the data), 0 of 57,600 px differ. It differs from `reference.png` in 1,600 px (rows 105-169): the mock-up's bottom half is not an exact mirror of its top half (the eye is slightly off mid-height there).
+
+## Maze live (test 10)
+
+**What:** test 9's display trick fed every frame while you walk through a maze (arrows: turn, move). Page `tests/10-maze-live.html`.
+
+**Why:** to see what the live work costs: finding the visible walls, the line planes, and the mask drawn by the real blitter.
+
+**How a frame goes:**
+- Sparse rays (every 8 / 16 / 32 columns, grid DDA). Where neighbours hit different wall planes the exact column is found by bisection. A flat plane has a straight top edge (1/z is linear in x), so a **span** = columns + grey + two edge ends.
+- Grey from the wall's angle to the view: |cos| >= 0.80 light, < 0.60 dark, else mid (`LIGHT_MIN`, `DARK_MAX` in `maze.ts`).
+- Spans become the two 40-byte line planes (direct writes) and the edge lines of the mask: a sloped line per span, a vertical line at every step between columns, one at each screen edge (the mask row has a padding word on the left for column -1). Lines are XOR, one pixel per row; the exclusive fill then gives the ceiling exactly (rule checked against the real blitter in test 8).
+- The host CPU feeds the blit list (clear, lines, fill); the copper only does the display (test 9). Line planes and mask are double buffered: 1 frame latency.
+
+**Files:** `tests/maze-live/maze.ts` (map, rays, spans), `tests/maze-live/mask90.ts` (edge lines, blits, software model).
+- `tools/check.ts`: sparse result vs a 320-ray ground truth, no emulator (`npx esbuild fxtests/tools/check.ts --bundle --platform=node --format=esm --outfile=/tmp/maze-check.mjs && node /tmp/maze-check.mjs [tune]`).
+- `tools/run10.py`: headless Verify + pictures 1:1. `tools/cost10.py`: cost split (clear / lines / fill).
+- Needs as for test 9 (`npm run emu`, `public/host.adf`, `npm run dev`, playwright, google-chrome).
+
+**Result (24 fixed poses):**
+- Blitter vs software model: 0 px differ. Whole picture (copper, mirror, planes) vs model: 0 px differ.
+- Sparse vs 320-ray truth: a thin wall that hides between two rays is the only way to lose a column (0.04 wrong columns a frame at every spacing). The mask is within 1 px of the true edge: about 25 px of 28,800 differ (a straight line through rounded ends is not the per-column rounding).
+- Cost, % of the 313-line frame: clear 5.8, lines 3 (a few edges), fill 10; about 15-20 in total. The rays are JS only (no asm twin yet): rays 19-46, grid steps 47-99 a frame.
