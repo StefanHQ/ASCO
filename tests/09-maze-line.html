@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 9: maze line</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
+  header b { color: #fff; }
+  button { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  #log { color: #999; }
+  #result { color: #fff; }
+  main { flex: 1; display: flex; min-height: 0; }
+  iframe { flex: 1; border: 0; background: #000; min-width: 0; }
+</style>
+</head>
+<body>
+<header>
+  <b>Maze line</b>
+  <button id="compare" title="Compare the emulator's picture with the mirror rule applied to the data">Compare</button>
+  <span id="result">-</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <iframe id="emu" title="vAmigaHook"></iframe>
+</main>
+<script type="module" src="./09-maze-line.ts"></script>
+</body>
+</html>
