@@ -14,18 +14,22 @@ import {
 } from './mask-fill/mask';
 
 import maskData from '../vectorplayer/data/test.json';
+import cubesData from '../vectorplayer/data/cubes.json';
 
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
 
 // --- data: the line lists made by vectorplayer/tools/svg2lines.mjs ---------------------
-type Shape = ShapeKind | 'data';
+type DataKind = 'data' | 'cubes';
+type Shape = ShapeKind | DataKind;
 interface RefPoly { closed: boolean; pts: [number, number][]; }
 interface DataFrame { lines: Line[]; ref: RefPoly[]; }
-const DATA = (maskData as unknown as { frames: DataFrame[] }).frames;
+interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; }
+const DATASETS: Record<DataKind, DataSet> = { data: maskData as unknown as DataSet, cubes: cubesData as unknown as DataSet };
+const isData = (s: Shape): s is DataKind => s === 'data' || s === 'cubes';
 const DATA_HOLD = 2;                        // vertical blanks per data frame (25 Hz)
 /** the line list of a shape; for 'data', t is the frame number */
 function linesFor(shape: Shape, n: number, t: number): Line[] {
-    if (shape === 'data') return DATA[((Math.floor(t) % DATA.length) + DATA.length) % DATA.length].lines;
+    if (isData(shape)) { const F = DATASETS[shape].frames; return F[((Math.floor(t) % F.length) + F.length) % F.length].lines; }
     return shapeLines(shape, n, t);
 }
 
@@ -45,7 +49,7 @@ function drawOverlay(): void {
     const ov = $<HTMLCanvasElement>('ov');
     const fr = $<HTMLIFrameElement>('emu');
     const cv = fr.contentDocument?.getElementById('canvas');
-    if (!ui.ref || ui.shape !== 'data' || S.shown < 0 || !cv) { ov.style.display = 'none'; return; }
+    if (!ui.ref || !isData(ui.shape) || S.shown < 0 || !cv) { ov.style.display = 'none'; return; }
     const r = cv.getBoundingClientRect();
     const px = fr.offsetLeft + r.left, py = fr.offsetTop + r.top;
     ov.style.display = 'block';
@@ -57,14 +61,15 @@ function drawOverlay(): void {
     // measured from a known frame, plane x -8.9 .. 327 and y -8.1 .. 259 (1.917 canvas px per plane px).
     const kx = ov.width / 335.9, ky = ov.height / 267.1;
     const ox = 8.9, oy = 8.1;
-    const f = DATA[((S.shown % DATA.length) + DATA.length) % DATA.length];
+    const ds = DATASETS[ui.shape], F = ds.frames;
+    const f = F[((S.shown % F.length) + F.length) % F.length];
     g.strokeStyle = 'rgba(0,255,255,0.85)'; g.fillStyle = 'rgba(0,255,255,0.18)'; g.lineWidth = 1;
     g.beginPath();
     for (const poly of f.ref) {
         poly.pts.forEach(([x, y], i) => (i ? g.lineTo((x + ox) * kx, (y + oy) * ky) : g.moveTo((x + ox) * kx, (y + oy) * ky)));
         if (poly.closed) g.closePath();
     }
-    g.fill('evenodd');
+    g.fill(ds.refFill ?? 'evenodd');
     g.stroke();
 }
 
@@ -175,9 +180,9 @@ function frame(E: VAmigaHook, onStatus: (st: Status, mode: Mode, drawn: number) 
     } else if (ui.animate) S.t += 0.05;
 
     let lines: Line[];
-    if (shape === 'data' && !task) {
+    if (isData(shape) && !task) {
         if (ui.animate && S.frame % DATA_HOLD === 0) S.d++;
-        lines = linesFor('data', n, S.d);
+        lines = linesFor(shape, n, S.d);
         S.shown = S.prevD; S.prevD = S.d;       // the shown plane is the one drawn one frame ago
     } else {
         lines = linesFor(shape, n, t);
@@ -218,9 +223,9 @@ function verifyStep(E: VAmigaHook, c: Cfg): string {
 
 function startVerify(): void {
     const cfgs: Cfg[] = [];
-    const shapes: [Shape, number][] = [['blob', 24], ['star', 7], ['two', 24], ['data', 0]];
+    const shapes: [Shape, number][] = [['blob', 24], ['star', 7], ['two', 24], ['data', 0], ['cubes', 0]];
     for (const [shape, n] of shapes)
-        for (const part of ['lines', 'fill'] as Part[]) cfgs.push({ mode: 'copper', shape, n, part, fixedT: 0 });
+        for (const part of ['lines', 'fill'] as Part[]) cfgs.push({ mode: 'copper', shape, n, part, fixedT: shape === 'cubes' ? 45 : 0 });
     task = { kind: 'verify', cfgs, i: 0, held: 0, report: [] };
     $('out').textContent = 'verifying...';
 }
@@ -239,7 +244,7 @@ function startSweep(): void {
 }
 const pc = (lines: number, frame: number): string => (lines / frame * 100).toFixed(1).padStart(5);
 function finishSweep(t: SweepTask): void {
-    const out: string[] = ['Cost in % of the frame (50 Hz = 313 lines), blob shape, wobbling each frame',
+    const out: string[] = ['Cost in % of the frame (50 Hz = 313 lines), blob shape, wobbling each frame, region 320x180',
         '>100 = the work does not fit in a frame (the list started late or ran past the end)'];
     for (const mode of ['copper', 'cpu'] as Mode[]) {
         out.push('', (mode === 'copper' ? 'COPPER feeds the blitter' : 'CPU (host list runner) feeds the blitter'));
