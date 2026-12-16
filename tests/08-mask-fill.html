@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 8: mask fill</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
+  header b { color: #fff; }
+  button, select { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  #log { color: #999; }
+  #cost { color: #fff; }
+  main { flex: 1; display: flex; min-height: 0; }
+  iframe { flex: 1; border: 0; background: #000; min-width: 0; }
+  pre#out { width: 440px; margin: 0; padding: 8px; overflow: auto; background: #181818; color: #cde; font: 12px/1.35 monospace; }
+</style>
+</head>
+<body>
+<header>
+  <b>Mask fill</b>
+  <select id="shape" title="Shape: blob = no overlap, star = edges cross each other, two = two overlapping blobs">
+    <option value="blob">blob</option><option value="star">star</option><option value="two">two blobs</option>
+  </select>
+  <select id="n" title="Edges (line count) per frame">
+    <option>8</option><option>16</option><option selected>32</option><option>64</option><option>128</option><option>256</option>
+  </select>
+  <select id="mode" title="Who feeds the blitter: the copper or the host CPU">
+    <option value="copper">copper</option><option value="cpu">cpu</option>
+  </select>
+  <label title="Draw the edges"><input type="checkbox" id="lines" checked> lines</label>
+  <label title="Fill the shape"><input type="checkbox" id="fill" checked> fill</label>
+  <label title="Wobble the shape every frame"><input type="checkbox" id="animate" checked> animate</label>
+  <button id="sweep" title="Cost vs number of lines, both feeders">Sweep</button>
+  <button id="verify" title="Picture vs software model, three shapes">Verify</button>
+  <span id="cost">-</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <iframe id="emu" title="vAmigaHook"></iframe>
+  <pre id="out"></pre>
+</main>
+<script type="module" src="./08-mask-fill.ts"></script>
+</body>
+</html>
