@@ -31,6 +31,9 @@ Closed issues move to **Done**.
 - #28 Backlog: snapshot scrubbing in asm mode
 - #9 Backlog: automatic god/real compare
 
+### Editing and tools
+- #82 Editing ideas (editor and document types, widgets, viewers)
+
 ### Asm, emulator, build
 - #26 Backlog: cheaper asm player
 - #27 Backlog: profiling and debug tools
