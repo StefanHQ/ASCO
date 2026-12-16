@@ -34,6 +34,7 @@ export default defineConfig({
                 modMusic: resolve(__dirname, 'tests/05-mod-music.html'),
                 maskFill: resolve(__dirname, 'tests/08-mask-fill.html'),
                 mazeLine: resolve(__dirname, 'tests/09-maze-line.html'),
+                mazeLive: resolve(__dirname, 'tests/10-maze-live.html'),
                 index: resolve(__dirname, 'tests/index.html'),
             },
         },
