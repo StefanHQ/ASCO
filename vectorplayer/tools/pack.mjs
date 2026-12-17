@@ -1,0 +1,180 @@
+// Mask footage -> packed line-list stream (VPK1), with an optional per-frame byte budget.
+// What: traces the footage at a ladder of simplify tolerances (mask2lines.mjs), packs every frame's outlines
+//       as small steps from vertex to vertex, and per frame keeps the finest tolerance that fits the budget.
+// Why:  memory and disk: a demo streams data at an even rate; heavy frames give up detail instead of the stream
+//       growing. The report says which frames lost detail and by how much (pixels against the full outline).
+// How:  node pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S] [--ladder 1,1.5,2,3,4,6]
+//                     [--minarea 11] [--step 1] [--thresh 128]
+//       A .json input (mask-lines) is packed as it is, no budget. Writes out.vpk and out.vpk.txt (per-frame report).
+//
+// VPK1 (big-endian):
+//   'VPK1', word frames, word hold
+//   frame: word bytes (what follows), byte rings, then per ring:
+//     count: byte n (< 128) or word n | $8000
+//     first vertex: word x, byte y (y = row in the 320 x 180 frame = plane row - 38)
+//     n - 1 steps (dx, dy) to the next vertex (the ring closes back to the first):
+//       one byte (dx + 8) << 4 | (dy + 8) when both are in -8..7 (never $88: that is (0, 0))
+//       $88, byte dx, byte dy when both are in -127..127
+//       $88, $80, word dx, word dy otherwise
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+const RY0 = 38, ROWS = 180;
+const args = process.argv.slice(2);
+const opt = { budget: 0, kbs: 0, ladder: '1,1.5,2,3,4,6', minarea: 11, step: 1, thresh: 128 };
+const pos = [];
+for (let i = 0; i < args.length; i++) {
+    if (args[i].startsWith('--')) { const k = args[i].slice(2); opt[k] = k === 'ladder' ? args[++i] : Number(args[++i]); } else pos.push(args[i]);
+}
+const [input, outFile] = pos;
+if (!input || !outFile) { console.error('usage: node pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S] [--ladder 1,1.5,2,3,4,6]'); process.exit(1); }
+
+// --- the ladder of traced versions ---------------------------------------------------------
+const here = dirname(fileURLToPath(import.meta.url));
+let ladder, versions;
+if (input.endsWith('.json')) {
+    ladder = [null];
+    versions = [JSON.parse(readFileSync(input, 'utf8'))];
+} else {
+    ladder = opt.ladder.split(',').map(Number).sort((a, b) => a - b);
+    const tmp = mkdtempSync(join(tmpdir(), 'pack-'));
+    versions = ladder.map((tol) => {
+        const out = join(tmp, 'tol' + tol + '.json');
+        const r = spawnSync('node', [join(here, 'mask2lines.mjs'), input, out, '--tol', String(tol), '--minarea', String(opt.minarea),
+            '--step', String(opt.step), '--thresh', String(opt.thresh)], { encoding: 'utf8' });
+        if (r.status !== 0) throw new Error('mask2lines: ' + r.stderr);
+        return JSON.parse(readFileSync(out, 'utf8'));
+    });
+}
+const nFrames = versions[0].frames.length, hold = versions[0].hold ?? 2, fps = 50 / hold;
+const budget = opt.budget || (opt.kbs ? Math.floor(opt.kbs * 1024 / fps) : 0);
+
+// --- packing ----------------------------------------------------------------------------------
+/** closed outlines from a frame's line list (consecutive lines share their ends) */
+function rings(lines) {
+    const out = []; let v = [];
+    for (const l of lines) {
+        if (v.length === 0) v.push([l[0], l[1]]);
+        else if (v[v.length - 1][0] !== l[0] || v[v.length - 1][1] !== l[1]) throw new Error('a line does not continue the outline');
+        if (l[2] === v[0][0] && l[3] === v[0][1]) { if (v.length >= 2) out.push(v); v = []; } else v.push([l[2], l[3]]);
+    }
+    if (v.length) throw new Error('an outline is not closed');
+    return out;
+}
+function packFrame(rs) {
+    const b = [];
+    const w = (x) => b.push((x >> 8) & 255, x & 255);
+    b.push(rs.length);
+    for (const r of rs) {
+        if (r.length < 128) b.push(r.length); else w(r.length | 0x8000);
+        w(r[0][0]); b.push(r[0][1] - RY0);
+        for (let i = 1; i < r.length; i++) {
+            const dx = r[i][0] - r[i - 1][0], dy = r[i][1] - r[i - 1][1];
+            if (dx >= -8 && dx <= 7 && dy >= -8 && dy <= 7) b.push(((dx + 8) << 4) | (dy + 8));
+            else if (Math.abs(dx) <= 127 && Math.abs(dy) <= 127) b.push(0x88, dx & 255, dy & 255);
+            else { b.push(0x88, 0x80); w(dx & 0xffff); w(dy & 0xffff); }
+        }
+    }
+    if (rs.length > 255) throw new Error('more than 255 outlines in a frame');
+    return b;
+}
+/** the decoder (the same one the page uses): VPK1 bytes -> frames of rings */
+function unpack(bytes) {
+    let p = 8;
+    const rw = () => { const v = (bytes[p] << 8) | bytes[p + 1]; p += 2; return v; };
+    const sb = (x) => (x << 24) >> 24, sw = (x) => (x << 16) >> 16;
+    const frames = (bytes[4] << 8) | bytes[5], out = [];
+    for (let f = 0; f < frames; f++) {
+        const len = rw(), end = p + len, nr = bytes[p++], rs = [];
+        for (let r = 0; r < nr; r++) {
+            let n = bytes[p++];
+            if (n & 0x80) n = ((n & 0x7f) << 8) | bytes[p++];
+            let x = rw(), y = bytes[p++] + RY0;
+            const ring = [[x, y]];
+            for (let i = 1; i < n; i++) {
+                const c = bytes[p++];
+                if (c !== 0x88) { x += (c >> 4) - 8; y += (c & 15) - 8; }
+                else if (bytes[p] !== 0x80) { x += sb(bytes[p]); y += sb(bytes[p + 1]); p += 2; }
+                else { p++; x += sw(rw()); y += sw(rw()); }
+                ring.push([x, y]);
+            }
+            rs.push(ring);
+        }
+        if (p !== end) throw new Error('frame ' + f + ': length mismatch');
+        out.push(rs);
+    }
+    return out;
+}
+
+// --- quality: geometric even-odd fill at pixel centres, against the full outline (ref) -------------------
+function raster(polys) {                                    // polys: arrays of [x, y] (closed), plane coords
+    const g = new Uint8Array(320 * ROWS);
+    for (let row = 0; row < ROWS; row++) {
+        const yc = row + RY0 + 0.5, xs = [];
+        for (const r of polys) for (let i = 0; i < r.length; i++) {
+            const [x1, y1] = r[i], [x2, y2] = r[(i + 1) % r.length];
+            if (y1 === y2) continue;
+            if ((yc >= y1 && yc < y2) || (yc >= y2 && yc < y1)) xs.push(x1 + (yc - y1) * (x2 - x1) / (y2 - y1));
+        }
+        xs.sort((a, b) => a - b);
+        for (let i = 0; i + 1 < xs.length; i += 2) {
+            const a = Math.max(0, Math.ceil(xs[i] - 0.5)), b = Math.min(319, Math.ceil(xs[i + 1] - 0.5) - 1);
+            for (let x = a; x <= b; x++) g[row * 320 + x] ^= 1;
+        }
+    }
+    return g;
+}
+function pixelError(rs, ref) {
+    const a = raster(rs), b = raster(ref.map((r) => r.pts));
+    let diff = 0, area = 0;
+    for (let i = 0; i < a.length; i++) { diff += a[i] ^ b[i]; area += b[i]; }
+    return { diff, area };
+}
+
+// --- per frame: the finest version that fits the budget ------------------------------------------------
+const chosen = [], report = [];
+const packed = versions.map((v) => v.frames.map((f) => packFrame(rings(f.lines))));
+for (let f = 0; f < nFrames; f++) {
+    let k = 0;
+    if (budget) { while (k < versions.length - 1 && packed[k][f].length + 2 > budget) k++; }
+    const over = budget && packed[k][f].length + 2 > budget;
+    const rs = rings(versions[k].frames[f].lines);
+    const err = pixelError(rs, versions[0].frames[f].ref);
+    chosen.push(packed[k][f]);
+    report.push({ f, tol: ladder[k], bytes: packed[k][f].length + 2, over, diff: err.diff, area: err.area });
+}
+
+const words = [0x5650, 0x4b31, nFrames, hold];
+const bytes = [];
+for (const w of words) bytes.push((w >> 8) & 255, w & 255);
+for (const fb of chosen) { bytes.push((fb.length >> 8) & 255, fb.length & 255); bytes.push(...fb); }
+const outBytes = Uint8Array.from(bytes);
+writeFileSync(outFile, outBytes);
+
+// round trip: the decoded rings must be exactly the chosen ones
+const back = unpack(outBytes);
+for (let f = 0; f < nFrames; f++) {
+    const k = ladder.indexOf(report[f].tol), want = rings(versions[k < 0 ? 0 : k].frames[f].lines);
+    if (JSON.stringify(back[f]) !== JSON.stringify(want)) throw new Error('round trip failed at frame ' + f);
+}
+
+const sizes = report.map((r) => r.bytes), total = outBytes.length;
+const verts = back.reduce((a, rs) => a + rs.reduce((b, r) => b + r.length, 0), 0);
+const pct = (r) => r.area ? r.diff / r.area * 100 : 0;
+const worst = [...report].sort((a, b) => b.diff - a.diff).slice(0, 5);
+const lines = [
+    'VPK1 ' + outFile + ': ' + nFrames + ' frames @ ' + fps.toFixed(1) + ' fps',
+    'size ' + (total / 1024).toFixed(1) + ' KB, ' + (total / 1024 / (nFrames / fps)).toFixed(1) + ' KB/s, ' + (total / verts).toFixed(2) + ' bytes per vertex',
+    'frame bytes avg ' + (sizes.reduce((a, b) => a + b, 0) / nFrames).toFixed(0) + ', max ' + Math.max(...sizes) + ', min ' + Math.min(...sizes) +
+        (budget ? ' (budget ' + budget + ', over budget: ' + report.filter((r) => r.over).length + ')' : ''),
+    ladder[0] !== null ? 'tolerance used: ' + ladder.map((t) => t + ' px x' + report.filter((r) => r.tol === t).length).join(', ') : '',
+    'pixel error vs the full outline: avg ' + (report.reduce((a, r) => a + r.diff, 0) / nFrames).toFixed(0) + ' px (' +
+        (report.reduce((a, r) => a + pct(r), 0) / nFrames).toFixed(2) + '% of the shape), worst ' + worst[0].diff + ' px (frame ' + worst[0].f + ', tol ' + worst[0].tol + ')',
+    'worst frames: ' + worst.map((r) => r.f + ' (' + r.diff + ' px, tol ' + r.tol + ')').join(', '),
+].filter(Boolean);
+console.log(lines.join('\n'));
+writeFileSync(outFile + '.txt', lines.join('\n') + '\n\nframe tol bytes over pixels_wrong shape_pixels\n' +
+    report.map((r) => [r.f, r.tol, r.bytes, r.over ? 1 : 0, r.diff, r.area].join(' ')).join('\n') + '\n');

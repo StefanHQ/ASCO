@@ -25,3 +25,8 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
   - `ref` = the outline at 0.3 px tolerance (near full detail), so the overlay shows what `--tol` costs.
 - Test page: **Load JSON** loads any of these files from your computer (nothing to commit); the side panel shows its budget (frames, edges per frame, size at 4 B/edge + 2 B/ring + 2 B/frame, KB/s).
 - Footage and its JSON stay out of the repo (third-party clips).
+
+## Packing (VPK1, track 2)
+- `tools/pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S] [--ladder 1,1.5,2,3,4,6]`: packs every outline as small steps from vertex to vertex (1 byte when both steps are in -8..7, else 3). With a budget it traces the footage at the ladder of tolerances and keeps, per frame, the finest one that fits: an even stream where heavy frames give up detail. Writes `out.vpk.txt`: per frame the tolerance, bytes and wrong pixels against the full outline. Checks its own round trip.
+- Format: the comment at the top of `pack.mjs`. Page decoder: `tests/mask-fill/vpk.ts` (test page 8, **Load file** takes .vpk).
+- Frame-to-frame deltas: not yet. Each frame is simplified on its own, so only about 4% of vertices repeat from the previous frame (about 20% within 1 px); it needs a tracer that keeps vertices alive across frames first.
