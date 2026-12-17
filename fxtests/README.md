@@ -58,3 +58,26 @@ still hide between two rays; that one is accepted.
   flips the rounding on some columns. Harmless, and it goes away in fixed point.
 - Cost, % of the 313-line frame: clear 5.8, lines about 3, fill about 10; 19.1 average, 23.0 worst.
 - Per frame (JS only, no asm twin yet): 27-52 rays, 130-185 grid steps, 4-12 cell lookups, about 5 spans, 6 edges.
+
+### Dither (2026-12-17)
+
+Three greys everywhere, made to look like many. Colours: #333, #777, #BBB, plus black for the border.
+
+- **Walls: vertical lines.** Only one scan line is stored and repeated down the screen, so a per-column
+  mix is the only dither possible there, and it is free: the pattern repeats every 16 px, so one word per
+  bitplane holds it and a span is drawn by writing that word across its words (asm: `move.w d0,(a0)+`
+  with a mask at each end). Ordered (Bayer) spacing. Period 4 / 8 / 16 px give 9 / 17 / 33 levels, picked
+  in the page.
+- **Floor and ceiling: horizontal lines.** That bitplane holds one bit, so a row of them can only be one
+  colour: the copper writes COLOR09 going down. Their shade depends only on the row
+  (z = K / rows from the horizon, then a fog curve, `FOG` in `dither.ts`), so the list is **static** -
+  built once per period, never touched again. Darkest at the horizon, lightest at the top and bottom edges.
+- The two dither directions are what separate wall from floor when their shades meet.
+- **Wall shade = angle to the camera** (facing the camera lightest, edge on darkest), one level per wall.
+
+**Cost:** nothing on the blitter or the CPU (the line planes are the same 80 bytes a frame). The whole
+copper list, display and gradient together, is 182 instructions: about **0.64% of a frame**, estimated from
+the measured 0.35% per 100 instructions, and it is written once, not per frame.
+
+**Verify (24 poses x 3 ray spacings):** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level
+columns. Blitter 19.1% average, 23.0% worst - unchanged by the dither.

@@ -22,6 +22,9 @@
   <select id="rays" title="Distance between the sparse rays, in columns. Where neighbours differ the exact column is found by bisection">
     <option value="8">rays 8</option><option value="16" selected>rays 16</option><option value="32">rays 32</option>
   </select>
+  <select id="period" title="Dither period in pixels: how many columns the repeating pattern spans. Shorter blends better, longer gives more shades">
+    <option value="4">dither 4 px (9 shades)</option><option value="8" selected>dither 8 px (17 shades)</option><option value="16">dither 16 px (33 shades)</option>
+  </select>
   <button id="verify" title="Walk 24 fixed poses at each ray distance: hardware vs model, sparse result vs a 320-ray ground truth, cost in % of the frame">Verify</button>
   <span id="status" title="Blitter cost in % of the frame (CPU-fed list), work counts, late frames">-</span>
   <span id="log">loading</span>

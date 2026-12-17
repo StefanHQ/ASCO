@@ -7,15 +7,16 @@
  * Rays are cast every few columns; where neighbouring rays hit different wall
  * planes the column of the change is found exactly by bisection. A flat wall
  * plane has a straight top edge on the screen (1/z is linear in x), so one
- * span = columns x0..x1 of one plane, a grey and the two ends of its top edge.
+ * span = columns x0..x1 of one plane, a shade level and the two ends of its top edge.
+ * The level becomes a vertical dither pattern in dither.ts; one level per wall, as now.
  */
+
+import { colourAt, type Period } from './dither';
 
 export const W = 320;                       // screen columns
 export const HALF = 90;                     // rows above the horizon (the mask stores these)
 export const FOCAL = 160;                   // px: 90 degrees field of view
 export const K = 80;                        // wall half height (0.5 cell) x focal: top edge y = HALF - K / z
-export const LIGHT_MIN = 0.80;              // shade: |cos| between the wall normal and the view direction
-export const DARK_MAX = 0.60;               //   >= LIGHT_MIN light (3), < DARK_MAX dark (1), else mid (2)
 export const RADIUS = 0.25;                 // the camera stays this far (cells) from a wall
 
 export const MAP_TEXT = [
@@ -121,14 +122,15 @@ export function faceUnbroken(h: Hit, cell: number, st: Stats): boolean {
 export interface Span {
     x0: number; x1: number;                 // columns, inclusive
     key: number; side: 0 | 1; plane: number;
-    shade: number;                          // 1 dark, 2 mid, 3 light
+    level: number;                          // shade level, 0 (darkest) .. 2 * period (lightest)
     ya: number; yb: number;                 // the top edge (rows above the horizon, real) at the centre of x0 and of x1
 }
 
-/** The shade of a wall plane: its normal against the view direction. */
-export function shadeOf(cam: Cam, side: 0 | 1): number {
-    const c = Math.abs(side === 0 ? cam.fx : cam.fy);
-    return c >= LIGHT_MIN ? 3 : c < DARK_MAX ? 1 : 2;
+/** The shade level of a wall plane: its normal against the view direction. Straight at the camera is
+ *  the lightest, edge on is the darkest. Two planes at 45 degrees to the camera do get the same level:
+ *  that is what "relative to the camera" means. */
+export function levelOf(cam: Cam, side: 0 | 1, period: Period): number {
+    return Math.round(Math.abs(side === 0 ? cam.fx : cam.fy) * 2 * period);
 }
 
 /** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
@@ -139,7 +141,7 @@ export function topEdge(cam: Cam, side: 0 | 1, plane: number, x: number): number
 }
 
 /** Sparse rays every `spacing` columns, then bisection where neighbours hit different planes. */
-export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
+export function buildSpans(cam: Cam, spacing: number, st: Stats, period: Period = 8): Span[] {
     const xs: number[] = [];
     for (let x = 0; x < W; x += spacing) xs.push(x);
     if (xs[xs.length - 1] !== W - 1) xs.push(W - 1);
@@ -158,16 +160,24 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
     return starts.map((s, i) => {
         const x0 = s.x, x1 = (i + 1 < starts.length ? starts[i + 1].x : W) - 1;
         return {
-            x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane, shade: shadeOf(cam, s.hit.side),
+            x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane, level: levelOf(cam, s.hit.side, period),
             ya: topEdge(cam, s.hit.side, s.hit.plane, x0), yb: topEdge(cam, s.hit.side, s.hit.plane, x1),
         };
     });
 }
 
-/** The grey of every column from a span list (0 = nothing: a black hole). */
-export function shadeColumns(spans: Span[]): Uint8Array {
+/** The shade level of every column from a span list. */
+export function levelColumns(spans: Span[]): Uint8Array {
     const out = new Uint8Array(W);
-    for (const s of spans) out.fill(s.shade, s.x0, s.x1 + 1);
+    for (const s of spans) out.fill(s.level, s.x0, s.x1 + 1);
+    return out;
+}
+
+/** The colour index (1..3) of every column: the level turned into its vertical dither pattern.
+ *  0 would be the background showing through, which never happens inside a span. */
+export function wallColours(spans: Span[], period: Period): Uint8Array {
+    const out = new Uint8Array(W);
+    for (const s of spans) for (let x = s.x0; x <= s.x1; x++) out[x] = colourAt(s.level, x, period);
     return out;
 }
 
@@ -184,27 +194,28 @@ export function ceilingColumns(spans: Span[]): Uint8Array {
     return out;
 }
 
-export interface Truth { key: Int32Array; shade: Uint8Array; ceil: Uint8Array; }
+export interface Truth { key: Int32Array; level: Uint8Array; ceil: Uint8Array; }
 
 /** The ground truth: one ray for every column, each with its own distance. */
-export function truth(cam: Cam): Truth {
+export function truth(cam: Cam, period: Period = 8): Truth {
     const st = newStats();
-    const key = new Int32Array(W), shade = new Uint8Array(W), ceil = new Uint8Array(W);
+    const key = new Int32Array(W), level = new Uint8Array(W), ceil = new Uint8Array(W);
     for (let x = 0; x < W; x++) {
         const h = cast(cam, x, st);
         key[x] = h.key;
-        shade[x] = shadeOf(cam, h.side);
+        level[x] = levelOf(cam, h.side, period);
         ceil[x] = Math.min(HALF, Math.max(0, Math.round(HALF - K / h.z)));
     }
-    return { key, shade, ceil };
+    return { key, level, ceil };
 }
 
-/** Colour class per pixel of the 320 x 180 picture: 1-3 wall greys, 4 = open space (floor, ceiling), 0 = black. */
-export function composite(shade: Uint8Array, mask: (x: number, y: number) => boolean): Uint8Array {
+/** Colour index per pixel of the 320 x 180 picture (0 black, 1-3 the three greys): the walls' vertical
+ *  dither where the mask is clear, the floor and ceiling's horizontal dither where it is set. */
+export function composite(wallCol: Uint8Array, floorCol: Uint8Array, mask: (x: number, y: number) => boolean): Uint8Array {
     const out = new Uint8Array(W * 2 * HALF);
     for (let y = 0; y < 2 * HALF; y++) {
         const my = y < HALF ? y : 2 * HALF - 1 - y;
-        for (let x = 0; x < W; x++) out[y * W + x] = mask(x, my) ? 4 : shade[x];
+        for (let x = 0; x < W; x++) out[y * W + x] = mask(x, my) ? floorCol[my] : wallCol[x];
     }
     return out;
 }

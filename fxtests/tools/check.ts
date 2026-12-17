@@ -6,7 +6,7 @@
  * `tune` tries the line shifts of mask90.SHIFT and prints the best.
  */
 import {
-    MAP_TEXT, MAP_W, MAP_H, camOf, buildSpans, shadeColumns, truth, testPoses, newStats, W, HALF,
+    MAP_TEXT, MAP_W, MAP_H, camOf, buildSpans, levelColumns, truth, testPoses, newStats, W, HALF,
 } from '../../tests/maze-live/maze';
 import { edgePlans, modelMask, truthMask, diffCount, SHIFT, type Shift } from '../../tests/maze-live/mask90';
 
@@ -24,9 +24,9 @@ function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
         const st = newStats();
         const sp = buildSpans(cam, spacing, st);
         const t = truth(cam);
-        const sh = shadeColumns(sp);
+        const lv = levelColumns(sp);
         let bc = 0;
-        for (let x = 0; x < W; x++) if (sh[x] !== t.shade[x]) bc++;
+        for (let x = 0; x < W; x++) if (lv[x] !== t.level[x]) bc++;
         const plans = edgePlans(sp, shift);
         const { mask, clashes: cl } = modelMask(plans);
         const d = diffCount(mask, truthMask(t.ceil));
