@@ -218,8 +218,8 @@ vp_entry:   move.w  #$2700,sr
             move.w  #$06c1,DIWSTOP(a6)      ; line $2c + 218 ($106)
             move.w  #$0038,DDFSTRT(a6)
             move.w  #$00d0,DDFSTOP(a6)
-            move.w  #$0012,COLOR00(a6)
-            move.w  #$0fb5,COLOR01(a6)
+            move.w  #$0666,COLOR00(a6)       ; background grey
+            move.w  #$0000,COLOR01(a6)       ; the mask black
             move.l  #-1,BLTAFWM(a6)         ; first and last word masks
             move.l  #$fffffffe,cop_var
             lea     cop(pc),a0
