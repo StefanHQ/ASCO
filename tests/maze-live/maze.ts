@@ -11,12 +11,13 @@
  * The level becomes a vertical dither pattern in dither.ts; one level per wall, as now.
  */
 
-import { colourAt, type Period } from './dither';
+import { colourAt, fogNorm, type Period } from './dither';
 
 export const W = 320;                       // screen columns
 export const HALF = 90;                     // rows above the horizon (the mask stores these)
-export const FOCAL = 160;                   // px: 90 degrees field of view
-export const K = 80;                        // wall half height (0.5 cell) x focal: top edge y = HALF - K / z
+export const FOCAL = 228;                   // px: 2 * atan(160 / 228) = 70.1 degrees field of view
+export const K = FOCAL / 2;                 // wall half height (0.5 cell) x focal: top edge y = HALF - K / z
+export const AMBIENT = 0.15;                // how lit a wall is that faces fully edge on, before fog
 export const RADIUS = 0.25;                 // the camera stays this far (cells) from a wall
 
 export const MAP_TEXT = [
@@ -122,15 +123,31 @@ export function faceUnbroken(h: Hit, cell: number, st: Stats): boolean {
 export interface Span {
     x0: number; x1: number;                 // columns, inclusive
     key: number; side: 0 | 1; plane: number;
-    level: number;                          // shade level, 0 (darkest) .. 2 * period (lightest)
     ya: number; yb: number;                 // the top edge (rows above the horizon, real) at the centre of x0 and of x1
 }
 
-/** The shade level of a wall plane: its normal against the view direction. Straight at the camera is
- *  the lightest, edge on is the darkest. Two planes at 45 degrees to the camera do get the same level:
- *  that is what "relative to the camera" means. */
-export function levelOf(cam: Cam, side: 0 | 1, period: Period): number {
-    return Math.round(Math.abs(side === 0 ? cam.fx : cam.fy) * 2 * period);
+/** A run of columns that share one shade level. Fog varies along a wall, so one span becomes several
+ *  runs. Runs feed the two line planes only - the mask and its edges come from the spans, unchanged,
+ *  so splitting for fog costs nothing on the blitter. */
+export interface Run { x0: number; x1: number; level: number; }
+
+/** How lit a wall plane is by its angle alone, 0..1: straight at the camera is 1, edge on is AMBIENT.
+ *  Constant along a plane. Two planes at 45 degrees to the camera get the same value: that is what
+ *  "relative to the camera" means. Depth fog, which is not constant along a plane, multiplies it. */
+export function angleFactor(cam: Cam, side: 0 | 1): number {
+    return AMBIENT + (1 - AMBIENT) * Math.abs(side === 0 ? cam.fx : cam.fy);
+}
+
+/** 1 / z of a wall plane in column x. Linear in x along one flat plane, which is what lets a span's
+ *  fog be stepped with an add per column instead of a divide. */
+export function invZ(cam: Cam, side: 0 | 1, plane: number, x: number): number {
+    const u = uOf(x);
+    return side === 0 ? (cam.fx + u * cam.rx) / (plane - cam.px) : (cam.fy + u * cam.ry) / (plane - cam.py);
+}
+
+/** The shade level of one wall column: its angle times the depth fog. */
+export function levelAt(cam: Cam, side: 0 | 1, z: number, period: Period): number {
+    return Math.round(2 * period * angleFactor(cam, side) * fogNorm(z, K, HALF));
 }
 
 /** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
@@ -141,7 +158,7 @@ export function topEdge(cam: Cam, side: 0 | 1, plane: number, x: number): number
 }
 
 /** Sparse rays every `spacing` columns, then bisection where neighbours hit different planes. */
-export function buildSpans(cam: Cam, spacing: number, st: Stats, period: Period = 8): Span[] {
+export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
     const xs: number[] = [];
     for (let x = 0; x < W; x += spacing) xs.push(x);
     if (xs[xs.length - 1] !== W - 1) xs.push(W - 1);
@@ -160,24 +177,44 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats, period: Period 
     return starts.map((s, i) => {
         const x0 = s.x, x1 = (i + 1 < starts.length ? starts[i + 1].x : W) - 1;
         return {
-            x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane, level: levelOf(cam, s.hit.side, period),
+            x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane,
             ya: topEdge(cam, s.hit.side, s.hit.plane, x0), yb: topEdge(cam, s.hit.side, s.hit.plane, x1),
         };
     });
 }
 
-/** The shade level of every column from a span list. */
-export function levelColumns(spans: Span[]): Uint8Array {
+/** Cuts every span into runs of one shade level. 1 / z steps by a constant along a flat plane, so a
+ *  68000 would walk this with one add and one fog-table lookup a column, no divides. */
+export function shadeRuns(cam: Cam, spans: Span[], period: Period): Run[] {
+    const out: Run[] = [];
+    for (const s of spans) {
+        const u0 = invZ(cam, s.side, s.plane, s.x0), u1 = invZ(cam, s.side, s.plane, s.x1);
+        const du = s.x1 === s.x0 ? 0 : (u1 - u0) / (s.x1 - s.x0);
+        let u = u0, start = s.x0, lvl = -1;
+        for (let x = s.x0; x <= s.x1; x++, u += du) {
+            const l = levelAt(cam, s.side, u > 1e-6 ? 1 / u : 1e6, period);
+            if (l !== lvl) {
+                if (lvl >= 0) out.push({ x0: start, x1: x - 1, level: lvl });
+                start = x; lvl = l;
+            }
+        }
+        out.push({ x0: start, x1: s.x1, level: lvl });
+    }
+    return out;
+}
+
+/** The shade level of every column. */
+export function levelColumns(runs: Run[]): Uint8Array {
     const out = new Uint8Array(W);
-    for (const s of spans) out.fill(s.level, s.x0, s.x1 + 1);
+    for (const r of runs) out.fill(r.level, r.x0, r.x1 + 1);
     return out;
 }
 
 /** The colour index (1..3) of every column: the level turned into its vertical dither pattern.
- *  0 would be the background showing through, which never happens inside a span. */
-export function wallColours(spans: Span[], period: Period): Uint8Array {
+ *  0 would be the background showing through, which never happens inside a run. */
+export function wallColours(runs: Run[], period: Period): Uint8Array {
     const out = new Uint8Array(W);
-    for (const s of spans) for (let x = s.x0; x <= s.x1; x++) out[x] = colourAt(s.level, x, period);
+    for (const r of runs) for (let x = r.x0; x <= r.x1; x++) out[x] = colourAt(r.level, x, period);
     return out;
 }
 
@@ -203,7 +240,7 @@ export function truth(cam: Cam, period: Period = 8): Truth {
     for (let x = 0; x < W; x++) {
         const h = cast(cam, x, st);
         key[x] = h.key;
-        level[x] = levelOf(cam, h.side, period);
+        level[x] = levelAt(cam, h.side, h.z, period);
         ceil[x] = Math.min(HALF, Math.max(0, Math.round(HALF - K / h.z)));
     }
     return { key, level, ceil };

@@ -11,8 +11,8 @@
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
 import {
-    W, HALF, K, START, camOf, walk, buildSpans, levelColumns, wallColours, truth, composite, testPoses, newStats,
-    type Pose, type Span, type Stats,
+    W, HALF, K, START, camOf, walk, buildSpans, shadeRuns, levelColumns, wallColours, truth, composite,
+    testPoses, newStats, type Pose, type Span, type Run, type Stats,
 } from './maze-live/maze';
 import {
     COLOURS as GREYS, CLASS_R, colourAt, floorColours, patternTable, levelsOf, type Period,
@@ -48,7 +48,7 @@ let pending: Period | null = null;                       // a period picked in t
 const keys = new Set<string>();
 
 // --- one frame -----------------------------------------------------------------------------
-interface Frame { pose: Pose; spans: Span[]; plans: RowPlan[]; stats: Stats; draw: number; spacing: number; period: Period; }
+interface Frame { pose: Pose; spans: Span[]; runs: Run[]; plans: RowPlan[]; stats: Stats; draw: number; spacing: number; period: Period; }
 let last: Frame | null = null;
 
 // the floor / ceiling colour of each ceiling row, and the two copper lists: all static, built once per
@@ -81,20 +81,19 @@ function copperList(buf: number): number[] {
     return c.end().words;
 }
 
-/** The two 40-byte line planes of a span list. Each span's level is a 16-pixel pattern of colour
- *  indices, locked to column 0: plane 1 carries bit 0 of the index, plane 3 bit 1.
- *  In asm this is `move.w` of the pattern word across the span's words, with a mask at each end. */
-function linePlanes(spans: Span[], period: Period): [Uint8Array, Uint8Array] {
+/** The two 40-byte line planes of a run list. Each run's level is a 16-pixel pattern of colour indices,
+ *  locked to column 0: plane 1 carries bit 0 of the index, plane 3 bit 1.
+ *  In asm this is `move.w` of the pattern word across the run's words, with a mask at each end. */
+function linePlanes(runs: Run[]): [Uint8Array, Uint8Array] {
     const p1 = new Uint8Array(ROW), p3 = new Uint8Array(ROW);
-    for (const s of spans) {
-        const [w1, w3] = patterns[s.level];
-        for (let x = s.x0; x <= s.x1; x++) {
+    for (const r of runs) {
+        const [w1, w3] = patterns[r.level];
+        for (let x = r.x0; x <= r.x1; x++) {
             const bit = 0x80 >> (x & 7), sh = 15 - (x & 15);
             if ((w1 >>> sh) & 1) p1[x >> 3] |= bit;
             if ((w3 >>> sh) & 1) p3[x >> 3] |= bit;
         }
     }
-    void period;
     return [p1, p3];
 }
 
@@ -113,9 +112,11 @@ function rebuild(E: VAmigaHook, period: Period): void {
 
 function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     const stats = newStats();
-    const spans = buildSpans(camOf(p), spacing, stats, ui.period);
+    const cam = camOf(p);
+    const spans = buildSpans(cam, spacing, stats);
+    const runs = shadeRuns(cam, spans, ui.period);
     const plans = edgePlans(spans);
-    const [p1, p3] = linePlanes(spans, ui.period);
+    const [p1, p3] = linePlanes(runs);
     E.writeBytes(linePlane1(S.draw), p1);
     E.writeBytes(linePlane3(S.draw), p3);
     E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlits(plans, maskPlane(S.draw), ui.parts)));
@@ -124,7 +125,7 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     E.pokeReg(REG.COP1LCH, COP[S.done] >>> 16);
     E.pokeReg(REG.COP1LCL, COP[S.done] & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
-    const f: Frame = { pose: p, spans, plans, stats, draw: S.draw, spacing, period: ui.period };
+    const f: Frame = { pose: p, spans, runs, plans, stats, draw: S.draw, spacing, period: ui.period };
     [S.draw, S.done] = [S.done, S.draw];
     return f;
 }
@@ -169,7 +170,7 @@ const countDiff = (a: Uint8Array, b: Uint8Array): number => { let n = 0; for (le
 // --- Verify -------------------------------------------------------------------------------------------
 const HOLD = 4;                                             // frames per pose: the picture lags the data by 2
 interface Row {
-    spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; edges: number;
+    spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number;
     cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number;
 }
 interface VerifyTask { poses: Pose[]; spacings: number[]; si: number; pi: number; held: number; rows: Row[]; }
@@ -178,18 +179,18 @@ let task: VerifyTask | null = null;
 function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Row {
     const cam = camOf(f.pose);
     const t = truth(cam, f.period);
-    const levels = levelColumns(f.spans);
+    const levels = levelColumns(f.runs);
     const { mask, clashes } = modelMask(f.plans);
     const tm = truthMask(t.ceil);
     let cols = 0;
     for (let x = 0; x < W; x++) if (levels[x] !== t.level[x]) cols++;
     const wantCol = new Uint8Array(W);
     for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.period);
-    const mine = composite(wallColours(f.spans, f.period), floorCol, maskAt(mask));
+    const mine = composite(wallColours(f.runs, f.period), floorCol, maskAt(mask));
     const want = composite(wantCol, floorCol, maskAt(tm));
     return {
         spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps, cells: f.stats.cells,
-        spans: f.spans.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
+        spans: f.spans.length, runs: f.runs.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
         hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw)), mask), picPx: countDiff(pic(), mine), clashes,
     };
 }
@@ -205,7 +206,7 @@ function finishVerify(t: VerifyTask): void {
         'dither period ' + ui.period + ' px, ' + levelsOf(ui.period) + ' shade levels from 3 colours',
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.', ''];
-    out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | edges | late');
+    out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | runs | edges | late');
     const rows2: string[] = [];
     for (const sp of t.spacings) {
         const r = t.rows.filter((x) => x.spacing === sp), n = r.length;
@@ -213,7 +214,7 @@ function finishVerify(t: VerifyTask): void {
         const mx = (k: keyof Row): number => Math.max(...r.map((x) => x[k] as number));
         out.push(String(sp).padStart(4) + ' | ' + (avg('cost').toFixed(1) + ' / ' + mx('cost').toFixed(1)).padStart(14) + ' | ' +
             avg('rays').toFixed(0).padStart(4) + ' | ' + avg('steps').toFixed(0).padStart(10) + ' | ' + (avg('cells').toFixed(1) + ' / ' + mx('cells')).padStart(11) + ' | ' + avg('spans').toFixed(1).padStart(5) + ' | ' +
-            avg('edges').toFixed(1).padStart(5) + ' | ' + r.filter((x) => x.late).length);
+            (avg('runs').toFixed(1) + '/' + mx('runs')).padStart(8) + ' | ' + avg('edges').toFixed(1).padStart(5) + ' | ' + r.filter((x) => x.late).length);
         rows2.push(String(sp).padStart(4) + ' | ' + (avg('cols').toFixed(2) + ' / ' + mx('cols')).padStart(15) + ' | ' +
             (avg('maskPx').toFixed(1) + ' / ' + mx('maskPx')).padStart(17) + ' | ' + (avg('compPx').toFixed(1) + ' / ' + mx('compPx')).padStart(19) + ' | ' +
             String(mx('hwPx')).padStart(5) + ' | ' + String(mx('picPx')).padStart(6) + ' | ' + String(mx('clashes')).padStart(6));
