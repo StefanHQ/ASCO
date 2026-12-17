@@ -1,9 +1,13 @@
 import sys, time, json
 from playwright.sync_api import sync_playwright
 
+# maskrun.py verify|sweep [shot.png] [timeout_s]
+# maskrun.py tiles file.tvq|file.json|file.vpk [shot.png]: plays the file in both feeder modes and prints cost samples;
+#   a tile stream is also checked: the shown plane against the player's model
 task = sys.argv[1] if len(sys.argv) > 1 else 'verify'
-shot = sys.argv[2] if len(sys.argv) > 2 else None
-timeout_s = int(sys.argv[3]) if len(sys.argv) > 3 else 120
+tvq = sys.argv[2] if task == 'tiles' else None
+shot = sys.argv[3 if task == 'tiles' else 2] if len(sys.argv) > (3 if task == 'tiles' else 2) else None
+timeout_s = int(sys.argv[3]) if task != 'tiles' and len(sys.argv) > 3 else 120
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', headless=True,
@@ -28,6 +32,24 @@ with sync_playwright() as p:
                 break
             time.sleep(1)
         print(pg.inner_text('#out'))
+    if task == 'tiles':
+        pg.set_input_files('#load', tvq)
+        time.sleep(2)
+        print(pg.inner_text('#out'))
+        for mode in ('copper', 'cpu'):
+            pg.select_option('#mode', mode)
+            time.sleep(2)
+            res = []
+            for k in range(6 if tvq.endswith('.tvq') else 0):
+                pg.evaluate('window.maskTest.tileCheck()')
+                time.sleep(1.5)
+                res.append(pg.evaluate('window.maskTest.tileResult()'))
+            costs = []
+            for k in range(5):
+                time.sleep(0.7)
+                costs.append(pg.inner_text('#cost'))
+            print(mode, 'check:', ' | '.join(res))
+            print(mode, 'cost samples:', *costs, sep='\n  ')
     if shot:
         pg.screenshot(path=shot)
     print('cost:', pg.inner_text('#cost'))

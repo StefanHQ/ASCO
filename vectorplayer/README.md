@@ -48,6 +48,24 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - Chevron GIF, tol 1 (more static): delta estimate 79% of VPK1 (track 2 and 4).
 - So far: deltas do not pay on fast motion (about half the vertices are new every frame); `--keep 1` buys 5x more steady vertices for +0.4% size.
 
+- Frame-to-frame deltas: not yet. Each frame is simplified on its own, so only about 4% of vertices repeat from the previous frame (about 20% within 1 px); it needs a tracer that keeps vertices alive across frames first.
+## Tiles (TVQ1, the C64 "Bad Apple 64" route)
+- `tools/tilevq.mjs <video|gif|folder|frames.json> out.tvq [--tile 16|8] [--book 256] [--chunk 128]`: cuts the full outline of every frame (the `ref` of a mask2lines file) into 16x16 or 8x8 tiles, builds a codebook of K tiles per chunk of frames (binary k-means), and per frame stores a changed-tile bitmap and the codebook index of each changed tile. Writes `out.tvq.txt` (per frame: changed tiles, bytes, wrong pixels). Checks its own round trip. Format: the comment at the top of the tool.
+- Test page 8 plays it (**Load file** takes .tvq), god mode: all codebooks in chip RAM, and per frame one blit per tile that differs between the back plane and the frame (16x16: A to D copy, 3 register writes a tile; 8x8: cookie cut with a constant byte mask in BLTADAT and B shifted 8 for odd columns, 4 writes). No clear, no lines, no fill. `tools/maskrun.py tiles file.tvq` checks the picture against the player's model (MATCH for 16x16 and 8x8, both feeders) and prints cost samples.
+- Dancers (420 frames), against the full outline, cost on page 8 (copper feeds the blitter, % of a 50 Hz frame):
+
+| | size | KB/s | wrong pixels | drawing |
+|---|---|---|---|---|
+| vectors VPK1 tol 1 | 123.7 KB | 7.4 | 1.52% | 39-53% (lines + clear + fill) |
+| vectors VPK1 tol 2 | 95.5 KB | 5.7 | 2.59% | 37-46% |
+| tiles 16x16, 256, one codebook | 52.5 KB | 3.1 | 4.54% | 3.5-8% (54-98 tiles) |
+| tiles 16x16, 1024, one codebook | 113.0 KB | 6.7 | 3.37% | |
+| tiles 8x8, 256, one codebook | 136.8 KB | 8.1 | 1.67% | 16-26% (199-301 tiles) |
+| tiles 8x8, 1024, one codebook | 233.1 KB | 13.9 | 1.06% | |
+
+- A codebook per 128 frames instead of one for the whole clip: 16x16/256 76.6 KB, 4.39%; 8x8/256 143 KB, 1.65%. The 8x8 change bitmap alone is 120 bytes a frame (50 KB); K = 1024 indices take 2 bytes (10 would do).
+- The CPU-fed numbers on page 8 go through the host's generic register list and are 2-3x the copper ones; an asm tile player would be the real comparison with vplay.
+
 ## asm player (track 1)
 - `asm/vplay.s` -> `prebuilt/vplay.bin`: the 68000 player. Test page **11-vector-asm** loads it and a VPL1 stream (made from the JSON by `tests/mask-fill/vpl.ts`) into chip RAM and hands the machine over; JS then only reads counters.
 - Per frame: blitter clear, prepass (edges into blitter / CPU lists), CPU dots (1-row edges) and CPU edges (y-major, up to N rows), blitter lines (one pixel per row, XOR), blitter fill. Pixel-exact with the god-mode model (Verify, and `vp_headless.py check` while playing).
