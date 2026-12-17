@@ -14,9 +14,9 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 W, H = 320, 180
-GREY = {0: (0, 0, 0), 1: (153, 153, 153), 2: (187, 187, 187), 3: (221, 221, 221), 4: (255, 255, 255)}
+GREY = {0: (0, 0, 0), 1: (0x33, 0x33, 0x33), 2: (0x77, 0x77, 0x77), 3: (0xBB, 0xBB, 0xBB)}
 prefix = sys.argv[1] if len(sys.argv) > 1 else 'maze-live'
-POSES = [(2.2, 1.47, 0.0), (5.5, 1.5, 0.35), (7.5, 7.5, 5.5), (10.55, 4.7, 4.27)]
+POSES = [(2.2, 1.47, 0.0), (11.47, 7.47, 2.88), (7.5, 7.5, 5.5), (3.5, 1.47, 0.785)]
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path='/usr/bin/google-chrome', headless=True,
