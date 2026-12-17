@@ -38,9 +38,11 @@ INTREQR     equ     $01e
 BLTCON0     equ     $040
 BLTAFWM     equ     $044
 BLTCPTH     equ     $048
+BLTCPTL     equ     $04a
 BLTAPTH     equ     $050
 BLTAPTL     equ     $052
 BLTDPTH     equ     $054
+BLTDPTL     equ     $056
 BLTSIZE     equ     $058
 BLTCMOD     equ     $060
 BLTBMOD     equ     $062
@@ -76,7 +78,7 @@ SLOTBYTES   equ     40*180
 ROWS        equ     180
 BLTFULL     equ     (ROWS<<6)!20    ; BLTSIZE of a whole slot: 180 rows x 20 words
 VCTL        equ     $064000         ; control block shared with JS
-BLITLIST    equ     $06a000         ; per frame: blitter lines, 16 bytes each
+BLITLIST    equ     $06a000         ; per frame: blitter lines, 14 bytes each
 CPULIST     equ     $070000         ; per frame: CPU edges, 14 bytes each
 DOTLIST     equ     $074000         ; per frame: dots, 4 bytes each
 RTAB        equ     $075800         ; per row y (4 bytes): y * 40, 65536 / (2 y) + 1 (for the steps of flat lines)
@@ -280,7 +282,16 @@ start:      clr.w   VC_PLAYING(a5)
             move.l  #SLOTBASE,d1
             subq.w  #1,d0
             move.w  d0,VC_SSLOT(a5)         ; the screen "shows" the last slot before the first frame
-.s3:        move.l  d1,(a0)+
+.s3:        move.l  d1,d2                   ; no slot crosses a 64 KB page: the line
+            add.l   #SLOTBYTES-1,d2         ; pointers' high words stay put for a frame
+            swap    d2
+            move.l  d1,d3
+            swap    d3
+            cmp.w   d3,d2
+            beq.s   .s5
+            clr.w   d1
+            add.l   #$10000,d1
+.s5:        move.l  d1,(a0)+
             add.l   #SLOTBYTES,d1
             dbf     d0,.s3
             clr.w   VC_RSLOT(a5)
@@ -490,11 +501,12 @@ render_core:
 
 ; ---------------------------------------------------------------------------
 ; prepass: classifies every edge of the frame at a4 and writes the lists.
-;   blitter line (16 bytes): BLTCON0:BLTCON1, BLTBMOD:BLTAMOD, BLTCPT/DPT, BLTSIZE, BLTAPTL
+;   blitter line (14 bytes): BLTCON0:BLTCON1, BLTBMOD:BLTAMOD, pointer low word, BLTSIZE, BLTAPTL
 ;   CPU edge (14 bytes):     byte offset, mask, rows - 1, 2|dx|, 2dy, dx
 ;   dot (4 bytes):           byte offset, mask
 ; Vertices are read as longs (x:y). An edge covers its rows y1 .. y2 - 1 (top
 ; to bottom; a shared vertex row is drawn once, a peak twice, which cancels).
+; The code is laid out so the common paths fall through or branch short.
 ; In: a3 = slot. Uses all registers; a5/a6 are restored.
 ; ---------------------------------------------------------------------------
 prepass:    movem.l a5-a6,-(sp)
@@ -511,45 +523,70 @@ prepass:    movem.l a5-a6,-(sp)
             move.l  (a4)+,d0                ; previous vertex = the first
             move.l  d0,-(sp)                ; kept for the closing edge
             subq.w  #2,d6                   ; dbf count of the edges between listed vertices
-.edge:      move.l  (a4)+,d2                ; this vertex
-.body:      move.w  d2,d5
-            sub.w   d0,d5                   ; dy
-            beq     .skip                   ; horizontal: adds nothing to a fill
-            bmi.s   .up
-            move.l  d0,d1                   ; top = previous vertex
-            move.l  d2,d4
-            sub.l   d0,d4                   ; high word: dx
-            bra.s   .have
-.up:        neg.w   d5
-            move.l  d2,d1                   ; top = this vertex
+            bra.s   .edge
+
+.cpu:       cmp.w   #1,d5                   ; short edge: one row = a dot
+            bne     .cedge
+            move.l  4(a5,d1.w),d1           ; mask : byte offset of x
+            add.w   d1,d3
+            swap    d1
+            move.w  d3,(a6)+
+            move.w  d1,(a6)+
+.skip:      move.l  d2,d0                   ; this vertex is the next edge's start
+            dbf     d6,.edge
+            tst.l   d6
+            bmi     .rdone                  ; the closing edge is done too
+            move.l  (sp)+,d2                ; closing edge, back to the first vertex
+            move.l  #$80000000,d6           ; one more body, then out (dbf leaves the high word)
+            bra.s   .body
+.up:        neg.w   d5                      ; going up: top = this vertex
             move.l  d0,d4
             sub.l   d2,d4
-.have:      swap    d4                      ; dx (to the bottom end)
-            move.w  d1,d3
+            swap    d4                      ; dx (to the bottom end)
+            move.w  d2,d3
             add.w   d3,d3
             add.w   d3,d3
             move.w  (a2,d3.w),d3            ; top y * 40
+            move.l  d2,d1
             swap    d1
             lsl.w   #3,d1                   ; top x * 8: XTAB index
+            bra.s   .cls
+.edge:      move.l  (a4)+,d2                ; this vertex
+.body:      move.w  d2,d5
+            sub.w   d0,d5                   ; dy
+            beq.s   .skip                   ; horizontal: adds nothing to a fill
+            bmi.s   .up
+            move.l  d2,d4                   ; going down: top = previous vertex
+            sub.l   d0,d4
+            swap    d4
+            move.w  d0,d3
+            add.w   d3,d3
+            add.w   d3,d3
+            move.w  (a2,d3.w),d3
+            move.l  d0,d1
+            swap    d1
+            lsl.w   #3,d1
 cpumaxp     equ     *                       ; (an equ keeps the local label scope)
-            cmp.w   #$7fff,d5               ; patched: dy <= CPUMAX goes to the CPU
-            bls     .cpu
+.cls:       cmp.w   #$7fff,d5               ; patched: dy <= CPUMAX goes to the CPU
+            bls.s   .cpu
 
 .blit:      move.l  (a5,d1.w),d7            ; BLTCON0 : word offset of x
             add.w   d7,d3                   ; word offset of the top pixel
+            add.w   a3,d3                   ; + the slot: the pointer's low word
             tst.w   d4
             bmi.s   .bl
             cmp.w   d5,d4
             bhs.s   .bxr
             move.w  #$0003,d7               ; y-major, right (BLTCON1: SING, LINE)
-            bra.s   .bym
+            move.w  d5,d1                   ; steps = dy; major = dy (d5), minor = |dx| (d4)
+            bra.s   .bset
 .bxr:       move.w  #$0013,d7               ; x-major, right
             bra.s   .bxm
 .bl:        neg.w   d4
             cmp.w   d5,d4
             bhs.s   .bxl
             move.w  #$000b,d7               ; y-major, left
-.bym:       move.w  d5,d1                   ; steps = dy; major = dy (d5), minor = |dx| (d4)
+            move.w  d5,d1
             bra.s   .bset
 .bxl:       move.w  #$0017,d7               ; x-major, left
 .bxm:       exg     d4,d5                   ; minor = dy (d4), major = |dx| (d5)
@@ -578,25 +615,14 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
             swap    d4
             move.w  d7,d4
             move.l  d4,(a0)+                ; BLTBMOD:BLTAMOD
-            moveq   #0,d7
-            move.w  d3,d7
-            add.l   a3,d7
-            move.l  d7,(a0)+                ; BLTCPT = BLTDPT
+            move.w  d3,(a0)+                ; BLTCPTL = BLTDPTL
             lsl.w   #6,d1
             addq.w  #2,d1
             move.w  d1,(a0)+                ; BLTSIZE: steps x 2 words
             move.w  d0,(a0)+                ; BLTAPTL: err0
-            bra.s   .skip
+            bra     .skip
 
-.cpu:       cmp.w   #1,d5
-            bne.s   .cedge
-            move.l  4(a5,d1.w),d1           ; dot: mask : byte offset of x
-            add.w   d1,d3
-            swap    d1
-            move.w  d3,(a6)+
-            move.w  d1,(a6)+
-            bra.s   .skip
-.cedge:     move.w  d4,d7
+.cedge:     move.w  d4,d7                   ; more than one row
             bpl.s   .cpos
             neg.w   d7
 .cpos:      cmp.w   d5,d7
@@ -614,14 +640,8 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
             add.w   d5,d5
             move.w  d5,(a1)+                ; 2 dy
             move.w  d4,(a1)+                ; dx: its sign is the direction
+            bra     .skip
 
-.skip:      move.l  d2,d0                   ; this vertex is the next edge's start
-            dbf     d6,.edge
-            tst.l   d6
-            bmi.s   .rdone                  ; the closing edge is done too
-            move.l  (sp)+,d2                ; closing edge, back to the first vertex
-            move.l  #$80000000,d6           ; one more body, then out (dbf leaves the high word)
-            bra     .body
 .rdone:     move.w  (sp)+,d7
 .rnext:     dbf     d7,.ring
             move.l  a6,d0
@@ -690,13 +710,19 @@ feed:       lea     BLITLIST,a1
             move.l  VC_BEND(a5),a2
             cmp.l   a2,a1
             bhs.s   .done
-.f:         movem.l (a1)+,d0-d3
-.w:         btst    #6,DMACONR(a6)
+            move.l  a3,d0
+            swap    d0
+            move.w  d0,BLTCPTH(a6)          ; the slot's 64 KB page, for every line
+            move.w  d0,BLTDPTH(a6)
+.f:         movem.l (a1)+,d0-d1             ; BLTCON0:BLTCON1, BLTBMOD:BLTAMOD
+            move.w  (a1)+,d2                ; pointer low word
+            move.l  (a1)+,d3                ; BLTSIZE:BLTAPTL
+.w:         btst    #6,DMACONR(a6)          ; the previous line
             bne.s   .w
-            move.l  d0,BLTCON0(a6)          ; BLTCON0, BLTCON1
-            move.l  d1,BLTBMOD(a6)          ; BLTBMOD, BLTAMOD
-            move.l  d2,BLTCPTH(a6)
-            move.l  d2,BLTDPTH(a6)
+            move.l  d0,BLTCON0(a6)
+            move.l  d1,BLTBMOD(a6)
+            move.w  d2,BLTCPTL(a6)
+            move.w  d2,BLTDPTL(a6)
             move.w  d3,BLTAPTL(a6)
             swap    d3
             move.w  d3,BLTSIZE(a6)          ; go
