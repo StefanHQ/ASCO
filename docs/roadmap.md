@@ -1,21 +1,27 @@
 # Amiga Creator Studio — Roadmap & decisions
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-17. This file and the Project doc `claude/roadmap.md` hold the same text from now on (synced 2026-12-17)._
 
 ## The goal in one line
 An "Amiga Game Maker": a **scene graph + timeline editor** that drives the **real (emulated) Amiga chipset** through the Amigo core, with god-mode extras drawn on top, and a path down to **real Amiga code** running in vAmiga and on real hardware.
 _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emulator first" below.)_
 
-## Status (2026-12-10)
+## Status (2026-12-17)
 - **Two repos.** StefanHQ/ASCO is the monorepo (editor, Amigo core, tests, docs, archive). StefanHQ/vAmigaHook is the emulator fork. The old Amigo repo is merged into ASCO and deleted (a zip backup is kept).
 - **Stack:** TypeScript (strict) + Vite for everything; React for the editor panels; plain TS for everything that runs per frame. Licence: GPL v3 (same as the emulator).
-- **Test pages** (`https://stefanhq.github.io/ASCO/tests/`, `index.html` is always the newest):
+- **Test pages** (`https://stefanhq.github.io/ASCO/tests/`; `index.html` is the paint editor, every other test keeps a numbered page):
   - **01-blits:** dual playfield, JS-drawn torus copied by the real blitter: CPU-driven **11.8%** of the frame, copper-driven **8.9%**; sprite clock; copper bar.
   - **02-god-scrub:** tiny editor: select, drag, inspector, edit log, transport; **god scrubbing** (JS re-simulates from saved scene states, ~1 KB/s) and **real scrubbing** (emulator snapshots, ~11 MB each). God and real frames match.
   - **03-sprite-keys:** editor layout rebuilt in React: toolbar, outliner, viewport, inspector, timeline. Up to 8 hardware sprites (16 × 16, 3 colours) on 4 colour pairs; keyframe position, pair colours and image; easing; autokey; timeline tracks with colour strips. The viewport reads the emulator's picture straight from its memory (pixel-sharp zoom). Sprite cost on a real A500: close to 0% of the frame. **God / asm toggle:** a 68000 player plays the same keys (integer tween, same maths in JS and asm), pixel-identical to god mode; player cost ~4–5% of the frame for one sprite. Asm mode is read only (watch, scrub, profile).
   - **04-ai-keys:** an AI prompt box per sprite (object level, one shot): one call to the Claude API (Sonnet, structured outputs) writes all the sprite's keys; the editor locks while it works; Revert AI; results by kind in the info bar. API key kept in the browser. A run costs ~2–3 cents.
-  - **05-mod-music** (newest): a Song node with a MOD parser and offline renderer in Amigo (god mode only): pattern view in the inspector, note lanes on the timeline, WebAudio playback that follows the timeline.
-- **Next:** a test for the code levels (see below): one function with its declaration, a TS twin, an asm twin and the compare. Figma (path 2) is pushed back; the UI stays small and brute for now.
+  - **05-mod-music:** a Song node with a MOD parser and offline renderer in Amigo (god mode only): pattern view in the inspector, note lanes on the timeline, WebAudio playback that follows the timeline.
+  - **06-code-levels:** the Amigo API tests for the code levels (declarations; TS, C and asm levels; the compare).
+  - **index (paint editor):** PAINT mode and project folders (proto / demo / disk).
+  - **08-mask-fill** (vectorplayer, god mode): one-colour masks from per-frame line lists, blitter lines + fill; data from SVG, glTF or traced video (`vectorplayer/tools`), packed streams (VPK1) with a per-frame byte budget.
+  - **09-maze-line, 10-maze-live** (fxtests): the maze effect tests.
+  - **11-vector-asm** (vectorplayer, asm): the same masks played by a 68000 player: ring buffer, CPU/blitter pipeline, pixel-exact with god mode. Dancers clip: ~39% of a 50 Hz frame at tol 2.
+- **Side folders:** `vectorplayer/` (mask streams: tools, data, the asm player) and `fxtests/` (effect tests) stay apart from the editor for now.
+- **Next:** see the Roadmap and the backlog; the three-mode vision below is the broad direction.
 
 ---
 
@@ -36,6 +42,27 @@ _(Until 2026-11-06 the plan was a virtual OCS simulator as the engine; see "Emul
 - **Scene model** = what the editor knows: positions, bounding boxes, picking, dragging, keys. Clicking tests the scene model, not pixels.
 - **Overlays** = editor widgets and god-mode extras, drawn on top of the emulator picture.
 - **No separate chipset simulator** to build or maintain.
+
+## Vision: three modes, one project (2026-12-16)
+_Vision at its broadest, not scheduled. Nothing here is a promise to build._
+
+| Mode | Chipset (copper, DMA, blitter) | CPU | Storage |
+|---|---|---|---|
+| **Proto** | none | none | its own file setup, free |
+| **God** | real | fake: JS, no CPU or work-memory limits | the shared disc / memory map |
+| **Asm** | real | real 68000 | the shared disc / memory map |
+
+1. **Proto = nothing real.** Built-in editors (image editor, widgets, animation setups) and external tools (Blender, After Effects) are all just *sources*, through one import path.
+2. **God = real chipset, fake CPU.** Its cost readouts are chipset only and are labelled so.
+3. **Asm = real chipset, real CPU.** Same copper list setup and core logic as god, CPU side as asm. The copper list and register writes are the contract between god and asm.
+4. **Two storage tiers:** proto, and one disc / memory map shared by god and asm. The earlier "virtual" tier is dropped.
+5. **Assets have two origins:** proto-made (export settings: size, bitplanes, palette slots, dither, packing, sector placement) or demo-native (already target format, only packing and placement). Both end as the same kind of "real" entry.
+6. **Each demo asset keeps:** source link, export settings, an "edited" flag. Hand edits on the converted asset are allowed. Re-pushing a source over an edited asset asks y/n; git keeps the old version. _(Parked idea: store hand edits as a pixel-diff re-applied after re-convert.)_ **Autobackup:** unsaved edits are also written to a separate recovery file (never the asset itself), asked about on reopen after a crash ("recover unsaved edits? y/n"), and deleted on a clean save and close.
+7. **God → asm gate:** the asm toggle checks that every used asset has a real placement (disc or memory) and lists the unplaced ones.
+8. **Sandbox:** tests of special code (e.g. a texture mapper) are a scene in a separate demo project: same editor, own disc map and data. God may use unplaced data there (most likely sandbox-only; not firm). A good result is promoted by copying the code or asset over.
+9. **Overlays, one mechanism** (source, opacity, on/off): proto, god, asm, and a reference movie (reference only, never exported). God vs asm also gets a **difference** blend. This is the automatic god / real compare (backlog #9).
+10. **Animation tables:** one source (e.g. a Blender export), export settings per target: god full precision, asm compact. The difference overlay shows the drift. This is "degradation levels" applied to data.
+11. **Editor extension, later:** (a) API extension points: toolbar, timeline track type, inspector UI type (the base); (b) a full-screen editor, which is one panel; (c) an external editor in another tab through a port, commands as plain data. Prefer editors that work on the demo-level asset asm reads.
 
 ---
 
@@ -60,8 +87,8 @@ Approach: **prototype → learn → rebuild clean.** Rewriting is cheap with AI;
 - **Monorepo** for ASCO + Amigo + tests; vAmigaHook stays its own repo (a clean, reusable fork: vAmigaWeb + hooks). Renamed from vAmigaWebEd; its JS API is `vAmigaHook`, its C exports `wasm_hook_*`.
 - **TS + Vite for everything; React for panels.** Per-frame work (writes into the Amiga, picture readback, canvas) stays in plain TS outside React, so React only redraws panels on changes.
 - **GPL v3** for ASCO, like the emulator it ships with.
-- **God mode first.** Asm is paused; scenes are fed by JS for now.
-- **Test pages:** `index.html` is always the newest test; older tests keep a numbered name (`01-blits`, `02-god-scrub`, `03-sprite-keys`). The toolbar shows test name · commit · date.
+- **God mode first.** Scenes are fed by JS for now. _(Since then asm players exist for single features: test 3's god / asm toggle, test 11's vector player.)_
+- **Test pages:** older tests keep a numbered name (`01-blits`, `02-god-scrub`, `03-sprite-keys`). The toolbar shows test name · commit · date. _(Since 2026-12-16 `index.html` stays the paint editor and new tests get the next number: 08 on.)_
 - **Sprites and colours (test 3):** sprites 0+1, 2+3, 4+5, 6+7 share colours (COLOR17–19, 21–23, 25–27, 29–31). A sprite belongs to a pair (not keyable yet); colour keys belong to the pair, so sprites on one pair share them. Colour keys are per frame for now; per-line and mid-line colour keys later.
 - **Keys:** autokey (record button, red frame round the viewport). Without it, a change on a keyed property is "hot" (red outline) until keyed (diamond or K) and dropped when time moves. Keyed = yellow outline. New keys take the easing of the key before. Easing curves and key menu from the v2 editor.
 - **Viewport:** the emulator page runs underneath, covered; the picture is read from emulator memory and drawn pixel-sharp. Wheel zoom in whole steps (never below fit), right-drag pans, F fits. Click picks the top sprite, clicking again cycles below; drag moves, Shift snaps to the 8 px grid.
@@ -124,6 +151,7 @@ How code is made and kept in sync in ASCO. Not built yet; tried out test by test
 
 ## Backlog
 See `docs/backlog.md`: an index of the GitHub issues (the issues are the source of truth).
+Not filed as an issue yet: autobackup of unsaved asset edits, with recovery on reopen (vision point 6).
 
 ## Where to work
 | Where | For |
@@ -132,8 +160,8 @@ See `docs/backlog.md`: an index of the GitHub issues (the issues are the source 
 | **Git / GitHub** | Version history, PRs, builds, Pages |
 
 ## Links
-- Newest test (live): https://stefanhq.github.io/ASCO/tests/
-- Older tests: https://stefanhq.github.io/ASCO/tests/01-blits.html · https://stefanhq.github.io/ASCO/tests/02-god-scrub.html
+- Paint editor (live): https://stefanhq.github.io/ASCO/tests/
+- Tests: https://stefanhq.github.io/ASCO/tests/01-blits.html · …/02-god-scrub.html · …/03-sprite-keys.html · …/04-ai-keys.html · …/05-mod-music.html · …/06-code-levels.html · …/08-mask-fill.html · …/09-maze-line.html · …/10-maze-live.html · …/11-vector-asm.html
 - vAmigaHook (live): https://stefanhq.github.io/vAmigaHook/
 - Repos: https://github.com/StefanHQ/ASCO · https://github.com/StefanHQ/vAmigaHook
 - V1 prototype (simulator): https://claude.ai/artifact/WU1p4KG4hMkoW73mbP74Ki
