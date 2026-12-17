@@ -3,8 +3,13 @@
 //       as small steps from vertex to vertex, and per frame keeps the finest tolerance that fits the budget.
 // Why:  memory and disk: a demo streams data at an even rate; heavy frames give up detail instead of the stream
 //       growing. The report says which frames lost detail and by how much (pixels against the full outline).
-// How:  node pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S] [--ladder 1,1.5,2,3,4,6]
-//                     [--minarea 11] [--step 1] [--thresh 128]
+// How:  node pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S [--buffer BYTES]]
+//                     [--ladder 1,1.5,2,3,4,6] [--minarea 11] [--step 1] [--thresh 128]
+//       --budget: every frame at most BYTES. --kbs alone: the same cap, from a rate.
+//       --kbs with --buffer: a steady stream. The loader adds KB_PER_S every second into a read-ahead buffer of
+//       BYTES (full at the start); a frame plays only if its data is in the buffer, so heavy frames borrow from
+//       light ones. When the buffer would run dry, the frame that loses the fewest pixels per byte saved (since
+//       the buffer was last full) steps down the ladder, until the whole clip fits.
 //       A .json input (mask-lines) is packed as it is, no budget. Writes out.vpk and out.vpk.txt (per-frame report).
 //
 // VPK1 (big-endian):
@@ -24,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 
 const RY0 = 38, ROWS = 180;
 const args = process.argv.slice(2);
-const opt = { budget: 0, kbs: 0, ladder: '1,1.5,2,3,4,6', minarea: 11, step: 1, thresh: 128 };
+const opt = { budget: 0, kbs: 0, buffer: 0, ladder: '1,1.5,2,3,4,6', minarea: 11, step: 1, thresh: 128 };
 const pos = [];
 for (let i = 0; i < args.length; i++) {
     if (args[i].startsWith('--')) { const k = args[i].slice(2); opt[k] = k === 'ladder' ? args[++i] : Number(args[++i]); } else pos.push(args[i]);
@@ -50,7 +55,8 @@ if (input.endsWith('.json')) {
     });
 }
 const nFrames = versions[0].frames.length, hold = versions[0].hold ?? 2, fps = 50 / hold;
-const budget = opt.budget || (opt.kbs ? Math.floor(opt.kbs * 1024 / fps) : 0);
+const steady = opt.kbs > 0 && opt.buffer > 0;
+const budget = steady ? 0 : opt.budget || (opt.kbs ? Math.floor(opt.kbs * 1024 / fps) : 0);
 
 // --- packing ----------------------------------------------------------------------------------
 /** closed outlines from a frame's line list (consecutive lines share their ends) */
@@ -134,17 +140,50 @@ function pixelError(rs, ref) {
     return { diff, area };
 }
 
-// --- per frame: the finest version that fits the budget ------------------------------------------------
-const chosen = [], report = [];
+// --- per frame: the finest version that fits (a cap per frame, or the steady stream) -------------------
 const packed = versions.map((v) => v.frames.map((f) => packFrame(rings(f.lines))));
+const sel = new Array(nFrames).fill(0);
+const fsize = (k, f) => packed[k][f].length + 2;
+let errTab = null;                                          // errTab[k][f]: wrong pixels of version k at frame f
+const errOf = (k, f) => {
+    if (!errTab) errTab = versions.map(() => new Array(nFrames).fill(-1));
+    if (errTab[k][f] < 0) errTab[k][f] = pixelError(rings(versions[k].frames[f].lines), versions[0].frames[f].ref).diff;
+    return errTab[k][f];
+};
+let levels = null, stuck = 0;
+if (budget) for (let f = 0; f < nFrames; f++) while (sel[f] < versions.length - 1 && fsize(sel[f], f) > budget) sel[f]++;
+if (steady) {
+    const rate = opt.kbs * 1024 / fps;                      // bytes loaded per frame
+    for (;;) {
+        let level = opt.buffer, lastFull = 0, under = -1;
+        levels = [];
+        for (let f = 0; f < nFrames; f++) {
+            level -= fsize(sel[f], f);                      // frame f must be loaded when it plays
+            if (level < 0) { under = f; break; }
+            level = Math.min(opt.buffer, level + rate);     // loading goes on while it plays
+            if (level >= opt.buffer) lastFull = f + 1;
+            levels.push(level);
+        }
+        if (under < 0) break;
+        let best = -1, bestScore = -1;                      // fewest extra wrong pixels per byte saved
+        for (let g = lastFull; g <= under; g++) {
+            const k = sel[g];
+            if (k >= versions.length - 1) continue;
+            const saved = fsize(k, g) - fsize(k + 1, g);
+            if (saved <= 0) continue;
+            const score = saved / (1 + Math.max(0, errOf(k + 1, g) - errOf(k, g)));
+            if (score > bestScore) { bestScore = score; best = g; }
+        }
+        if (best < 0) { stuck++; break; }                   // nothing left to give: the clip does not fit
+        sel[best]++;
+    }
+}
+const chosen = [], report = [];
 for (let f = 0; f < nFrames; f++) {
-    let k = 0;
-    if (budget) { while (k < versions.length - 1 && packed[k][f].length + 2 > budget) k++; }
-    const over = budget && packed[k][f].length + 2 > budget;
-    const rs = rings(versions[k].frames[f].lines);
-    const err = pixelError(rs, versions[0].frames[f].ref);
+    const k = sel[f];
+    const err = pixelError(rings(versions[k].frames[f].lines), versions[0].frames[f].ref);
     chosen.push(packed[k][f]);
-    report.push({ f, tol: ladder[k], bytes: packed[k][f].length + 2, over, diff: err.diff, area: err.area });
+    report.push({ f, tol: ladder[k], bytes: fsize(k, f), over: budget > 0 && fsize(k, f) > budget, diff: err.diff, area: err.area, level: levels ? Math.round(levels[f] ?? 0) : null });
 }
 
 const words = [0x5650, 0x4b31, nFrames, hold];
@@ -169,12 +208,14 @@ const lines = [
     'VPK1 ' + outFile + ': ' + nFrames + ' frames @ ' + fps.toFixed(1) + ' fps',
     'size ' + (total / 1024).toFixed(1) + ' KB, ' + (total / 1024 / (nFrames / fps)).toFixed(1) + ' KB/s, ' + (total / verts).toFixed(2) + ' bytes per vertex',
     'frame bytes avg ' + (sizes.reduce((a, b) => a + b, 0) / nFrames).toFixed(0) + ', max ' + Math.max(...sizes) + ', min ' + Math.min(...sizes) +
-        (budget ? ' (budget ' + budget + ', over budget: ' + report.filter((r) => r.over).length + ')' : ''),
+        (budget ? ' (budget ' + budget + ', over budget: ' + report.filter((r) => r.over).length + ')' : '') +
+        (steady ? ' (steady stream ' + opt.kbs + ' KB/s, buffer ' + opt.buffer + ' B, lowest buffer ' + Math.min(...report.map((r) => r.level)) + ' B' +
+            (stuck ? ', DOES NOT FIT: the coarsest ladder step is still too big' : '') + ')' : ''),
     ladder[0] !== null ? 'tolerance used: ' + ladder.map((t) => t + ' px x' + report.filter((r) => r.tol === t).length).join(', ') : '',
     'pixel error vs the full outline: avg ' + (report.reduce((a, r) => a + r.diff, 0) / nFrames).toFixed(0) + ' px (' +
         (report.reduce((a, r) => a + pct(r), 0) / nFrames).toFixed(2) + '% of the shape), worst ' + worst[0].diff + ' px (frame ' + worst[0].f + ', tol ' + worst[0].tol + ')',
     'worst frames: ' + worst.map((r) => r.f + ' (' + r.diff + ' px, tol ' + r.tol + ')').join(', '),
 ].filter(Boolean);
 console.log(lines.join('\n'));
-writeFileSync(outFile + '.txt', lines.join('\n') + '\n\nframe tol bytes over pixels_wrong shape_pixels\n' +
-    report.map((r) => [r.f, r.tol, r.bytes, r.over ? 1 : 0, r.diff, r.area].join(' ')).join('\n') + '\n');
+writeFileSync(outFile + '.txt', lines.join('\n') + '\n\nframe tol bytes over pixels_wrong shape_pixels buffer_after\n' +
+    report.map((r) => [r.f, r.tol, r.bytes, r.over ? 1 : 0, r.diff, r.area, r.level ?? ''].join(' ')).join('\n') + '\n');
