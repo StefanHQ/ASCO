@@ -31,6 +31,19 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - Steady stream: `--kbs K --buffer BYTES` loads K KB/s into a read-ahead buffer (full at the start); heavy frames borrow from light ones, and when the buffer would run dry the frame that loses the fewest pixels per byte saved steps down. Dancers at 5.3 KB/s: a 4 KB buffer cuts the worst frame from 2785 to 1778 wrong pixels against the per-frame cap; 16 KB to 982.
 - Format: the comment at the top of `pack.mjs`. Page decoder: `tests/mask-fill/vpk.ts` (test page 8, **Load file** takes .vpk).
 - Frame-to-frame deltas: measured, not built (see Coherent tracing below).
+## VPK2: grid and middle steps
+- `pack.mjs ... --grid G`: vertices on a G-pixel grid (stored divided by G; the decoder multiplies back, one add or a shift on the 68000). `--mid 1`: a 2-byte step for dx, dy in -32..31 (lossless). Either one writes VPK2 (format in pack.mjs); page 8 plays both.
+- Dancers (420 frames), wrong pixels against the full outline:
+
+| | grid 1 | grid 2 | grid 3 |
+|---|---|---|---|
+| tol 1 | 123.7 KB, 1.52% | 91.1 KB, 4.00% | 80.7 KB, 4.11% |
+| tol 1 + middle steps | 102.6 KB, 1.52% | 84.5 KB, 4.00% | 77.9 KB, 4.11% |
+| tol 2 | 95.5 KB, 2.59% | 71.1 KB, 4.65% | 59.8 KB, 4.71% |
+| tol 2 + middle steps | **75.8 KB, 2.59%** | 60.7 KB, 4.65% | **54.5 KB, 4.71%** |
+
+- Middle steps: -17 to -21% for free. The grid costs more detail than a higher tolerance at the same size, except at the low end: tol 2 + grid 3 + middle steps is 20% smaller than tol 4 (68.5 KB, 4.74%) at the same error.
+
 ## Coherent tracing (vertices kept between frames)
 - `tools/mask2lines.mjs ... --keep R`: a vertex of the last frame that lies within R output pixels of the new outline stays exactly where it was; the outline between kept vertices is simplified as usual, and kept vertices the outline no longer needs are dropped. Less edge jitter where the shape holds still.
 - `--track R`: the same, but a kept vertex moves onto the new outline (it follows the shape); every frame gets `ids` (a stable id per vertex) for delta tests.
