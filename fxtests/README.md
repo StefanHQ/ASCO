@@ -187,3 +187,44 @@ could only fall between two rays past about 14 cells at focal 228, and nothing i
 far. At the old 90 degree FOV it would have started slipping through at 10 cells.
 
 Verify on the open map: hardware vs model 0 px, picture vs model 0 px, 0 unclear pixels.
+
+### Two blitter savings, both behind a dropdown (2026-12-17)
+
+The clear and the fill ran over the whole 320 x 90 mask however simple the picture was, and they were
+most of the blitter cost. Two independent switches, both defaulting to **off** so the page opens as before.
+
+**`mask half height` (scale 2).** The buffer holds 45 rows and the copper shows each one on two screen
+lines, alternating BPL2MOD between -ROW (stay) and STRIDE-ROW (advance), mirrored past the horizon.
+Clear, fill **and** the edge lines all halve. Price: the ceiling edge gains 2-pixel vertical steps.
+
+**`fill band only`.** The mask is a height field, so above the highest ceiling every column is open and
+below the lowest every column is wall. Only the band between them is cleared, drawn and filled; outside
+it a plain one-channel blit writes all-ones or all-zeros, and the edges are clipped to the band. **Exact**
+- checked over 600 poses at both scales, the resulting mask is byte-identical to filling the whole buffer.
+The band averages 32 of 90 rows, so the fill does about a third of the work.
+
+**Measured on the chipset**, 3 planes, 5 poses on the corridor map, blitter as % of the frame:
+
+| mask | band | avg | change |
+|------|------|-----|--------|
+| full | off  | 23.6 | baseline |
+| full | on   | 19.4 | -4.2 |
+| half | off  | 11.0 | -12.7 |
+| half | on   | **10.1** | **-13.5** |
+
+Half height beats the predicted halving because the line blits shrink too, not just clear and fill.
+
+**Verify, 24 poses x 3 ray spacings, 3 planes:**
+
+| setting | blitter avg / worst | copper | mask px vs truth |
+|---------|--------------------|--------|------------------|
+| full, band off | 21.8 / 27.2 | 173 instr, 0.61% | 21.2 / 48 |
+| full, band on | 17.3 / 25.2 | 176 instr, 0.62% | 21.2 / 48 (identical: exact) |
+| half, band on | **8.7 / 11.5** | 450 instr, 1.57% | 49.8 / 138 |
+
+Half height costs about +0.95% of a frame on the copper (a BPL2MOD write per line) to save 13 points on
+the blitter. Its mask error roughly triples against the per-column truth - that is the 2-pixel stepping,
+0.27% of the picture on average - and it is invisible at a glance in a corridor.
+
+Hardware vs model 0 px, picture vs model 0 px and 0 unclear pixels in every mode, so the per-line
+BPL2MOD row doubling and the band blits both do exactly what the model says.

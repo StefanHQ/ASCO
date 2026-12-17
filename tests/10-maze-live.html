@@ -37,6 +37,12 @@
   <select id="offset" title="Pixels the copper delays the walls by on every other line, breaking the vertical lines into a two-row pattern. The mask does not move">
     <option value="0" selected>offset off</option><option value="1">offset 1 px</option><option value="2">offset 2 px</option><option value="3">offset 3 px</option><option value="4">offset 4 px</option><option value="5">offset 5 px</option><option value="6">offset 6 px</option>
   </select>
+  <select id="scale" title="Mask buffer height. Half means the copper shows each buffer row on two screen lines: clear and fill halve, the ceiling edge gains 2-pixel steps">
+    <option value="1" selected>mask full height</option><option value="2">mask half height</option>
+  </select>
+  <select id="band" title="Only clear, draw and fill the rows between the highest and lowest ceiling. Outside them a plain one-channel blit writes all-open or all-wall">
+    <option value="0" selected>fill whole buffer</option><option value="1">fill band only</option>
+  </select>
   <button id="verify" title="Walk 24 fixed poses at each ray distance: hardware vs model, sparse result vs a 320-ray ground truth, cost in % of the frame">Verify</button>
   <span id="status" title="Blitter cost in % of the frame (CPU-fed list), work counts, late frames">-</span>
   <span id="log">loading</span>
