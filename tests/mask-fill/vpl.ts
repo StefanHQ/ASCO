@@ -25,7 +25,7 @@ export const MAX_EDGES = 1100;                  // per frame: the player's list 
 export const VC = {
     MAGIC: 0, CMD: 4, STATE: 6, SLOTS: 8, CPUMAX: 10, ARG: 12, DATA: 14, PLAYING: 18, HOLD: 20, FRAMES: 22,
     SHOWN: 32, RENDERED: 36, DROPS: 40, PDROPS: 48, PASSES: 52, VB: 60, DONE: 68, LAST: 70, RPASSES: 88,
-    SHOWF: 30, LPH: 144, TIMES: 512, SBUF: 280, SBOX: 284, ROWS: 288,
+    SHOWF: 30, LPH: 144, TIMES: 512, SBUF: 280, SBOX: 284, ROWS: 288, PACKED: 300, DECL: 316, LDECS: 324,
 } as const;
 
 /** A frame's box-sized buffer (rows box-words wide, from the box's first row) as a region grid (as readGrid). */

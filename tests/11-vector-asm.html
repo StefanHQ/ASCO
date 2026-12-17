@@ -23,12 +23,15 @@
   <select id="data" title="Line-list stream to play (vectorplayer/data, or a file you load)">
     <option value="data">test.json</option><option value="cubes">cubes.json</option><option value="loaded" id="loadedOpt" disabled>file: none</option>
   </select>
-  <label class="btn" title="Load a line-list JSON from your computer (vectorplayer/tools: mask2lines, glb2lines, svg2lines)">Load JSON<input type="file" id="load" accept=".json,application/json" hidden></label>
+  <label class="btn" title="Load a line-list JSON (mask2lines, glb2lines, svg2lines) or a packed VPK1 / VPK2 stream (pack.mjs)">Load<input type="file" id="load" accept=".json,.vpk,application/json" hidden></label>
   <select id="rate" title="Playback rate: the stream's own, or forced">
     <option value="0">source fps</option><option value="1">50 fps</option><option value="2">25 fps</option>
   </select>
   <select id="slots" title="Memory for frames rendered ahead, in full frames (x 7200 bytes); a frame takes only its box">
     <option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
+  </select>
+  <select id="stream" title="Stream in memory for a loaded .vpk: packed (the player unpacks each frame in asm) or unpacked VPL2">
+    <option value="vpk" selected>VPK</option><option value="vpl2">VPL2</option>
   </select>
   <select id="rows" title="Rows: each row of the data shown 1, 2 or 4 lines high (the copper repeats it; the player draws that many times fewer rows)">
     <option value="1" selected>1x1</option><option value="2">1x2</option><option value="4">1x4</option>

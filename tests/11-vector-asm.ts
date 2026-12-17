@@ -9,19 +9,20 @@ import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook } from '../amigo/src/amigo';
 import { modelLines, modelFill, diffGrid, RW, RH, RY0, type Line } from './mask-fill/mask';
 import { toVpl, classify, readBox, CODE, VCTL, DATA, VC, type Vpl } from './mask-fill/vpl';
+import { unpackVpk } from './mask-fill/vpk';
 import testData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
 
 const { MAP, ST, LINES_PER_FRAME } = Amigo;
 const VPLAY_URL = new URL('../vectorplayer/prebuilt/vplay.bin', import.meta.url).href;
 
-interface DataSet { frames: { lines: Line[] }[]; hold?: number; }
+interface DataSet { frames: { lines: Line[] }[]; hold?: number; vpk?: Uint8Array; }
 type DataKind = 'data' | 'cubes' | 'loaded';
 const DATASETS: Record<DataKind, DataSet | null> = {
     data: testData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: null,
 };
 const PHASES = ['lines tail', 'prepass', 'fill start', 'cpu dots+edges', 'fill wait', 'lines feed'];
-const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1, hold: 0, rows: 1 };
+const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1, hold: 0, rows: 1, packed: true };
 /** rows mode: each row of the data is ui.rows screen lines; the player draws rows (y / rows), the copper repeats them */
 let rowsCache: { src: unknown; rows: number; frames: { lines: Line[] }[] } | null = null;
 function framesOf(ds: { frames: { lines: Line[] }[] }): { lines: Line[] }[] {
@@ -60,7 +61,11 @@ async function restart(): Promise<void> {
     if (!ds) return;
     await halt();
     vpl = toVpl(framesOf(ds), ui.hold || ds.hold || 2);
-    E!.writeBytes(DATA, vpl.bytes);
+    if (ds.vpk && ui.packed) {                          // the packed stream as it is; the player unpacks each frame
+        const b = ds.vpk.slice();
+        b[6] = 0; b[7] = ui.hold || ds.hold || 2;        // the rate select overrides the stream's hold
+        E!.writeBytes(DATA, b);
+    } else E!.writeBytes(DATA, vpl.bytes);
     E!.write16(VCTL + VC.SLOTS, ui.slots);
     E!.write16(VCTL + VC.CPUMAX, ui.cpumax);
     E!.write16(VCTL + VC.ROWS, ui.rows);
@@ -86,7 +91,8 @@ function budgetText(): string {
     const c = framesOf(ds).map((f) => classify(f.lines, ui.cpumax));
     const sum = (k: 'blit' | 'cpu' | 'dots' | 'cpuRows'): string => (c.reduce((a, x) => a + x[k], 0) / c.length).toFixed(1);
     return [ui.name, 'frames ' + vpl.frames + '  edges/frame avg ' + (vpl.edges / vpl.frames).toFixed(0) + ' max ' + vpl.maxEdges +
-        '  VPL2 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB',
+        '  VPL2 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB' + (ds.vpk ? '  VPK ' + (ds.vpk.length / 1024).toFixed(1) + ' KB' +
+            (ui.packed ? ' (in memory)' : '') : ''),
     'per frame: blitter lines ' + sum('blit') + ', cpu edges ' + sum('cpu') + ' (' + sum('cpuRows') + ' rows), dots ' + sum('dots')].join('\n');
 }
 
@@ -103,6 +109,7 @@ function showStats(): void {
         s += ' | busy avg ' + pc(avg) + ' worst ' + pc(worst) + ' of a 50 Hz frame (' + pc(avg, hold * LINES_PER_FRAME) + ' / ' +
             pc(worst, hold * LINES_PER_FRAME) + ' of ' + (50 / hold).toFixed(1) + ' fps)';
     }
+    if (r16(VC.PACKED) && rp > 0) s += ' | unpack avg ' + pc(r32(VC.LDECS) / r16(VC.FRAMES));
     if (passes > 0) s += ' | last pass drops ' + r32(VC.PDROPS);
     $('cost').textContent = s;
 }
@@ -189,12 +196,18 @@ $<HTMLSelectElement>('data').onchange = (e) => {
 $<HTMLSelectElement>('rate').onchange = (e) => { ui.hold = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('slots').onchange = (e) => { ui.slots = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('rows').onchange = (e) => { ui.rows = Number((e.target as HTMLSelectElement).value); void restart(); };
+$<HTMLSelectElement>('stream').onchange = (e) => { ui.packed = (e.target as HTMLSelectElement).value === 'vpk'; void restart(); };
 $<HTMLSelectElement>('edges').onchange = (e) => { ui.cpumax = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLInputElement>('load').onchange = async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
-        const ds = JSON.parse(await file.text()) as DataSet & { format?: string };
+        const raw = new Uint8Array(await file.arrayBuffer());
+        let ds: DataSet & { format?: string };
+        if (raw[0] === 0x56 && raw[1] === 0x50 && raw[2] === 0x4b) {        // 'VPK': packed stream
+            const v = unpackVpk(raw);
+            ds = { format: 'mask-lines', frames: v.frames, hold: v.hold, vpk: raw };
+        } else ds = JSON.parse(new TextDecoder().decode(raw)) as DataSet & { format?: string };
         if (ds.format !== 'mask-lines' || !Array.isArray(ds.frames) || !ds.frames.length) throw new Error('not a mask-lines file');
         DATASETS.loaded = ds;
         const opt = $<HTMLOptionElement>('loadedOpt');
@@ -216,7 +229,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         setInterval(() => { if (!busy) showStats(); }, 250);
         (window as unknown as Record<string, unknown>).vpTest = {
             startVerify, startSweep, out: () => $('out').textContent, cost: () => $('cost').textContent, checkShown,
-            stats: () => ({ state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
+            stats: () => ({ decl: r16(VC.DECL), unpack: r16(VC.PACKED) ? r32(VC.LDECS) / r16(VC.FRAMES) : 0, state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
         };
     })
     .catch((e: Error) => { log('ERROR ' + e.message); console.error(e); });

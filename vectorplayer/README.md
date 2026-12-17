@@ -101,3 +101,9 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - **How:** the page divides y by N before packing (VPL2 in rows). `buildrows` makes one copper entry per screen line
   (WAIT, BPL1MOD, slot). BPL1MOD = -S repeats a row, 0 goes on; per frame `showrows` sets the plane on / off slots
   and rewrites the -S values only when the box width changes.
+
+## Packed streams (VPK1 / VPK2) in the asm player
+
+- **What:** page 11 loads a `.vpk` (pack.mjs) and keeps it packed in memory; vplay unpacks each frame in asm just before it renders it. The `VPK / VPL2` select plays the same file unpacked, for comparison.
+- **Why:** memory: dancers tol 2 is 95.5 KB (VPK1) or 75.8 KB (VPK2 middle steps) instead of 161.5 KB VPL2.
+- **How:** `unpack` turns one packed frame into a VPL2 frame in `DECBUF` (box, rings, vertices); the rest of the player is unchanged. A vertex is one long (x << 16 + y), so a one-byte step is one table add. Grid 1 at rows 1x1 writes it as it is; other grids and the rows mode go through two small tables. Its cost shows as "unpack avg" (% of a 50 Hz frame) and counts in the busy time.
