@@ -20,33 +20,79 @@ export const K = FOCAL / 2;                 // wall half height (0.5 cell) x foc
 export const AMBIENT = 0.15;                // how lit a wall is that faces fully edge on, before fog
 export const RADIUS = 0.25;                 // the camera stays this far (cells) from a wall
 
-export const MAP_TEXT = [
-    '################',
-    '#..............#',
-    '#.####.#####.#.#',
-    '#.#....#...#.#.#',
-    '#.#.####.#.#.#.#',
-    '#.#......#...#.#',
-    '#.######.#####.#',
-    '#..............#',
-    '######.###.###.#',
-    '#....#...#.#...#',
-    '#.##.###.#.#.###',
-    '#.#....#.#.#...#',
-    '#.#.##.#.#.###.#',
-    '#...#..#...#...#',
-    '#.###.######.#.#',
-    '#..............#',
+export interface Pose { x: number; y: number; yaw: number }   // cells, cells, radians (0 = east, y grows south)
+
+/** The maps. `corridors`: one-cell corridors, walls one cell thick. `open`: halls with islands of wall
+ *  and single-cell pillars - longer sight lines, about 3x the spans and mask edges, and nearly 3x the
+ *  grid steps a ray takes. */
+export interface MazeMap { name: string; rows: string[]; start: Pose }
+
+export const MAPS: MazeMap[] = [
+    {
+        name: 'corridors',
+        start: { x: 1.5, y: 1.5, yaw: 0 },
+        rows: [
+            '################',
+            '#..............#',
+            '#.####.#####.#.#',
+            '#.#....#...#.#.#',
+            '#.#.####.#.#.#.#',
+            '#.#......#...#.#',
+            '#.######.#####.#',
+            '#..............#',
+            '######.###.###.#',
+            '#....#...#.#...#',
+            '#.##.###.#.#.###',
+            '#.#....#.#.#...#',
+            '#.#.##.#.#.###.#',
+            '#...#..#...#...#',
+            '#.###.######.#.#',
+            '#..............#',
+        ],
+    },
+    {
+        name: 'open',
+        start: { x: 7.5, y: 14.5, yaw: -Math.PI / 2 },
+        rows: [
+            '################',
+            '#..............#',
+            '#..#....####...#',
+            '#.....#........#',
+            '#..##.#...##...#',
+            '#..##.....##...#',
+            '#.........##...#',
+            '#..####........#',
+            '#......#...#...#',
+            '#..#...#.......#',
+            '#..#.......###.#',
+            '#......##......#',
+            '#.##...##......#',
+            '#.##.......#...#',
+            '#..............#',
+            '################',
+        ],
+    },
 ];
-export const MAP_W = MAP_TEXT[0].length, MAP_H = MAP_TEXT.length;
+
+export let MAP_TEXT = MAPS[0].rows;
+export let MAP_W = MAP_TEXT[0].length, MAP_H = MAP_TEXT.length;
+let current = 0;
+
+/** Switches map and gives back its start pose. */
+export function setMap(i: number): Pose {
+    current = i;
+    MAP_TEXT = MAPS[i].rows;
+    MAP_W = MAP_TEXT[0].length;
+    MAP_H = MAP_TEXT.length;
+    return { ...MAPS[i].start };
+}
+export const startPose = (): Pose => ({ ...MAPS[current].start });
 
 export function solid(cx: number, cy: number): boolean {
     if (cx < 0 || cy < 0 || cx >= MAP_W || cy >= MAP_H) return true;
     return MAP_TEXT[cy][cx] === '#';
 }
 
-export interface Pose { x: number; y: number; yaw: number; }     // cells, cells, radians (0 = east, y grows south)
-export const START: Pose = { x: 1.5, y: 1.5, yaw: 0 };
 
 /** The camera's vectors for one frame: forward f, right r (screen x grows to the right). */
 export interface Cam { px: number; py: number; fx: number; fy: number; rx: number; ry: number; }
@@ -284,7 +330,7 @@ export function corridorPoses(): Pose[] {
 export function testPoses(n: number): Pose[] {
     let s = 12345;
     const rnd = (): number => { s = (s * 1103515245 + 12345) & 0x7FFFFFFF; return s / 0x7FFFFFFF; };
-    const out: Pose[] = [START, ...corridorPoses()];
+    const out: Pose[] = [startPose(), ...corridorPoses()];
     while (out.length < n) {
         const cx = Math.floor(rnd() * MAP_W), cy = Math.floor(rnd() * MAP_H);
         if (solid(cx, cy)) continue;

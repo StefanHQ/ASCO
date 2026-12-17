@@ -25,6 +25,9 @@
   <select id="period" title="Dither period in pixels: how many columns the repeating pattern spans. Shorter blends better, longer gives more shades">
     <option value="4">dither 4 px (9 shades)</option><option value="8" selected>dither 8 px (17 shades)</option><option value="16">dither 16 px (33 shades)</option>
   </select>
+  <select id="map" title="corridors: one-cell corridors. open: halls with islands of wall and single pillars, longer sight lines and about 3x the spans and mask edges">
+    <option value="0" selected>map: corridors</option><option value="1">map: open</option>
+  </select>
   <select id="planes" title="Bitplanes for the walls. 3 needs BPLCON0 set to 5 planes, because plane 4 comes along with plane 5, and the 5th steals DMA slots from the CPU in lores">
     <option value="2" selected>2 planes (3 greys)</option><option value="3">3 planes (7 greys)</option>
   </select>
