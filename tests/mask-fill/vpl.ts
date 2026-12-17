@@ -1,8 +1,10 @@
 /*
- * VPL1: the line-list stream the 68000 player (vectorplayer/asm/vplay.s) reads.
+ * VPL2: the line-list stream the 68000 player (vectorplayer/asm/vplay.s) reads.
  *
- *   header   'VPL1', word frames, word hold (vertical blanks per frame)
- *   frame    word rings, then per ring: word vertices, vertices x (word x, word y)
+ *   header   'VPL2', word frames, word hold (vertical blanks per frame)
+ *   frame    box: byte first word, byte last word, byte first row, byte last row
+ *            (an empty frame: first row 1, last row 0); the player clears and fills only boxes
+ *            word rings, then per ring: word vertices, vertices x (word x, word y)
  *
  * A ring is a closed outline: its edges join the vertices in order and the
  * last back to the first. y is the row inside the 320 x 180 slot (plane row
@@ -23,7 +25,7 @@ export const MAX_EDGES = 1100;                  // per frame: the player's list 
 export const VC = {
     MAGIC: 0, CMD: 4, STATE: 6, SLOTS: 8, CPUMAX: 10, ARG: 12, DATA: 14, PLAYING: 18, HOLD: 20, FRAMES: 22,
     SHOWN: 32, RENDERED: 36, DROPS: 40, PDROPS: 48, PASSES: 52, VB: 60, DONE: 68, LAST: 70, RPASSES: 88,
-    LPH: 144, TIMES: 256,
+    LPH: 144, TIMES: 512,
 } as const;
 
 export type Ring = [number, number][];
@@ -47,7 +49,7 @@ export function rings(lines: Line[]): Ring[] {
 export interface Vpl { bytes: Uint8Array; frames: number; edges: number; maxEdges: number; rings: number; }
 
 export function toVpl(frames: { lines: Line[] }[], hold: number): Vpl {
-    const words: number[] = [0x5650, 0x4c31, frames.length, hold];
+    const words: number[] = [0x5650, 0x4c32, frames.length, hold];
     let edges = 0, maxEdges = 0, nr = 0;
     frames.forEach((f, i) => {
         let rs: Ring[];
@@ -55,6 +57,10 @@ export function toVpl(frames: { lines: Line[] }[], hold: number): Vpl {
         const n = rs.reduce((a, r) => a + r.length, 0);
         if (n > MAX_EDGES) throw new Error('frame ' + i + ': ' + n + ' edges, the player takes ' + MAX_EDGES);
         edges += n; maxEdges = Math.max(maxEdges, n); nr += rs.length;
+        let x0 = 320, x1 = -1, y0 = ROWS, y1 = -1;
+        for (const r of rs) for (const [x, y] of r) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        if (x1 < 0) words.push(0x0000, 0x0100);                       // empty: first row 1, last row 0
+        else words.push(((x0 >> 4) << 8) | (x1 >> 4), (y0 << 8) | y1);
         words.push(rs.length);
         for (const r of rs) { words.push(r.length); for (const [x, y] of r) words.push(x, y); }
     });
