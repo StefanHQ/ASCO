@@ -129,7 +129,7 @@ const countDiff = (a: Uint8Array, b: Uint8Array): number => { let n = 0; for (le
 // --- Verify -------------------------------------------------------------------------------------------
 const HOLD = 4;                                             // frames per pose: the picture lags the data by 2
 interface Row {
-    spacing: number; cost: number; late: boolean; rays: number; steps: number; spans: number; edges: number;
+    spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; edges: number;
     cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number;
 }
 interface VerifyTask { poses: Pose[]; spacings: number[]; si: number; pi: number; held: number; rows: Row[]; }
@@ -145,7 +145,7 @@ function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Ro
     for (let x = 0; x < W; x++) if (shade[x] !== t.shade[x]) cols++;
     const mine = composite(shade, maskAt(mask)), want = composite(t.shade, maskAt(tm));
     return {
-        spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps,
+        spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps, cells: f.stats.cells,
         spans: f.spans.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
         hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw)), mask), picPx: countDiff(pic(), mine), clashes,
     };
@@ -159,14 +159,14 @@ function startVerify(): void {
 function finishVerify(t: VerifyTask): void {
     const out: string[] = ['Verify: ' + t.poses.length + ' fixed poses per ray distance, ' + W + ' x ' + SCREEN_H + ' px = ' + W * SCREEN_H + ' px',
         'cost = the blitter list (CPU fed), % of the 313-line frame', ''];
-    out.push('rays | cost avg / max | rays | grid steps | spans | edges | late');
+    out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | edges | late');
     const rows2: string[] = [];
     for (const sp of t.spacings) {
         const r = t.rows.filter((x) => x.spacing === sp), n = r.length;
         const avg = (k: keyof Row): number => r.reduce((a, x) => a + (x[k] as number), 0) / n;
         const mx = (k: keyof Row): number => Math.max(...r.map((x) => x[k] as number));
         out.push(String(sp).padStart(4) + ' | ' + (avg('cost').toFixed(1) + ' / ' + mx('cost').toFixed(1)).padStart(14) + ' | ' +
-            avg('rays').toFixed(0).padStart(4) + ' | ' + avg('steps').toFixed(0).padStart(10) + ' | ' + avg('spans').toFixed(1).padStart(5) + ' | ' +
+            avg('rays').toFixed(0).padStart(4) + ' | ' + avg('steps').toFixed(0).padStart(10) + ' | ' + (avg('cells').toFixed(1) + ' / ' + mx('cells')).padStart(11) + ' | ' + avg('spans').toFixed(1).padStart(5) + ' | ' +
             avg('edges').toFixed(1).padStart(5) + ' | ' + r.filter((x) => x.late).length);
         rows2.push(String(sp).padStart(4) + ' | ' + (avg('cols').toFixed(2) + ' / ' + mx('cols')).padStart(15) + ' | ' +
             (avg('maskPx').toFixed(1) + ' / ' + mx('maskPx')).padStart(17) + ' | ' + (avg('compPx').toFixed(1) + ' / ' + mx('compPx')).padStart(19) + ' | ' +
