@@ -7,6 +7,12 @@
 ; 320x180 one-plane slots. The main loop renders ahead as far as the ring
 ; allows; the vertical blank shows the next finished slot every HOLD frames.
 ;
+; Pipeline (playing): while the blitter fills frame k in its slot, the CPU
+; prepares frame k+1 in the next slot: clear (blitter, first), prepass (lists),
+; dots and CPU edges. Then the CPU feeds frame k+1's lines. The prepass starts
+; frame k's fill itself as soon as the clear is done. Single frames (command 2)
+; use the plain serial order (render_core).
+;
 ; Edges: the blitter draws long ones. Edges of CPUMAX rows or fewer go to the
 ; CPU: 1 row = a "dot" (one eor), more rows = a y-major CPU edge (exact
 ; Bresenham, the same pixels the blitter would draw). x-major edges of more
@@ -71,7 +77,8 @@ VCTL        equ     $064000         ; control block shared with JS
 BLITLIST    equ     $06a000         ; per frame: blitter lines, 16 bytes each
 CPULIST     equ     $070000         ; per frame: CPU edges, 14 bytes each
 DOTLIST     equ     $074000         ; per frame: dots, 4 bytes each
-ROWTAB      equ     $075800         ; 180 words: y * 40
+RTAB        equ     $075800         ; per row y (4 bytes): y * 40, 65536 / (2 y) + 1 (for the steps of flat lines)
+XTAB        equ     $076000         ; per x (8 bytes): BLTCON0, word offset, mask, byte offset
 STACKTOP    equ     $07e000
 
 ; control block (JS writes the J fields, the player the P fields)
@@ -106,11 +113,14 @@ VC_BEND     equ     76      ; l P  end of this frame's lists
 VC_CEND     equ     80      ; l P
 VC_DEND     equ     84      ; l P
 VC_RPASSES  equ     88      ; w P  full passes rendered
-VC_T        equ     92      ; 6 l P  clock at the phase borders of the last frame
-VC_PH       equ     116     ; 5 l P  phase line sums of the current pass:
-                            ;          prepass, clear wait, CPU dots + edges, lines, fill
-VC_LPH      equ     136     ; 5 l P  the same for the last full pass
-VC_SLOTTAB  equ     160     ; 16 l P slot addresses
+VC_T        equ     92      ; 7 l P  clock at the phase borders of the last frame
+VC_PH       equ     120     ; 6 l P  phase line sums of the current pass (see step)
+VC_LPH      equ     144     ; 6 l P  the same for the last full pass
+VC_SLOTTAB  equ     168     ; 16 l P slot addresses
+VC_PEND     equ     232     ; w P  a frame has its lines and waits for its fill
+VC_FWANT    equ     234     ; w P  that fill is not started yet (set with VC_PEND, cleared by startfill)
+VC_PSLOT    equ     236     ; l P  its slot
+VC_PIDX     equ     240     ; w P  its stream index x 2
 VC_TIMES    equ     256     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
@@ -128,13 +138,47 @@ vp_entry:   move.w  #$2700,sr
             move.l  a0,$6c.w
             bsr     waitblit
 
-            ; row table: y * 40
-            lea     ROWTAB,a0
+            ; row table: y * 40 and the reciprocals 65536 / (2 y) + 1
+            lea     RTAB,a0
             moveq   #0,d0
+            moveq   #0,d2
             move.w  #ROWS-1,d1
 .rt:        move.w  d0,(a0)+
+            moveq   #0,d3
+            tst.w   d2
+            beq.s   .r0
+            move.l  #65536,d3
+            move.w  d2,d4
+            add.w   d4,d4
+            divu    d4,d3
+            addq.w  #1,d3
+.r0:        move.w  d3,(a0)+
             add.w   #40,d0
+            addq.w  #1,d2
             dbf     d1,.rt
+            ; x table: BLTCON0 ((x & 15) << 12 + $0b4a), word offset, mask, byte offset
+            lea     XTAB,a0
+            moveq   #0,d0
+.xt:        move.w  d0,d1
+            and.w   #15,d1
+            ror.w   #4,d1
+            or.w    #$0b4a,d1
+            move.w  d1,(a0)+
+            move.w  d0,d1
+            lsr.w   #4,d1
+            add.w   d1,d1
+            move.w  d1,(a0)+
+            moveq   #7,d1
+            and.w   d0,d1
+            move.w  #$80,d2
+            lsr.b   d1,d2
+            move.w  d2,(a0)+
+            move.w  d0,d1
+            lsr.w   #3,d1
+            move.w  d1,(a0)+
+            addq.w  #1,d0
+            cmp.w   #320,d0
+            blo.s   .xt
 
             ; display: one plane, 320x180 at the same screen place as the god-mode page
             move.w  #$7fff,DMACON(a6)
@@ -164,19 +208,15 @@ vp_entry:   move.w  #$2700,sr
             move.w  #$2000,sr
 
 ; ---------------------------------------------------------------------------
-; Main loop: commands, then render ahead while a slot is free
+; Main loop: commands, then work while a ring slot is free
 ; ---------------------------------------------------------------------------
 main:       move.w  VC_CMD(a5),d0
             bne.s   .cmd
             cmp.w   #1,VC_STATE(a5)
             bne.s   .idle
-            move.l  VC_RENDERED(a5),d0
-            sub.l   VC_SHOWN(a5),d0         ; frames ahead of the screen + 1
-            cmp.l   VC_SLOTSL(a5),d0
-            bge.s   .full
-            bsr     render
-            bra.s   main
-.full:      move.w  #1,VC_PLAYING(a5)       ; the ring is full: (keep) playing
+            bsr     step
+            tst.w   d0
+            bne.s   main
 .idle:      stop    #$2000                  ; until the next vertical blank
             bra.s   main
 .cmd:       clr.w   VC_CMD(a5)
@@ -190,6 +230,8 @@ main:       move.w  VC_CMD(a5),d0
             bra.s   main
 .c3:        clr.w   VC_PLAYING(a5)
             bsr     waitblit
+            clr.w   VC_PEND(a5)
+            clr.w   VC_FWANT(a5)
             clr.w   VC_STATE(a5)
             bra.s   main
 
@@ -210,6 +252,8 @@ header:     move.l  VC_DATA(a5),a0
 ; command 1: (re)start playing from frame 0
 start:      clr.w   VC_PLAYING(a5)
             bsr     waitblit
+            clr.w   VC_PEND(a5)
+            clr.w   VC_FWANT(a5)
             bsr     header
             bne     .out
             move.l  VC_DATA(a5),a0
@@ -244,7 +288,7 @@ start:      clr.w   VC_PLAYING(a5)
             clr.w   VC_RPASSES(a5)
             move.w  #1,VC_TICK(a5)
             lea     VC_PH(a5),a0
-            moveq   #9,d0
+            moveq   #11,d0
 .s4:        clr.l   (a0)+                   ; VC_PH and VC_LPH
             dbf     d0,.s4
             move.w  #$0200,cop_con0+2       ; blank until the first frame
@@ -254,6 +298,8 @@ start:      clr.w   VC_PLAYING(a5)
 ; command 2: render one frame (VC_ARG) into slot 0, show it, halt
 single:     clr.w   VC_PLAYING(a5)
             bsr     waitblit
+            clr.w   VC_PEND(a5)
+            clr.w   VC_FWANT(a5)
             bsr     header
             bne     .out
             move.l  VC_DATA(a5),a4
@@ -282,24 +328,97 @@ single:     clr.w   VC_PLAYING(a5)
 .out:       rts
 
 ; ---------------------------------------------------------------------------
-; render: the next stream frame into the next ring slot, with bookkeeping
+; step: one frame of the pipeline. d0 = 0 when the ring is full (nothing to do).
+; Phases (clock in VC_T, sums in VC_PH):
+;   0 wait for the last lines, start the clear   3 dots and CPU edges
+;   1 prepass (fill of the previous frame starts) 4 wait for that fill
+;   2 wait to start that fill                     5 feed the blitter lines
 ; ---------------------------------------------------------------------------
-render:     move.w  VC_RSLOT(a5),d0
+step:       move.l  VC_RENDERED(a5),d0
+            moveq   #0,d1
+            move.w  VC_PEND(a5),d1
+            add.l   d1,d0                   ; the frame to prepare
+            sub.l   VC_SHOWN(a5),d0
+            cmp.l   VC_SLOTSL(a5),d0
+            blt.s   .go
+            tst.w   VC_PEND(a5)             ; ring full: finish the pending frame
+            beq.s   .full
+            bsr     now
+            move.l  d0,VC_T(a5)
+            bsr     waitblit
+            tst.w   VC_FWANT(a5)
+            beq.s   .f1
+            bsr     startfill
+            bsr     waitblit
+.f1:        clr.w   VC_PEND(a5)
+            addq.l  #1,VC_RENDERED(a5)
+            bsr     now
+            sub.l   VC_T(a5),d0
+            add.l   d0,VC_PH+16(a5)         ; counts as fill wait
+            lea     VC_TIMES(a5),a0
+            move.w  VC_PIDX(a5),d1
+            add.w   d0,(a0,d1.w)            ; and as that frame's time
+.full:      move.w  #1,VC_PLAYING(a5)       ; (keep) playing
+            moveq   #0,d0
+            rts
+
+.go:        bsr     now
+            move.l  d0,VC_T(a5)
+            move.w  VC_RSLOT(a5),d0
             lsl.w   #2,d0
             lea     VC_SLOTTAB(a5),a0
-            move.l  (a0,d0.w),a3
+            move.l  (a0,d0.w),a3            ; this frame's slot
+            bsr     waitblit                ; the previous frame's lines
+            move.l  #$01000000,BLTCON0(a6)  ; clear: D only, minterm 0
+            move.w  #0,BLTDMOD(a6)
+            move.l  a3,BLTDPTH(a6)
+            move.w  #BLTFULL,BLTSIZE(a6)
+            bsr     now
+            move.l  d0,VC_T+4(a5)
             move.l  VC_DPTR(a5),a4
-            move.w  VC_DFRAME(a5),-(sp)
-            bsr     render_core
-            move.w  (sp)+,d7
-            move.l  VC_T+20(a5),d0          ; busy lines of this frame
-            sub.l   VC_T(a5),d0
+            bsr     prepass                 ; starts the pending fill when the clear is done
+            bsr     now
+            move.l  d0,VC_T+8(a5)
+            tst.w   VC_FWANT(a5)
+            beq.s   .started
+            bsr     waitblit                ; the clear
+            bsr     startfill
+            bra.s   .t3
+.started:   tst.w   VC_PEND(a5)
+            bne.s   .t3
+            bsr     waitblit                ; no fill: wait for the clear itself
+.t3:        bsr     now
+            move.l  d0,VC_T+12(a5)
+            bsr     dots                    ; the blitter fills the other slot meanwhile
+            bsr     cpuedges
+            bsr     now
+            move.l  d0,VC_T+16(a5)
+            bsr     waitblit                ; the fill
+            tst.w   VC_PEND(a5)
+            beq.s   .t5
+            addq.l  #1,VC_RENDERED(a5)      ; the previous frame is ready
+.t5:        bsr     now
+            move.l  d0,VC_T+20(a5)
+            move.w  #40,BLTCMOD(a6)         ; line constants
+            move.w  #40,BLTDMOD(a6)
+            move.l  #$ffff8000,BLTBDAT(a6)  ; BLTBDAT = $ffff, BLTADAT = $8000
+            move.w  #0,BLTAPTH(a6)
+            bsr     feed                    ; the last lines run on into the next step
+            bsr     now
+            move.l  d0,VC_T+24(a5)
+            move.l  a3,VC_PSLOT(a5)
+            move.w  #1,VC_PEND(a5)          ; this frame waits for its fill
+            move.w  #1,VC_FWANT(a5)         ; not started yet
+            move.w  VC_DFRAME(a5),d7
             add.w   d7,d7
+            move.w  d7,VC_PIDX(a5)
+            move.l  VC_T+24(a5),d0          ; this frame's time
+            sub.l   VC_T(a5),d0
             lea     VC_TIMES(a5),a0
             move.w  d0,(a0,d7.w)
             lea     VC_T(a5),a0             ; phase sums
             lea     VC_PH(a5),a1
-            moveq   #4,d1
+            moveq   #5,d1
 .ph:        move.l  4(a0),d0
             sub.l   (a0)+,d0
             add.l   d0,(a1)+
@@ -308,9 +427,9 @@ render:     move.w  VC_RSLOT(a5),d0
             move.w  VC_DFRAME(a5),d0
             cmp.w   VC_FRAMES(a5),d0
             blo.s   .same
-            lea     VC_PH(a5),a0            ; a full pass rendered
+            lea     VC_PH(a5),a0            ; a full pass prepared
             lea     VC_LPH(a5),a1
-            moveq   #4,d1
+            moveq   #5,d1
 .lp:        move.l  (a0),(a1)+
             clr.l   (a0)+
             dbf     d1,.lp
@@ -325,13 +444,27 @@ render:     move.w  VC_RSLOT(a5),d0
             blo.s   .ns
             moveq   #0,d0
 .ns:        move.w  d0,VC_RSLOT(a5)
-            addq.l  #1,VC_RENDERED(a5)      ; ready to be shown
+            moveq   #1,d0
+            rts
+
+; starts the fill of the pending frame (VC_PSLOT). Keeps all registers.
+startfill:  movem.l d0/a0,-(sp)
+            lea     CUSTOM,a0
+            move.l  #$09f00012,BLTCON0(a0)  ; fill: A to D, descending, exclusive fill
+            moveq   #0,d0
+            move.l  d0,BLTAMOD(a0)          ; BLTAMOD = BLTDMOD = 0
+            move.l  VCTL+VC_PSLOT,d0
+            add.l   #SLOTBYTES-2,d0
+            move.l  d0,BLTAPTH(a0)
+            move.l  d0,BLTDPTH(a0)
+            move.w  #BLTFULL,BLTSIZE(a0)
+            clr.w   VCTL+VC_FWANT
+            movem.l (sp)+,d0/a0
             rts
 
 ; ---------------------------------------------------------------------------
-; render_core: a4 = frame data (advanced to the next frame), a3 = slot.
-; Phases (clock in VC_T): clear + prepass, clear wait, CPU dots and edges,
-; blitter lines, fill.
+; render_core: the serial order, for single frames. a4 = frame data (advanced
+; to the next frame), a3 = slot. Clock: VC_T+0 start, VC_T+20 end.
 ; ---------------------------------------------------------------------------
 render_core:
             bsr     now
@@ -342,30 +475,17 @@ render_core:
             move.l  a3,BLTDPTH(a6)
             move.w  #BLTFULL,BLTSIZE(a6)
             bsr     prepass                 ; while the blitter clears
-            bsr     now
-            move.l  d0,VC_T+4(a5)
             bsr     waitblit
-            bsr     now
-            move.l  d0,VC_T+8(a5)
             bsr     dots
             bsr     cpuedges
-            bsr     now
-            move.l  d0,VC_T+12(a5)
             move.w  #40,BLTCMOD(a6)         ; line constants
             move.w  #40,BLTDMOD(a6)
             move.l  #$ffff8000,BLTBDAT(a6)  ; BLTBDAT = $ffff, BLTADAT = $8000
             move.w  #0,BLTAPTH(a6)
             bsr     feed
             bsr     waitblit
-            bsr     now
-            move.l  d0,VC_T+16(a5)
-            move.l  #$09f00012,BLTCON0(a6)  ; fill: A to D, descending, exclusive fill
-            moveq   #0,d0
-            move.l  d0,BLTAMOD(a6)          ; BLTAMOD = BLTDMOD = 0
-            lea     SLOTBYTES-2(a3),a0
-            move.l  a0,BLTAPTH(a6)
-            move.l  a0,BLTDPTH(a6)
-            move.w  #BLTFULL,BLTSIZE(a6)
+            move.l  a3,VC_PSLOT(a5)
+            bsr     startfill
             bsr     waitblit
             bsr     now
             move.l  d0,VC_T+20(a5)
@@ -378,19 +498,22 @@ render_core:
 ;   dot (4 bytes):           byte offset, mask
 ; Vertices are read as longs (x:y). An edge covers its rows y1 .. y2 - 1 (top
 ; to bottom; a shared vertex row is drawn once, a peak twice, which cancels).
+; After every ring: starts the pending fill if the blitter is free (pollfill).
 ; In: a3 = slot. Uses all registers; a5/a6 are restored.
 ; ---------------------------------------------------------------------------
 prepass:    movem.l a5-a6,-(sp)
-            lea     ROWTAB,a2
+            lea     RTAB,a2
+            lea     XTAB,a5
             lea     BLITLIST,a0
             lea     CPULIST,a1
             lea     DOTLIST,a6
             move.w  (a4)+,d7                ; rings
             bra     .rnext
 .ring:      move.w  d7,-(sp)
+            moveq   #0,d6
             move.w  (a4)+,d6                ; vertices (2 or more)
-            move.l  a4,a5                   ; the first vertex, for the closing edge
-            move.l  (a4)+,d0                ; previous vertex
+            move.l  (a4)+,d0                ; previous vertex = the first
+            move.l  d0,-(sp)                ; kept for the closing edge
             subq.w  #2,d6                   ; dbf count of the edges between listed vertices
 .edge:      move.l  (a4)+,d2                ; this vertex
 .body:      move.w  d2,d5
@@ -408,20 +531,16 @@ prepass:    movem.l a5-a6,-(sp)
 .have:      swap    d4                      ; dx (to the bottom end)
             move.w  d1,d3
             add.w   d3,d3
+            add.w   d3,d3
             move.w  (a2,d3.w),d3            ; top y * 40
-            swap    d1                      ; top x
+            swap    d1
+            lsl.w   #3,d1                   ; top x * 8: XTAB index
 cpumaxp     equ     *                       ; (an equ keeps the local label scope)
             cmp.w   #$7fff,d5               ; patched: dy <= CPUMAX goes to the CPU
             bls     .cpu
 
-.blit:      move.w  d1,d7
-            lsr.w   #4,d1
-            add.w   d1,d1
-            add.w   d1,d3                   ; word offset of the top pixel
-            and.w   #15,d7
-            ror.w   #4,d7
-            or.w    #$0b4a,d7               ; BLTCON0: A, C, D; D = A xor C
-            swap    d7
+.blit:      move.l  (a5,d1.w),d7            ; BLTCON0 : word offset of x
+            add.w   d7,d3                   ; word offset of the top pixel
             tst.w   d4
             bmi.s   .bl
             cmp.w   d5,d4
@@ -442,12 +561,12 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
             add.w   d1,d1                   ; 2 minor
             cmp.w   d1,d5
             blo.s   .bnd
-            move.w  d1,-(sp)                ; steps = major - major / (2 minor): stop before row y2
-            moveq   #0,d1
-            move.w  d5,d1
-            divu    (sp)+,d1
+            add.w   d1,d1                   ; minor * 4: RTAB index
+            move.w  2(a2,d1.w),d1           ; 65536 / (2 minor) + 1 (exact for major < 320)
+            mulu    d5,d1
+            swap    d1                      ; major / (2 minor)
             neg.w   d1
-            add.w   d5,d1
+            add.w   d5,d1                   ; steps = major - major / (2 minor): stop before row y2
             bra.s   .bset
 .bnd:       move.w  d5,d1                   ; major < 2 minor: steps = major
 .bset:      add.w   d4,d4
@@ -475,12 +594,9 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
 
 .cpu:       cmp.w   #1,d5
             bne.s   .cedge
-            move.w  d1,d0                   ; dot: one row, the top pixel
-            and.w   #7,d0
-            lsr.w   #3,d1
+            move.l  4(a5,d1.w),d1           ; dot: mask : byte offset of x
             add.w   d1,d3
-            move.w  #$80,d1
-            lsr.b   d0,d1
+            swap    d1
             move.w  d3,(a6)+
             move.w  d1,(a6)+
             bra.s   .skip
@@ -489,12 +605,9 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
             neg.w   d7
 .cpos:      cmp.w   d5,d7
             bhs     .blit                   ; x-major: the blitter
-            move.w  d1,d0                   ; y-major CPU edge
-            and.w   #7,d0
-            lsr.w   #3,d1
+            move.l  4(a5,d1.w),d1           ; y-major CPU edge: mask : byte offset of x
             add.w   d1,d3
-            move.w  #$80,d1
-            lsr.b   d0,d1
+            swap    d1
             move.w  d3,(a1)+                ; byte offset of the top pixel
             move.w  d1,(a1)+                ; its mask
             move.w  d5,d0
@@ -508,13 +621,18 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
 
 .skip:      move.l  d2,d0                   ; this vertex is the next edge's start
             dbf     d6,.edge
-            move.l  a5,d1                   ; closing edge back to the first vertex
-            beq.s   .rdone
-            move.l  (a5),d2
-            sub.l   a5,a5
-            moveq   #0,d6
+            tst.l   d6
+            bmi.s   .rdone                  ; the closing edge is done too
+            move.l  (sp)+,d2                ; closing edge, back to the first vertex
+            move.l  #$80000000,d6           ; one more body, then out (dbf leaves the high word)
             bra     .body
 .rdone:     move.w  (sp)+,d7
+            tst.w   VCTL+VC_FWANT           ; a fill waits: start it once the blitter is free
+            beq.s   .rnext
+            btst    #6,CUSTOM+DMACONR
+            btst    #6,CUSTOM+DMACONR
+            bne.s   .rnext
+            bsr     startfill
 .rnext:     dbf     d7,.ring
             move.l  a6,d0
             movem.l (sp)+,a5-a6

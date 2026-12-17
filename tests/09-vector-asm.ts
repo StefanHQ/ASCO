@@ -8,7 +8,7 @@
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook } from '../amigo/src/amigo';
 import { modelLines, modelFill, readGrid, diffGrid, type Line } from './mask-fill/mask';
-import { toVpl, classify, CODE, VCTL, DATA, SLOTBASE, VC, type Vpl } from './mask-fill/vpl';
+import { toVpl, classify, CODE, VCTL, DATA, SLOTBASE, SLOTBYTES, VC, type Vpl } from './mask-fill/vpl';
 import testData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
 
@@ -20,6 +20,7 @@ type DataKind = 'data' | 'cubes' | 'loaded';
 const DATASETS: Record<DataKind, DataSet | null> = {
     data: testData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: null,
 };
+const PHASES = ['lines tail', 'prepass', 'fill start', 'cpu dots+edges', 'fill wait', 'lines feed'];
 const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1 };
 let E: VAmigaHook | null = null;
 let vpl: Vpl | null = null;
@@ -55,6 +56,7 @@ async function restart(): Promise<void> {
     E!.write32(VCTL + VC.DATA, DATA);
     E!.write16(VCTL + VC.CMD, 1);
     if (E!.read32(MAP.STATUS + ST.HOOK) !== CODE && r32(VC.MAGIC) !== 0x56504c59) E!.write32(MAP.STATUS + ST.HOOK, CODE);
+    await until(() => r16(VC.CMD) === 0, 5000);         // the player took the command (its counters are reset)
     $('out').textContent = budgetText();
 }
 
@@ -64,7 +66,7 @@ function busyTable(): number[] {
     return t;
 }
 function phaseText(): string {
-    const n = r16(VC.FRAMES), names = ['clear + prepass', 'clear wait', 'cpu dots+edges', 'blitter lines', 'fill'];
+    const n = r16(VC.FRAMES), names = PHASES;
     return names.map((nm, i) => nm.padEnd(16) + pc(r32(VC.LPH + 4 * i) / n)).join('\n');
 }
 function budgetText(): string {
@@ -120,6 +122,16 @@ async function startVerify(): Promise<string> {
     return rep.join('\n');
 }
 
+/** The frame on screen right now against the model (the pipelined path, while playing). */
+function checkShown(): { frame: number; diff: number } | null {
+    const ds = DATASETS[ui.data];
+    if (!E || !ds || r16(VC.STATE) !== 1 || (r32(VC.SHOWN) | 0) < 0) return null;
+    const frame = r16(30), slot = SLOTBASE + r16(26) * SLOTBYTES;   // VC_SHOWF, VC_SSLOT
+    const got = readGrid(E.chip(), slot - 38 * 40);
+    const want = modelFill(modelLines(ds.frames[frame].lines, 'first'), 'edge-right-in');
+    return { frame, diff: diffGrid(got, want).count };
+}
+
 // --- Sweep: edge modes and ring sizes ---------------------------------------------------------
 async function measure(slots: number, cpumax: number): Promise<{ avg: number; worst: number; drops: number; ph: number[] } | null> {
     ui.slots = slots; ui.cpumax = cpumax;
@@ -127,7 +139,7 @@ async function measure(slots: number, cpumax: number): Promise<{ avg: number; wo
     const ok = await until(() => r16(VC.PASSES) >= 2, 600000);
     if (!ok) return null;
     const t = busyTable(), n = t.length;
-    return { avg: t.reduce((a, b) => a + b, 0) / n, worst: Math.max(...t), drops: r32(VC.PDROPS), ph: [0, 1, 2, 3, 4].map((i) => r32(VC.LPH + 4 * i) / n) };
+    return { avg: t.reduce((a, b) => a + b, 0) / n, worst: Math.max(...t), drops: r32(VC.PDROPS), ph: PHASES.map((_, i) => r32(VC.LPH + 4 * i) / n) };
 }
 async function startSweep(configs?: [number, number][]): Promise<string> {
     if (!E || busy) return '';
@@ -137,7 +149,7 @@ async function startSweep(configs?: [number, number][]): Promise<string> {
     const hold = DATASETS[ui.data]?.hold ?? 2;
     const rep = ['Sweep ' + ui.name + ': busy per frame in % of a 50 Hz frame (budget at ' + (50 / hold).toFixed(1) + ' fps: ' +
         (hold * 100) + '%), drops in the 2nd pass',
-    'edges  slots |  avg    worst | drops | clear+pre  clrwait  cpu    lines  fill'];
+    'edges  slots |  avg    worst | drops | ' + PHASES.map((p) => p.split(' ')[0].slice(0, 6).padStart(6)).join(' ')];
     for (const [slots, cpumax] of list) {
         const m = await measure(slots, cpumax);
         const name = cpumax === 0 ? 'blit' : cpumax === 1 ? 'dots' : 'cpu' + cpumax;
@@ -185,7 +197,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         log(r32(VC.MAGIC) === 0x56504c59 ? 'running' : 'ERROR the player did not start');
         setInterval(() => { if (!busy) showStats(); }, 250);
         (window as unknown as Record<string, unknown>).vpTest = {
-            startVerify, startSweep, out: () => $('out').textContent, cost: () => $('cost').textContent,
+            startVerify, startSweep, out: () => $('out').textContent, cost: () => $('cost').textContent, checkShown,
             stats: () => ({ state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
         };
     })
