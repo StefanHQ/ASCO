@@ -18,3 +18,10 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - `tools/glb2lines.mjs in.glb out.json`: animated meshes + one camera (export from Blender with Animation and Cameras on) to the same line-list JSON. Front faces are projected, merged into one outline per frame, clipped to the camera frame. `ref` = each object's convex-hull silhouette (an independent check). First run: `cd vectorplayer/tools && npm install` (polygon-clipping).
 - `data/cubes.glb` + `data/cubes.json`: two cubes, 100 frames, fixed camera. Test page shape "data (cubes.json)".
 - Limits: top-level nodes only (no parents), linear animation of translation and rotation, one perspective camera.
+
+## Image / video source (v0)
+- `tools/mask2lines.mjs <video|gif|folder> out.json [--tol 1] [--minarea 11] [--step 1] [--thresh 128] [--frames N]`: black-and-white mask footage to the same JSON. ffmpeg decodes; threshold, outline tracing along pixel edges (holes too), Douglas-Peucker simplify. No AI. Needs ffmpeg.
+  - `--tol` output pixels: the detail / edge-count dial. `--minarea` output px²: drops specks and small text. `--step 2`: every 2nd frame, half rate.
+  - `ref` = the outline at 0.3 px tolerance (near full detail), so the overlay shows what `--tol` costs.
+- Test page: **Load JSON** loads any of these files from your computer (nothing to commit); the side panel shows its budget (frames, edges per frame, size at 4 B/edge + 2 B/ring + 2 B/frame, KB/s).
+- Footage and its JSON stay out of the repo (third-party clips).
