@@ -1,5 +1,5 @@
 /*
- * Test 9: the vector mask player in 68000 asm (vectorplayer/asm/vplay.s).
+^ * Test 11: the vector mask player in 68000 asm (vectorplayer/asm/vplay.s).
  * The page loads the player and a VPL1 stream into chip RAM once and hands the
  * machine over (ST_HOOK); after that JS only reads the player's counters.
  * Verify renders single frames and compares them with the software model of
