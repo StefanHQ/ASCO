@@ -35,7 +35,7 @@ function budget(name: string, ds: DataSet): string {
     if (ds.tvq) return tvqBudget(name, ds.tvq);
     if (ds.packed) {
         const v = ds.packed, secs = ds.frames.length * v.hold / 50, c = ds.frames.map((f) => f.lines.length);
-        return [name + ' (packed VPK1)', 'frames      ' + ds.frames.length + ' @ ' + (50 / v.hold).toFixed(1) + ' fps (' + secs.toFixed(1) + ' s)',
+        return [name + (v.grid > 1 || v.mid ? ' (packed VPK2, grid ' + v.grid + (v.mid ? ', middle steps)' : ')') : ' (packed VPK1)'), 'frames      ' + ds.frames.length + ' @ ' + (50 / v.hold).toFixed(1) + ' fps (' + secs.toFixed(1) + ' s)',
             'edges/frame avg ' + (v.vertices / ds.frames.length).toFixed(0) + '  max ' + Math.max(...c) + '  min ' + Math.min(...c),
             'size        ' + (v.bytes / 1024).toFixed(1) + ' KB (' + (v.bytes / v.vertices).toFixed(2) + ' B/vertex)',
             'per second  ' + (v.bytes / secs / 1024).toFixed(1) + ' KB/s'].join('\n');
