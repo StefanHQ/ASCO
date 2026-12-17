@@ -1,0 +1,192 @@
+/*
+ * Test 9: the vector mask player in 68000 asm (vectorplayer/asm/vplay.s).
+ * The page loads the player and a VPL1 stream into chip RAM once and hands the
+ * machine over (ST_HOOK); after that JS only reads the player's counters.
+ * Verify renders single frames and compares them with the software model of
+ * test 8; Sweep measures edge modes and ring sizes.
+ */
+import * as Amigo from '../amigo/src/amigo';
+import type { VAmigaHook } from '../amigo/src/amigo';
+import { modelLines, modelFill, readGrid, diffGrid, type Line } from './mask-fill/mask';
+import { toVpl, classify, CODE, VCTL, DATA, SLOTBASE, VC, type Vpl } from './mask-fill/vpl';
+import testData from '../vectorplayer/data/test.json';
+import cubesData from '../vectorplayer/data/cubes.json';
+
+const { MAP, ST, LINES_PER_FRAME } = Amigo;
+const VPLAY_URL = new URL('../vectorplayer/prebuilt/vplay.bin', import.meta.url).href;
+
+interface DataSet { frames: { lines: Line[] }[]; hold?: number; }
+type DataKind = 'data' | 'cubes' | 'loaded';
+const DATASETS: Record<DataKind, DataSet | null> = {
+    data: testData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: null,
+};
+const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1 };
+let E: VAmigaHook | null = null;
+let vpl: Vpl | null = null;
+let busy = false;                               // a verify or sweep runs
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
+const log = (s: string): void => { $('log').textContent = s; };
+const pc = (lines: number, budget = LINES_PER_FRAME): string => (lines / budget * 100).toFixed(1) + '%';
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean, ms: number): Promise<boolean> {
+    const t0 = performance.now();
+    while (!cond()) { if (performance.now() - t0 > ms) return false; await sleep(20); }
+    return true;
+}
+const r16 = (o: number): number => E!.read16(VCTL + o);
+const r32 = (o: number): number => E!.read32(VCTL + o) >>> 0;
+
+// --- talking to the player -----------------------------------------------------------
+async function halt(): Promise<void> {
+    if (r32(VC.MAGIC) !== 0x56504c59) return;           // not running yet
+    E!.write16(VCTL + VC.CMD, 3);
+    await until(() => r16(VC.CMD) === 0 && r16(VC.STATE) === 0, 3000);
+}
+/** (Re)loads the stream and settings and starts playing. */
+async function restart(): Promise<void> {
+    const ds = DATASETS[ui.data];
+    if (!ds) return;
+    await halt();
+    vpl = toVpl(ds.frames, ds.hold ?? 2);
+    E!.writeBytes(DATA, vpl.bytes);
+    E!.write16(VCTL + VC.SLOTS, ui.slots);
+    E!.write16(VCTL + VC.CPUMAX, ui.cpumax);
+    E!.write32(VCTL + VC.DATA, DATA);
+    E!.write16(VCTL + VC.CMD, 1);
+    if (E!.read32(MAP.STATUS + ST.HOOK) !== CODE && r32(VC.MAGIC) !== 0x56504c59) E!.write32(MAP.STATUS + ST.HOOK, CODE);
+    $('out').textContent = budgetText();
+}
+
+function busyTable(): number[] {
+    const n = r16(VC.FRAMES), t: number[] = [];
+    for (let i = 0; i < n; i++) t.push(E!.read16(VCTL + VC.TIMES + 2 * i));
+    return t;
+}
+function phaseText(): string {
+    const n = r16(VC.FRAMES), names = ['clear + prepass', 'clear wait', 'cpu dots+edges', 'blitter lines', 'fill'];
+    return names.map((nm, i) => nm.padEnd(16) + pc(r32(VC.LPH + 4 * i) / n)).join('\n');
+}
+function budgetText(): string {
+    const ds = DATASETS[ui.data];
+    if (!ds || !vpl) return '';
+    const c = ds.frames.map((f) => classify(f.lines, ui.cpumax));
+    const sum = (k: 'blit' | 'cpu' | 'dots' | 'cpuRows'): string => (c.reduce((a, x) => a + x[k], 0) / c.length).toFixed(1);
+    return [ui.name, 'frames ' + vpl.frames + '  edges/frame avg ' + (vpl.edges / vpl.frames).toFixed(0) + ' max ' + vpl.maxEdges +
+        '  VPL1 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB',
+    'per frame: blitter lines ' + sum('blit') + ', cpu edges ' + sum('cpu') + ' (' + sum('cpuRows') + ' rows), dots ' + sum('dots')].join('\n');
+}
+
+function showStats(): void {
+    if (!E || r32(VC.MAGIC) !== 0x56504c59) return;
+    const st = r16(VC.STATE);
+    if (st === 0xff) { $('cost').textContent = 'bad data'; return; }
+    if (st !== 1) return;
+    const passes = r16(VC.PASSES), rp = r16(VC.RPASSES), hold = r16(VC.HOLD) || 2;
+    const shown = (r32(VC.SHOWN) + 1) >>> 0;
+    let s = 'shown ' + shown + ' | drops ' + r32(VC.DROPS);
+    if (rp > 0) {
+        const t = busyTable(), avg = t.reduce((a, b) => a + b, 0) / t.length, worst = Math.max(...t);
+        s += ' | busy avg ' + pc(avg) + ' worst ' + pc(worst) + ' of a 50 Hz frame (' + pc(avg, hold * LINES_PER_FRAME) + ' / ' +
+            pc(worst, hold * LINES_PER_FRAME) + ' of ' + (50 / hold).toFixed(1) + ' fps)';
+    }
+    if (passes > 0) s += ' | last pass drops ' + r32(VC.PDROPS);
+    $('cost').textContent = s;
+}
+
+// --- Verify: single frames against the model ---------------------------------------------
+async function startVerify(): Promise<string> {
+    const ds = DATASETS[ui.data];
+    if (!E || !ds || busy) return '';
+    busy = true;
+    const n = ds.frames.length, picks = [...new Set([0, n >> 2, n >> 1, (3 * n) >> 2, n - 1])];
+    const rep = ['Verify (asm slot vs software model), edges ' + ui.cpumax];
+    for (const f of picks) {
+        E.write16(VCTL + VC.DONE, 0xffff);
+        E.write16(VCTL + VC.ARG, f);
+        E.write16(VCTL + VC.CMD, 2);
+        const ok = await until(() => r16(VC.STATE) === 3 && r16(VC.DONE) === f, 5000);
+        if (!ok) { rep.push('frame ' + f + ': no answer (state ' + r16(VC.STATE) + ')'); continue; }
+        const got = readGrid(E.chip(), SLOTBASE - 38 * 40);
+        const want = modelFill(modelLines(ds.frames[f].lines, 'first'), 'edge-right-in');
+        const d = diffGrid(got, want);
+        rep.push(('frame ' + f).padEnd(11) + (d.count === 0 ? 'MATCH' : 'DIFF ' + d.count + ' px, first at ' + d.x + ',' + d.y) +
+            '  busy ' + pc(r16(VC.LAST)));
+        $('out').textContent = rep.join('\n');
+    }
+    busy = false;
+    await restart();
+    $('out').textContent = rep.join('\n');
+    return rep.join('\n');
+}
+
+// --- Sweep: edge modes and ring sizes ---------------------------------------------------------
+async function measure(slots: number, cpumax: number): Promise<{ avg: number; worst: number; drops: number; ph: number[] } | null> {
+    ui.slots = slots; ui.cpumax = cpumax;
+    await restart();
+    const ok = await until(() => r16(VC.PASSES) >= 2, 600000);
+    if (!ok) return null;
+    const t = busyTable(), n = t.length;
+    return { avg: t.reduce((a, b) => a + b, 0) / n, worst: Math.max(...t), drops: r32(VC.PDROPS), ph: [0, 1, 2, 3, 4].map((i) => r32(VC.LPH + 4 * i) / n) };
+}
+async function startSweep(configs?: [number, number][]): Promise<string> {
+    if (!E || busy) return '';
+    busy = true;
+    const keep = { slots: ui.slots, cpumax: ui.cpumax };
+    const list = configs ?? [[2, 0], [2, 1], [2, 4], [2, 8], [3, 1], [4, 1], [6, 1], [8, 1]];
+    const hold = DATASETS[ui.data]?.hold ?? 2;
+    const rep = ['Sweep ' + ui.name + ': busy per frame in % of a 50 Hz frame (budget at ' + (50 / hold).toFixed(1) + ' fps: ' +
+        (hold * 100) + '%), drops in the 2nd pass',
+    'edges  slots |  avg    worst | drops | clear+pre  clrwait  cpu    lines  fill'];
+    for (const [slots, cpumax] of list) {
+        const m = await measure(slots, cpumax);
+        const name = cpumax === 0 ? 'blit' : cpumax === 1 ? 'dots' : 'cpu' + cpumax;
+        rep.push(m ? name.padEnd(6) + String(slots).padStart(6) + ' | ' + pc(m.avg).padStart(6) + ' ' + pc(m.worst).padStart(7) + ' | ' +
+            String(m.drops).padStart(5) + ' | ' + m.ph.map((x) => pc(x).padStart(6)).join(' ') : name + ' ' + slots + ': timeout');
+        $('out').textContent = rep.join('\n');
+    }
+    ui.slots = keep.slots; ui.cpumax = keep.cpumax;
+    busy = false;
+    await restart();
+    $('out').textContent = rep.join('\n');
+    return rep.join('\n');
+}
+
+// --- page ------------------------------------------------------------------------------------------
+$<HTMLSelectElement>('data').onchange = (e) => {
+    ui.data = (e.target as HTMLSelectElement).value as DataKind;
+    ui.name = ui.data === 'data' ? 'test.json' : ui.data === 'cubes' ? 'cubes.json' : ui.name;
+    void restart().catch((err: Error) => { $('out').textContent = err.message; });
+};
+$<HTMLSelectElement>('slots').onchange = (e) => { ui.slots = Number((e.target as HTMLSelectElement).value); void restart(); };
+$<HTMLSelectElement>('edges').onchange = (e) => { ui.cpumax = Number((e.target as HTMLSelectElement).value); void restart(); };
+$<HTMLInputElement>('load').onchange = async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+        const ds = JSON.parse(await file.text()) as DataSet & { format?: string };
+        if (ds.format !== 'mask-lines' || !Array.isArray(ds.frames) || !ds.frames.length) throw new Error('not a mask-lines file');
+        DATASETS.loaded = ds;
+        const opt = $<HTMLOptionElement>('loadedOpt');
+        opt.disabled = false; opt.textContent = 'file: ' + file.name;
+        $<HTMLSelectElement>('data').value = 'loaded'; ui.data = 'loaded'; ui.name = file.name;
+        await restart();
+    } catch (err) { $('out').textContent = 'Load failed: ' + (err as Error).message; }
+};
+$('verify').onclick = () => { void startVerify(); };
+$('sweep').onclick = () => { void startSweep(); };
+
+Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
+    .then(async (w) => {
+        E = w.vAmigaHook;
+        E.writeBytes(CODE, new Uint8Array(await (await fetch(VPLAY_URL)).arrayBuffer()));
+        await restart();
+        await until(() => r32(VC.MAGIC) === 0x56504c59, 5000);
+        log(r32(VC.MAGIC) === 0x56504c59 ? 'running' : 'ERROR the player did not start');
+        setInterval(() => { if (!busy) showStats(); }, 250);
+        (window as unknown as Record<string, unknown>).vpTest = {
+            startVerify, startSweep, out: () => $('out').textContent, cost: () => $('cost').textContent,
+            stats: () => ({ state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
+        };
+    })
+    .catch((e: Error) => { log('ERROR ' + e.message); console.error(e); });
