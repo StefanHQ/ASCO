@@ -30,7 +30,24 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - `tools/pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S] [--ladder 1,1.5,2,3,4,6]`: packs every outline as small steps from vertex to vertex (1 byte when both steps are in -8..7, else 3). With a budget it traces the footage at the ladder of tolerances and keeps, per frame, the finest one that fits: an even stream where heavy frames give up detail. Writes `out.vpk.txt`: per frame the tolerance, bytes and wrong pixels against the full outline. Checks its own round trip.
 - Steady stream: `--kbs K --buffer BYTES` loads K KB/s into a read-ahead buffer (full at the start); heavy frames borrow from light ones, and when the buffer would run dry the frame that loses the fewest pixels per byte saved steps down. Dancers at 5.3 KB/s: a 4 KB buffer cuts the worst frame from 2785 to 1778 wrong pixels against the per-frame cap; 16 KB to 982.
 - Format: the comment at the top of `pack.mjs`. Page decoder: `tests/mask-fill/vpk.ts` (test page 8, **Load file** takes .vpk).
-- Frame-to-frame deltas: not yet. Each frame is simplified on its own, so only about 4% of vertices repeat from the previous frame (about 20% within 1 px); it needs a tracer that keeps vertices alive across frames first.
+- Frame-to-frame deltas: measured, not built (see Coherent tracing below).
+## Coherent tracing (vertices kept between frames)
+- `tools/mask2lines.mjs ... --keep R`: a vertex of the last frame that lies within R output pixels of the new outline stays exactly where it was; the outline between kept vertices is simplified as usual, and kept vertices the outline no longer needs are dropped. Less edge jitter where the shape holds still.
+- `--track R`: the same, but a kept vertex moves onto the new outline (it follows the shape); every frame gets `ids` (a stable id per vertex) for delta tests.
+- `tools/deltaest.mjs tracked.json`: the size a frame-delta stream would have (sketch format in its header: keep / move / drop / insert runs against the last frame's outline), next to VPK1. Sizes only, no decoder.
+- Dancers, tol 2 (fast motion):
+
+| | edges/frame | same vertex as the last frame | VPK1 | wrong pixels | delta estimate |
+|---|---|---|---|---|---|
+| plain | 93 | 3.8% | 95.5 KB | 2.59% | |
+| keep 1 | 95 | 18.8% | 95.9 KB | 2.74% | |
+| keep 2 | 100 | 26.5% | 97.9 KB | 2.89% | |
+| track 2 | 95 | 31.5% carried over, moved 1.0 px avg | 94.8 KB | 2.84% | 104% of VPK1 |
+| track 8 | 95 | 57.3% carried over, moved 2.5 px avg | 94.4 KB | 3.17% | 101% of VPK1 |
+
+- Chevron GIF, tol 1 (more static): delta estimate 79% of VPK1 (track 2 and 4).
+- So far: deltas do not pay on fast motion (about half the vertices are new every frame); `--keep 1` buys 5x more steady vertices for +0.4% size.
+
 ## asm player (track 1)
 - `asm/vplay.s` -> `prebuilt/vplay.bin`: the 68000 player. Test page **11-vector-asm** loads it and a VPL1 stream (made from the JSON by `tests/mask-fill/vpl.ts`) into chip RAM and hands the machine over; JS then only reads counters.
 - Per frame: blitter clear, prepass (edges into blitter / CPU lists), CPU dots (1-row edges) and CPU edges (y-major, up to N rows), blitter lines (one pixel per row, XOR), blitter fill. Pixel-exact with the god-mode model (Verify, and `vp_headless.py check` while playing).
