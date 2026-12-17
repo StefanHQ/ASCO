@@ -93,3 +93,11 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - Page: data, rate (source / 50 / 25 fps), arena size (in full frames), edges (blitter / dots / cpu N), Verify, Sweep.
 - Build: `vasmm68k_mot -quiet -Fbin -m68000 -o vectorplayer/prebuilt/vplay.bin vectorplayer/asm/vplay.s` (vasm 2.0f; CI does not assemble, commit the .bin).
 - `tools/vp_headless.py`: verify / sweep / check / look from the command line (local dev server).
+
+## Rows mode (1x2 / 1x4) in the asm player
+
+- **What:** each row of the data is shown 2 or 4 screen lines high. Page 11: the `1x1 / 1x2 / 1x4` select (`VC_ROWS`).
+- **Why:** the player draws 2 or 4 times fewer rows: less blitter and CPU, smaller buffers.
+- **How:** the page divides y by N before packing (VPL2 in rows). `buildrows` makes one copper entry per screen line
+  (WAIT, BPL1MOD, slot). BPL1MOD = -S repeats a row, 0 goes on; per frame `showrows` sets the plane on / off slots
+  and rewrites the -S values only when the box width changes.
