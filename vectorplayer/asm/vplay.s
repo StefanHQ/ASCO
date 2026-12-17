@@ -145,6 +145,10 @@ VC_HEAD     equ     272     ; l P  arena: next free byte
 VC_AEND     equ     276     ; l P  arena end
 VC_SBUF     equ     280     ; l P  on screen: buffer
 VC_SBOX     equ     284     ; 4 b P  on screen: box
+VC_ROWS     equ     288     ; w J  rows shown N lines high (1, 2, 4): the data's rows are N screen lines
+VC_RS       equ     290     ; w P  rows mode: the bytes per row patched into the copper list
+VC_RON      equ     292     ; l P  rows mode: copper entry that turns the plane on (0: none)
+VC_ROFF     equ     296     ; l P  and off
 VC_TIMES    equ     512     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
@@ -319,7 +323,18 @@ start:      clr.w   VC_PLAYING(a5)
             moveq   #11,d0
 .s4:        clr.l   (a0)+                   ; VC_PH and VC_LPH
             dbf     d0,.s4
+            move.w  #0,BPL1MOD(a6)
             move.l  #$fffffffe,cop_var      ; blank until the first frame
+            move.w  VC_ROWS(a5),d0
+            beq.s   .r1
+            cmp.w   #4,d0
+            bls.s   .r2
+.r1:        moveq   #1,d0
+.r2:        move.w  d0,VC_ROWS(a5)
+            cmp.w   #1,d0
+            beq.s   .r3
+            bsr     buildrows               ; a copper entry for every screen line of the region
+.r3:
             move.w  #1,VC_STATE(a5)
 .out:       rts
 
@@ -624,7 +639,9 @@ startfill:  movem.l d0/a0,-(sp)
 ; showcop: the copper shows a frame. a0 -> buffer (l), box (4 b). Fetch = the box's words
 ; (DDFSTRT/DDFSTOP), plane DMA on from its first row to after its last (waits past line 255
 ; go through the $ffdf wrap). Uses d0-d2, a1.
-showcop:    move.l  (a0),d0
+showcop:    cmp.w   #1,VC_ROWS(a5)
+            bne     showrows
+            move.l  (a0),d0
             move.w  d0,cop_ptl+2
             swap    d0
             move.w  d0,cop_pth+2
@@ -667,6 +684,113 @@ showcop:    move.l  (a0),d0
             move.l  #(BPLCON0<<16)!$0200,(a1)+
 .end:       move.l  #$fffffffe,(a1)
             rts
+
+; --- rows mode: the data's rows are N screen lines high -------------------------------------------
+; The copper has an entry for each screen line of the region ($52..$106): wait for the line, BPL1MOD
+; (-S: show the same row again, 0: go on to the next), and a slot that is a no-op or turns the plane
+; on / off. Per frame: the pointer, the fetch (DDF), the on and off slots, and the -S values when S
+; changes. The buffer is rendered N times lower than shown.
+ROWENT      equ     12
+ROWLINES    equ     181
+buildrows:  lea     cop_var,a1
+            moveq   #0,d1                   ; line offset from $52
+.b:         move.w  d1,d0
+            add.w   #$52,d0
+            cmp.w   #$100,d0
+            bne.s   .b1
+            move.l  #$ffdffffe,(a1)+        ; past line 255
+.b1:        move.b  d0,(a1)+
+            move.b  #$01,(a1)+
+            move.w  #$fffe,(a1)+
+            move.l  #(BPL1MOD<<16)!0,(a1)+
+            move.l  #$01fe0000,(a1)+        ; no-op slot
+            addq.w  #1,d1
+            cmp.w   #ROWLINES,d1
+            blo.s   .b
+            move.l  #$fffffffe,(a1)
+            clr.w   VC_RS(a5)
+            clr.l   VC_RON(a5)
+            rts
+
+; d0 = line offset (0..180) -> a1 = its copper entry
+rowent:     move.w  d0,-(sp)
+            mulu    #ROWENT,d0
+            lea     cop_var,a1
+            add.w   d0,a1
+            move.w  (sp)+,d0
+            cmp.w   #$100-$52,d0
+            blo.s   .r
+            addq.w  #4,a1                   ; after the wrap entry
+.r:         rts
+
+; showrows: as showcop, rows mode. a0 -> buffer (l), box (4 b). Uses d0-d2, a1.
+showrows:   move.l  (a0),d0
+            move.w  d0,cop_ptl+2
+            swap    d0
+            move.w  d0,cop_pth+2
+            move.l  VC_RON(a5),d0           ; last frame's on / off slots back to no-ops
+            beq.s   .n
+            move.l  d0,a1
+            move.l  #$01fe0000,8(a1)
+            move.l  VC_ROFF(a5),a1
+            move.l  #$01fe0000,8(a1)
+            clr.l   VC_RON(a5)
+.n:         moveq   #0,d0
+            moveq   #0,d1
+            move.b  6(a0),d0                ; first row
+            move.b  7(a0),d1                ; last row
+            cmp.w   d0,d1
+            blo     .end                    ; empty frame: the plane stays off
+            moveq   #0,d2
+            move.b  4(a0),d2                ; first word
+            lsl.w   #3,d2
+            add.w   #$38,d2
+            move.w  d2,cop_ddf+2            ; DDFSTRT
+            moveq   #0,d2
+            move.b  5(a0),d2                ; last word
+            lsl.w   #3,d2
+            add.w   #$38,d2
+            move.w  d2,cop_ddf+6            ; DDFSTOP
+            moveq   #0,d2
+            move.b  5(a0),d2
+            sub.b   4(a0),d2
+            addq.w  #1,d2
+            add.w   d2,d2                   ; bytes per row
+            cmp.w   VC_RS(a5),d2
+            beq.s   .same
+            move.w  d2,VC_RS(a5)
+            movem.l d0-d1,-(sp)             ; -S into every line that shows its row again
+            neg.w   d2
+            moveq   #0,d0
+            moveq   #0,d1                   ; phase in the row
+.p:         addq.w  #1,d1
+            cmp.w   VC_ROWS(a5),d1
+            bne.s   .p1
+            moveq   #0,d1
+            bra.s   .p2                     ; the row's last line: the modulo stays 0
+.p1:        move.w  d0,-(sp)
+            bsr     rowent
+            move.w  (sp)+,d0
+            move.w  d2,6(a1)
+.p2:        addq.w  #1,d0
+            cmp.w   #ROWLINES,d0
+            blo.s   .p
+            movem.l (sp)+,d0-d1
+.same:      move.w  VC_ROWS(a5),d2
+            mulu    d2,d0                   ; first screen line (offset)
+            addq.w  #1,d1
+            mulu    d2,d1                   ; first line after the last row
+            cmp.w   #ROWLINES-1,d1
+            bls.s   .c
+            move.w  #ROWLINES-1,d1
+.c:         bsr     rowent
+            move.l  #(BPLCON0<<16)!$1200,8(a1)
+            move.l  a1,VC_RON(a5)
+            move.w  d1,d0
+            bsr     rowent
+            move.l  #(BPLCON0<<16)!$0200,8(a1)
+            move.l  a1,VC_ROFF(a5)
+.end:       rts
 
 ; ---------------------------------------------------------------------------
 ; render_core: the serial order, for single frames. a4 = frame data (advanced
@@ -1042,5 +1166,5 @@ cop_ddf:    dc.w    DDFSTRT,$38,DDFSTOP,$d0
 cop_pth:    dc.w    BPL1PTH,0
 cop_ptl:    dc.w    BPL1PTL,0
             dc.w    BPLCON0,$0200
-cop_var:    dc.w    $ffff,$fffe             ; showcop: waits + plane DMA on / off, then the end
-            ds.w    14
+cop_var:    dc.w    $ffff,$fffe             ; showcop: waits + plane DMA on / off, then the end;
+            ds.b    ROWENT*(ROWLINES)+8     ; rows mode: one entry a line (buildrows)

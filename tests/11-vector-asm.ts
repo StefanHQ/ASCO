@@ -7,7 +7,7 @@
  */
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook } from '../amigo/src/amigo';
-import { modelLines, modelFill, diffGrid, RW, RH, type Line } from './mask-fill/mask';
+import { modelLines, modelFill, diffGrid, RW, RH, RY0, type Line } from './mask-fill/mask';
 import { toVpl, classify, readBox, CODE, VCTL, DATA, VC, type Vpl } from './mask-fill/vpl';
 import testData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
@@ -21,7 +21,17 @@ const DATASETS: Record<DataKind, DataSet | null> = {
     data: testData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: null,
 };
 const PHASES = ['lines tail', 'prepass', 'fill start', 'cpu dots+edges', 'fill wait', 'lines feed'];
-const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1, hold: 0 };
+const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1, hold: 0, rows: 1 };
+/** rows mode: each row of the data is ui.rows screen lines; the player draws rows (y / rows), the copper repeats them */
+let rowsCache: { src: unknown; rows: number; frames: { lines: Line[] }[] } | null = null;
+function framesOf(ds: { frames: { lines: Line[] }[] }): { lines: Line[] }[] {
+    if (ui.rows === 1) return ds.frames;
+    if (rowsCache && rowsCache.src === ds && rowsCache.rows === ui.rows) return rowsCache.frames;
+    const y = (v: number): number => RY0 + Math.round((v - RY0) / ui.rows);
+    const frames = ds.frames.map((f) => ({ lines: f.lines.map((l) => [l[0], y(l[1]), l[2], y(l[3])] as Line) }));
+    rowsCache = { src: ds, rows: ui.rows, frames };
+    return frames;
+}
 let E: VAmigaHook | null = null;
 let vpl: Vpl | null = null;
 let busy = false;                               // a verify or sweep runs
@@ -49,10 +59,11 @@ async function restart(): Promise<void> {
     const ds = DATASETS[ui.data];
     if (!ds) return;
     await halt();
-    vpl = toVpl(ds.frames, ui.hold || ds.hold || 2);
+    vpl = toVpl(framesOf(ds), ui.hold || ds.hold || 2);
     E!.writeBytes(DATA, vpl.bytes);
     E!.write16(VCTL + VC.SLOTS, ui.slots);
     E!.write16(VCTL + VC.CPUMAX, ui.cpumax);
+    E!.write16(VCTL + VC.ROWS, ui.rows);
     E!.write32(VCTL + VC.DATA, DATA);
     E!.write16(VCTL + VC.CMD, 1);
     if (E!.read32(MAP.STATUS + ST.HOOK) !== CODE && r32(VC.MAGIC) !== 0x56504c59) E!.write32(MAP.STATUS + ST.HOOK, CODE);
@@ -72,7 +83,7 @@ function phaseText(): string {
 function budgetText(): string {
     const ds = DATASETS[ui.data];
     if (!ds || !vpl) return '';
-    const c = ds.frames.map((f) => classify(f.lines, ui.cpumax));
+    const c = framesOf(ds).map((f) => classify(f.lines, ui.cpumax));
     const sum = (k: 'blit' | 'cpu' | 'dots' | 'cpuRows'): string => (c.reduce((a, x) => a + x[k], 0) / c.length).toFixed(1);
     return [ui.name, 'frames ' + vpl.frames + '  edges/frame avg ' + (vpl.edges / vpl.frames).toFixed(0) + ' max ' + vpl.maxEdges +
         '  VPL2 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB',
@@ -110,7 +121,7 @@ async function startVerify(): Promise<string> {
         const ok = await until(() => r16(VC.STATE) === 3 && r16(VC.DONE) === f, 5000);
         if (!ok) { rep.push('frame ' + f + ': no answer (state ' + r16(VC.STATE) + ')'); continue; }
         const got = readBox(E.chip(), r32(VC.SBUF), r32(VC.SBOX), RW, RH);
-        const want = modelFill(modelLines(ds.frames[f].lines, 'first'), 'edge-right-in');
+        const want = modelFill(modelLines(framesOf(ds)[f].lines, 'first'), 'edge-right-in');
         const d = diffGrid(got, want);
         rep.push(('frame ' + f).padEnd(11) + (d.count === 0 ? 'MATCH' : 'DIFF ' + d.count + ' px, first at ' + d.x + ',' + d.y) +
             '  busy ' + pc(r16(VC.LAST)));
@@ -132,7 +143,7 @@ function checkShown(): { frame: number; diff: number } | null {
         if (frame === r16(VC.SHOWF) && buf === r32(VC.SBUF)) break;
     }
     const got = readBox(E.chip(), buf, box, RW, RH);
-    const want = modelFill(modelLines(ds.frames[frame].lines, 'first'), 'edge-right-in');
+    const want = modelFill(modelLines(framesOf(ds)[frame].lines, 'first'), 'edge-right-in');
     return { frame, diff: diffGrid(got, want).count };
 }
 
@@ -177,6 +188,7 @@ $<HTMLSelectElement>('data').onchange = (e) => {
 };
 $<HTMLSelectElement>('rate').onchange = (e) => { ui.hold = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('slots').onchange = (e) => { ui.slots = Number((e.target as HTMLSelectElement).value); void restart(); };
+$<HTMLSelectElement>('rows').onchange = (e) => { ui.rows = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('edges').onchange = (e) => { ui.cpumax = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLInputElement>('load').onchange = async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
