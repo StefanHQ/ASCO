@@ -15,7 +15,8 @@ import {
     testPoses, newStats, type Pose, type Span, type Run, type Stats,
 } from './maze-live/maze';
 import {
-    COLOURS as GREYS, CLASS_R, colourAt, floorColours, patternTable, levelsOf, type Period, type Shade,
+    paletteOf, classRed, greysOf, colourAt, floorColours, patternTable, levelsOf,
+    type Period, type Planes, type Shade,
 } from './maze-live/dither';
 import {
     edgePlans, maskBlits, modelMask, maskAt, truthMask, readMask, diffCount, STRIDE, type RowPlan, type Parts,
@@ -27,24 +28,20 @@ const { MAP, REG, LINES_PER_FRAME } = Amigo;
 const COP = [MAP.COPPER_A, MAP.COPPER_B];
 const CPU_LIST = 0x0B0000;                          // the blit list the host runs
 const LINE_BASE = 0x011000, MASK_BASE = 0x012000;   // line planes: 0x100 per buffer; mask: 0x1000 per buffer
-const linePlane1 = (b: number): number => LINE_BASE + b * 0x100;
-const linePlane3 = (b: number): number => LINE_BASE + b * 0x100 + 0x80;
+const ZERO_BASE = 0x014000;                         // 90 rows of zeros for plane 4, which plane 5 drags along
+const linePlane = (b: number, p: number): number => LINE_BASE + b * 0x100 + p * 0x40;   // playfield 1, one 40-byte row per plane
 const maskPlane = (b: number): number => MASK_BASE + b * 0x1000;
 const ROW = 40, SCREEN_H = 2 * HALF;
 const FIRST_LINE = 0x2C, HORIZON = FIRST_LINE + HALF;
 
-// Three greys for everything: walls (playfield 1, indices 1-3) and floor / ceiling (playfield 2, index 1,
-// which the copper rewrites per row). COLOR00 is only the border and anything undrawn.
+// Greys for everything: walls (playfield 1, COLOR01 up) and floor / ceiling (playfield 2, COLOR09, which
+// the copper rewrites per row). COLOR00 is only the border and anything undrawn.
 const PF2 = REG.COLOR00 + 2 * 9;
-const BASE_COLOURS: [number, number][] = [
-    [REG.COLOR00, GREYS[0]], [REG.COLOR00 + 2 * 1, GREYS[1]], [REG.COLOR00 + 2 * 2, GREYS[2]],
-    [REG.COLOR00 + 2 * 3, GREYS[3]], [PF2, GREYS[1]],
-];
 
 // parts: only the automated cost split changes it. clean: snap to the 5 levels that read as a shade.
 // offset: pixels the copper delays playfield 1 (the walls) by on odd lines; 0 = off.
-const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0 };
-const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean });
+const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes };
+const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean, planes: ui.planes });
 const S = { frame: 0, draw: 0, done: 1, cop: 0 };
 let pose: Pose = { ...START };
 let pending = false;                                     // a UI change, applied in the frame hook
@@ -60,19 +57,24 @@ let last: Frame | null = null;
 // the floor / ceiling colour of each ceiling row, and the two copper lists: all static, built once per
 // dither period. Only which of the two is used changes per frame (one per buffer).
 let floorCol = floorColours(HALF, K, shadeOf());
-let patterns = patternTable(ui.period);
+let patterns = patternTable(shadeOf());
 let copperWords = 0;
 
 /** One buffer's copper list. Static: the plane pointers, the mirror at the horizon, and the floor /
  *  ceiling gradient as a COLOR09 write on every row where the dithered colour changes. */
 function copperList(buf: number): number[] {
     const c = new Amigo.Copper();
-    c.move32(REG.BPL1PTH, linePlane1(buf));                 // plane 1: the line
+    c.move32(REG.BPL1PTH, linePlane(buf, 0));               // plane 1: the line
     c.move32(REG.BPL1PTH + 4, maskPlane(buf) + 2);          // plane 2: the mask (skipping its padding word)
-    c.move32(REG.BPL1PTH + 8, linePlane3(buf));             // plane 3: the line
-    c.move(REG.BPL1MOD, -ROW);                              // planes 1, 3: back to the start of the same row
-    c.move(REG.BPL2MOD, STRIDE - ROW);                      // plane 2: on to the next mask row
-    const colOf = (y: number): number => GREYS[floorCol[y < HALF ? y : SCREEN_H - 1 - y]];
+    c.move32(REG.BPL1PTH + 8, linePlane(buf, 1));           // plane 3: the line
+    if (ui.planes === 3) {
+        c.move32(REG.BPL1PTH + 12, ZERO_BASE + 2);          // plane 4: zeros, dragged along by plane 5
+        c.move32(REG.BPL1PTH + 16, linePlane(buf, 2));      // plane 5: the line's third bit
+    }
+    c.move(REG.BPL1MOD, -ROW);                              // odd planes: back to the start of the same row
+    c.move(REG.BPL2MOD, STRIDE - ROW);                      // even planes: on to the next mask row
+    const pal = paletteOf(ui.planes);
+    const colOf = (y: number): number => pal[floorCol[y < HALF ? y : SCREEN_H - 1 - y]];
     const scrollOf = (y: number): number => (y & 1) ? ui.offset : 0;    // PF1H only: the mask never moves
     c.move(PF2, colOf(0));
     c.move(REG.BPLCON1, scrollOf(0));
@@ -82,6 +84,7 @@ function copperList(buf: number): number[] {
         c.wait(FIRST_LINE + y);                             // hpos 7: before the fetch starts (DDFSTRT 0x38)
         if (mirror) {
             c.move32(REG.BPL1PTH + 4, maskPlane(buf) + (HALF - 1) * STRIDE + 2);  // plane 2: the last mask row again
+            if (ui.planes === 3) c.move32(REG.BPL1PTH + 12, ZERO_BASE + (HALF - 1) * STRIDE + 2);
             c.move(REG.BPL2MOD, -STRIDE - ROW);             // ... and then one row back each line
         }
         if (scroll) c.move(REG.BPLCON1, scrollOf(y));
@@ -93,24 +96,28 @@ function copperList(buf: number): number[] {
 /** The two 40-byte line planes of a run list. Each run's level is a 16-pixel pattern of colour indices,
  *  locked to column 0: plane 1 carries bit 0 of the index, plane 3 bit 1.
  *  In asm this is `move.w` of the pattern word across the run's words, with a mask at each end. */
-function linePlanes(runs: Run[]): [Uint8Array, Uint8Array] {
-    const p1 = new Uint8Array(ROW), p3 = new Uint8Array(ROW);
+function linePlanes(runs: Run[]): Uint8Array[] {
+    const out = Array.from({ length: ui.planes }, () => new Uint8Array(ROW));
     for (const r of runs) {
-        const [w1, w3] = patterns[r.level];
+        const w = patterns[r.level];
         for (let x = r.x0; x <= r.x1; x++) {
             const bit = 0x80 >> (x & 7), sh = 15 - (x & 15);
-            if ((w1 >>> sh) & 1) p1[x >> 3] |= bit;
-            if ((w3 >>> sh) & 1) p3[x >> 3] |= bit;
+            for (let p = 0; p < w.length; p++) if ((w[p] >>> sh) & 1) out[p][x >> 3] |= bit;
         }
     }
-    return [p1, p3];
+    return out;
 }
 
 /** Rebuilds everything that depends on the dither period: the pattern table, the floor gradient and
  *  both copper lists. Called at setup and when the period is changed. */
 function rebuild(E: VAmigaHook): void {
-    patterns = patternTable(ui.period);
-    floorCol = floorColours(HALF, K, shadeOf());
+    const sh = shadeOf();
+    patterns = patternTable(sh);
+    floorCol = floorColours(HALF, K, sh);
+    E.pokeReg(REG.BPLCON0, ui.planes === 3 ? 0x5600 : 0x3600);  // 5 planes for 3 odd ones: plane 4 comes along
+    const pal = paletteOf(ui.planes);
+    E.pokeReg(REG.COLOR00, pal[0]);
+    for (let i = 1; i <= 7; i++) E.pokeReg(REG.COLOR00 + 2 * i, i < pal.length ? pal[i] : 0x000);
     for (let b = 0; b < 2; b++) {
         const words = copperList(b);
         copperWords = words.length;
@@ -124,9 +131,8 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     const spans = buildSpans(cam, spacing, stats);
     const runs = shadeRuns(cam, spans, shadeOf());
     const plans = edgePlans(spans);
-    const [p1, p3] = linePlanes(runs);
-    E.writeBytes(linePlane1(S.draw), p1);
-    E.writeBytes(linePlane3(S.draw), p3);
+    const planes = linePlanes(runs);
+    planes.forEach((bytes, i) => E.writeBytes(linePlane(S.draw, i), bytes));
     E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlits(plans, maskPlane(S.draw), ui.parts)));
     Amigo.setCpuBlits(E, true, CPU_LIST);
     // the display shows the buffers drawn in the previous frame: its copper list is already in memory
@@ -139,9 +145,8 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
 }
 
 function setup(E: VAmigaHook): void {
-    E.chip().fill(0, LINE_BASE, MASK_BASE + 0x2000);
+    E.chip().fill(0, LINE_BASE, ZERO_BASE + HALF * STRIDE);     // includes plane 4's buffer, which stays zero
     E.pokeReg(REG.DMACON, 0x7FFF);
-    E.pokeReg(REG.BPLCON0, 0x3600);                         // 3 planes, dual playfield, colour
     E.pokeReg(REG.BPLCON1, 0x0000);
     E.pokeReg(REG.BPLCON2, 0x0040);                         // playfield 2 in front of playfield 1
     E.pokeReg(REG.DIWSTRT, 0x2C81);                         // 320 x 180
@@ -150,7 +155,6 @@ function setup(E: VAmigaHook): void {
     E.pokeReg(REG.DDFSTOP, 0x00D0);
     E.pokeReg(REG.BPL1MOD, 0);
     E.pokeReg(REG.BPL2MOD, 0);
-    for (const [reg, v] of BASE_COLOURS) E.pokeReg(reg, v);
     rebuild(E);
 }
 
@@ -163,12 +167,20 @@ const recent: number[] = [];
 let lateFrames = 0;
 
 // --- the picture the hardware gives, as colour classes ------------------------------------------------
+// Pixels whose red is further than this from the colour they were read as: the classifier is guessing,
+// so the picture compare would be meaningless. Counted and reported rather than passed over.
+const CLASS_SLACK = 6;
+let classOdd = 0;
+
 function classes(pic: Uint32Array): Uint8Array {
+    const red = classRed(ui.planes);
     const out = new Uint8Array(W * SCREEN_H);
+    classOdd = 0;
     for (let i = 0; i < out.length; i++) {
         const r = pic[i] & 0xFF;
         let best = 0;
-        for (let c = 1; c < CLASS_R.length; c++) if (Math.abs(CLASS_R[c] - r) < Math.abs(CLASS_R[best] - r)) best = c;
+        for (let c = 1; c < red.length; c++) if (Math.abs(red[c] - r) < Math.abs(red[best] - r)) best = c;
+        if (Math.abs(red[best] - r) > CLASS_SLACK) classOdd++;
         out[i] = best;
     }
     return out;
@@ -179,7 +191,7 @@ const countDiff = (a: Uint8Array, b: Uint8Array): number => { let n = 0; for (le
 const HOLD = 4;                                             // frames per pose: the picture lags the data by 2
 interface Row {
     spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number;
-    cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number;
+    cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number; odd: number;
 }
 interface VerifyTask { poses: Pose[]; spacings: number[]; si: number; pi: number; held: number; rows: Row[]; }
 let task: VerifyTask | null = null;
@@ -193,13 +205,14 @@ function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Ro
     let cols = 0;
     for (let x = 0; x < W; x++) if (levels[x] !== t.level[x]) cols++;
     const wantCol = new Uint8Array(W);
-    for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.shade.period);
-    const mine = composite(wallColours(f.runs, f.shade.period), floorCol, maskAt(mask), f.offset);
+    for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.shade);
+    const mine = composite(wallColours(f.runs, f.shade), floorCol, maskAt(mask), f.offset);
     const want = composite(wantCol, floorCol, maskAt(tm), f.offset);
     return {
         spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps, cells: f.stats.cells,
         spans: f.spans.length, runs: f.runs.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
         hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw)), mask), picPx: countDiff(pic(), mine), clashes,
+        odd: classOdd,
     };
 }
 
@@ -211,8 +224,8 @@ function startVerify(): void {
 function finishVerify(t: VerifyTask): void {
     const copPc = copperWords / 2 / 100 * 0.35;             // measured on OUTRedux: ~0.35% of a frame per 100 copper instructions
     const out: string[] = ['Verify: ' + t.poses.length + ' fixed poses per ray distance, ' + W + ' x ' + SCREEN_H + ' px = ' + W * SCREEN_H + ' px',
-        'dither period ' + ui.period + ' px, ' + (ui.clean ? '5 clean levels' : levelsOf(ui.period) + ' levels') +
-        ' from 3 colours; line offset ' + (ui.offset || 'off'),
+        ui.planes + ' playfield-1 planes (' + greysOf(ui.planes) + ' greys), dither period ' + ui.period + ' px, ' +
+        (ui.clean ? 'clean levels' : levelsOf(shadeOf()) + ' levels') + '; line offset ' + (ui.offset || 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.', ''];
     out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | runs | edges | late');
@@ -226,10 +239,11 @@ function finishVerify(t: VerifyTask): void {
             (avg('runs').toFixed(1) + '/' + mx('runs')).padStart(8) + ' | ' + avg('edges').toFixed(1).padStart(5) + ' | ' + r.filter((x) => x.late).length);
         rows2.push(String(sp).padStart(4) + ' | ' + (avg('cols').toFixed(2) + ' / ' + mx('cols')).padStart(15) + ' | ' +
             (avg('maskPx').toFixed(1) + ' / ' + mx('maskPx')).padStart(17) + ' | ' + (avg('compPx').toFixed(1) + ' / ' + mx('compPx')).padStart(19) + ' | ' +
-            String(mx('hwPx')).padStart(5) + ' | ' + String(mx('picPx')).padStart(6) + ' | ' + String(mx('clashes')).padStart(6));
+            String(mx('hwPx')).padStart(5) + ' | ' + String(mx('picPx')).padStart(6) + ' | ' + String(mx('clashes')).padStart(6) +
+            ' | ' + String(mx('odd')).padStart(7));
     }
-    out.push('', 'rays | wrong level columns | mask px vs truth | picture px vs truth | hw-model | pic-model | clashes',
-        '     |     avg / worst     |    avg / worst    |     avg / worst     |  worst   |   worst   |  worst');
+    out.push('', 'rays | wrong level columns | mask px vs truth | picture px vs truth | hw-model | pic-model | clashes | unclear',
+        '     |     avg / worst     |    avg / worst    |     avg / worst     |  worst   |   worst   |  worst  |  worst');
     out.push(...rows2);
     $('out').textContent = out.join('\n');
 }
@@ -274,6 +288,7 @@ $<HTMLSelectElement>('rays').onchange = (e) => { ui.spacing = Number((e.target a
 $<HTMLSelectElement>('period').onchange = (e) => { ui.period = Number((e.target as HTMLSelectElement).value) as Period; pending = true; };
 $<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLSelectElement).value === 'clean'; pending = true; };
 $<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
+$<HTMLSelectElement>('planes').onchange = (e) => { ui.planes = Number((e.target as HTMLSelectElement).value) as Planes; pending = true; };
 $('verify').onclick = () => startVerify();
 
 const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
@@ -305,7 +320,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         // for automated runs: the page exposes its tasks and the picture (320 x 180 RGBA, 1:1)
         (window as unknown as Record<string, unknown>).mazeLive = {
             startVerify, setParts: (p: Parts) => { ui.parts = p; },
-            set: (k: 'period' | 'clean' | 'offset', v: number | boolean) => {
+            set: (k: 'period' | 'clean' | 'offset' | 'planes', v: number | boolean) => {
                 (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
             }, out: () => $('out').textContent, status: () => Amigo.status(E),
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; },

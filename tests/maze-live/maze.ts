@@ -11,7 +11,7 @@
  * The level becomes a vertical dither pattern in dither.ts; one level per wall, as now.
  */
 
-import { colourAt, fogNorm, snap, type Period, type Shade } from './dither';
+import { colourAt, fogNorm, maxLevel, snap, type Shade } from './dither';
 
 export const W = 320;                       // screen columns
 export const HALF = 90;                     // rows above the horizon (the mask stores these)
@@ -147,7 +147,7 @@ export function invZ(cam: Cam, side: 0 | 1, plane: number, x: number): number {
 
 /** The shade level of one wall column: its angle times the depth fog. */
 export function levelAt(cam: Cam, side: 0 | 1, z: number, sh: Shade): number {
-    return snap(2 * sh.period * angleFactor(cam, side) * fogNorm(z, K, HALF), sh);
+    return snap(maxLevel(sh) * angleFactor(cam, side) * fogNorm(z, K, HALF), sh);
 }
 
 /** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
@@ -212,9 +212,9 @@ export function levelColumns(runs: Run[]): Uint8Array {
 
 /** The colour index (1..3) of every column: the level turned into its vertical dither pattern.
  *  0 would be the background showing through, which never happens inside a run. */
-export function wallColours(runs: Run[], period: Period): Uint8Array {
+export function wallColours(runs: Run[], sh: Shade): Uint8Array {
     const out = new Uint8Array(W);
-    for (const r of runs) for (let x = r.x0; x <= r.x1; x++) out[x] = colourAt(r.level, x, period);
+    for (const r of runs) for (let x = r.x0; x <= r.x1; x++) out[x] = colourAt(r.level, x, sh);
     return out;
 }
 

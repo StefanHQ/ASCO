@@ -14,7 +14,7 @@ for (const r of MAP_TEXT) if (r.length !== MAP_W) throw new Error('map row of le
 if (MAP_TEXT.length !== MAP_H) throw new Error('map');
 
 const poses = testPoses(Number(process.argv[3]) || 200);
-const SH = { period: 8 as const, clean: false };
+const SH = { period: 8 as const, clean: false, planes: 2 as const };
 
 function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
     badCols: number; badMask: number; clashes: number; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number; worstMask: number;
