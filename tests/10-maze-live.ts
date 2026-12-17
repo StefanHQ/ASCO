@@ -11,8 +11,8 @@
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
 import {
-    W, HALF, K, START, camOf, walk, buildSpans, shadeRuns, levelColumns, wallColours, truth, composite,
-    testPoses, newStats, type Pose, type Span, type Run, type Stats,
+    W, HALF, K, MAPS, setMap, startPose, camOf, walk, buildSpans, shadeRuns, levelColumns, wallColours,
+    truth, composite, testPoses, newStats, type Pose, type Span, type Run, type Stats,
 } from './maze-live/maze';
 import {
     paletteOf, classRed, greysOf, colourAt, floorColours, patternTable, levelsOf,
@@ -43,7 +43,7 @@ const PF2 = REG.COLOR00 + 2 * 9;
 const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes };
 const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean, planes: ui.planes });
 const S = { frame: 0, draw: 0, done: 1, cop: 0 };
-let pose: Pose = { ...START };
+let pose: Pose = startPose();
 let pending = false;                                     // a UI change, applied in the frame hook
 const keys = new Set<string>();
 
@@ -289,6 +289,7 @@ $<HTMLSelectElement>('period').onchange = (e) => { ui.period = Number((e.target 
 $<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLSelectElement).value === 'clean'; pending = true; };
 $<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
 $<HTMLSelectElement>('planes').onchange = (e) => { ui.planes = Number((e.target as HTMLSelectElement).value) as Planes; pending = true; };
+$<HTMLSelectElement>('map').onchange = (e) => { pose = setMap(Number((e.target as HTMLSelectElement).value)); };
 $('verify').onclick = () => startVerify();
 
 const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
@@ -322,7 +323,8 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             startVerify, setParts: (p: Parts) => { ui.parts = p; },
             set: (k: 'period' | 'clean' | 'offset' | 'planes', v: number | boolean) => {
                 (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
-            }, out: () => $('out').textContent, status: () => Amigo.status(E),
+            },
+            setMap: (i: number) => { pose = setMap(i); }, out: () => $('out').textContent, status: () => Amigo.status(E),
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; },
             pose: () => pose, classes: () => Array.from(pic()),
             rgba: () => { const g = grab(); return Array.from(new Uint8Array(g.buffer, g.byteOffset, g.byteLength)); },

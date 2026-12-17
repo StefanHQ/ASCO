@@ -161,3 +161,29 @@ from the colour it was read as and reports it as **unclear**, so it can never gu
 
 **Verify, 3 planes, offset 3:** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level
 columns, 0 unclear pixels.
+
+### A second, open map (2026-12-17)
+
+A `map` dropdown: `corridors` (one-cell corridors, walls one cell thick) and **`open`** - halls with
+islands of wall and single-cell pillars. Both 16 x 16, both fully connected (flood filled from the start).
+
+**Work per frame**, 500 random poses, ray spacing 16, 3 planes:
+
+| map | rays | DDA steps | spans avg/worst | runs | mask edges avg/worst | wrong columns |
+|-----|------|-----------|-----------------|------|----------------------|---------------|
+| corridors | 26 | 61 | 2.3 / 9 | 8.0 | 2.8 / 13 | 0.00 |
+| open | 31 | 146 | 3.6 / 12 | 12.8 | 5.8 / 21 | 0.00 |
+
+**Measured on the chipset**, 24 poses x 3 ray spacings: blitter **21.8% average, 31.3% worst** against
+21.8 / 27.2 on the corridor map. The average does not move, because most poses face a near wall either
+way; the worst frame goes up 4 points. The richest views measured 28-32%.
+
+**The CPU side is where openness really shows**: grid steps a frame roughly double (61 -> 146 on random
+poses, and up to 574 in the most open view against 214 in a corridor). That is JS today and costs nothing
+measurable, but it is the part that becomes asm.
+
+**Accuracy is unaffected: 0.00 wrong columns on both maps at every ray spacing.** A single-cell pillar
+could only fall between two rays past about 14 cells at focal 228, and nothing in a 16 x 16 map is that
+far. At the old 90 degree FOV it would have started slipping through at 10 cells.
+
+Verify on the open map: hardware vs model 0 px, picture vs model 0 px, 0 unclear pixels.
