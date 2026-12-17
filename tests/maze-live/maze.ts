@@ -66,8 +66,8 @@ export function walk(p: Pose, fwd: number, turn: number): Pose {
     return { x, y, yaw };
 }
 
-export interface Stats { rays: number; steps: number; }
-export const newStats = (): Stats => ({ rays: 0, steps: 0 });
+export interface Stats { rays: number; steps: number; cells: number; }
+export const newStats = (): Stats => ({ rays: 0, steps: 0, cells: 0 });
 
 /** Screen column -> position across the view plane (-1 .. 1). */
 export const uOf = (x: number): number => (x + 0.5 - W / 2) / FOCAL;
@@ -76,6 +76,8 @@ export interface Hit {
     key: number;                            // the wall plane: same key = same flat plane (coplanar cells share it)
     side: 0 | 1;                            // 0: the plane is x = const, 1: y = const
     plane: number;                          // the plane's coordinate (cell units)
+    step: 1 | -1;                           // the way the ray steps into the wall on that axis
+    cell: number;                           // where along the plane it hit (the cell's y for side 0, x for side 1)
     z: number;                              // perpendicular distance
 }
 
@@ -98,7 +100,22 @@ export function cast(cam: Cam, x: number, st: Stats): Hit {
     const z = side === 0 ? sdx - ddx : sdy - ddy;
     const plane = side === 0 ? (sx > 0 ? mx : mx + 1) : (sy > 0 ? my : my + 1);
     const step = side === 0 ? sx : sy;
-    return { key: ((side * 64 + plane) * 2) + (step > 0 ? 1 : 0), side, plane, z };
+    return { key: ((side * 64 + plane) * 2) + (step > 0 ? 1 : 0), side, plane, step, cell: side === 0 ? my : mx, z };
+}
+
+/** Is the wall unbroken along its plane between the cells two rays hit? Only cells count that show
+ *  this very face: solid, with open space on the viewer's side. A gap (a corridor mouth) or a cell
+ *  hidden behind a nearer wall fails, and the caller then looks between the two rays.
+ *  Two coplanar wall pieces share a key, so without this an opening between them is swallowed. */
+export function faceUnbroken(h: Hit, cell: number, st: Stats): boolean {
+    const lo = Math.min(h.cell, cell) + 1, hi = Math.max(h.cell, cell);
+    const w = h.step > 0 ? h.plane : h.plane - 1;       // the wall cells' coordinate across the plane
+    const v = w - h.step;                               // the cell in front of them, on the viewer's side
+    for (let c = lo; c < hi; c++) {
+        st.cells++;
+        if (h.side === 0 ? (!solid(w, c) || solid(v, c)) : (!solid(c, w) || solid(c, v))) return false;
+    }
+    return true;
 }
 
 export interface Span {
@@ -129,7 +146,8 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
     const hits = xs.map((x) => cast(cam, x, st));
     const starts: { x: number; hit: Hit }[] = [{ x: 0, hit: hits[0] }];
     const refine = (xa: number, ha: Hit, xb: number, hb: Hit): void => {
-        if (ha.key === hb.key) return;                          // one flat plane between them (a thin pillar could hide)
+        if (ha.key === hb.key && faceUnbroken(ha, hb.cell, st)) return;  // one unbroken flat plane between them
+                                                                        // (a thin pillar standing clear of it could still hide)
         if (xb - xa === 1) { starts.push({ x: xb, hit: hb }); return; }
         const xm = (xa + xb) >> 1;
         const hm = cast(cam, xm, st);
@@ -191,16 +209,28 @@ export function composite(shade: Uint8Array, mask: (x: number, y: number) => boo
     return out;
 }
 
-/** A fixed, repeatable set of poses for the checks (open cells, random offsets and yaws). */
+/** Poses looking straight down a corridor: the long walls are then seen at a very shallow angle, and a
+ *  corridor mouth in one of them is only a few columns wide. The case that hides gaps between rays. */
+export function corridorPoses(): Pose[] {
+    const out: Pose[] = [];
+    for (const [cy, yaw] of [[1, 0], [1, Math.PI], [7, 0], [7, Math.PI], [15, 0], [15, Math.PI]] as [number, number][])
+        for (const x of [2.2, 4.7, 7.3, 11.6]) if (!solid(Math.floor(x), cy)) out.push({ x, y: cy + 0.47, yaw });
+    for (const [cx, yaw] of [[1, Math.PI / 2], [1, -Math.PI / 2], [13, Math.PI / 2]] as [number, number][])
+        for (const y of [2.3, 5.8, 10.4]) if (!solid(cx, Math.floor(y))) out.push({ x: cx + 0.47, y, yaw });
+    return out;
+}
+
+/** A fixed, repeatable set of poses for the checks: the corridor views first, then open cells with
+ *  random offsets and yaws. */
 export function testPoses(n: number): Pose[] {
     let s = 12345;
     const rnd = (): number => { s = (s * 1103515245 + 12345) & 0x7FFFFFFF; return s / 0x7FFFFFFF; };
-    const out: Pose[] = [START];
+    const out: Pose[] = [START, ...corridorPoses()];
     while (out.length < n) {
         const cx = Math.floor(rnd() * MAP_W), cy = Math.floor(rnd() * MAP_H);
         if (solid(cx, cy)) continue;
         const p = { x: cx + 0.3 + 0.4 * rnd(), y: cy + 0.3 + 0.4 * rnd(), yaw: rnd() * 2 * Math.PI };
         out.push(p);
     }
-    return out;
+    return out.slice(0, Math.max(n, 1));
 }

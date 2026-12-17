@@ -40,7 +40,21 @@ Tests for demo-effect ideas on the real chipset, kept apart from the editor (lik
 - `tools/run10.py`: headless Verify + pictures 1:1. `tools/cost10.py`: cost split (clear / lines / fill).
 - Needs as for test 9 (`npm run emu`, `public/host.adf`, `npm run dev`, playwright, google-chrome).
 
-**Result (24 fixed poses):**
+**Fixed 2026-12-17 — a corridor mouth was swallowed.** Walking down a corridor, a side opening disappeared
+for a few frames and the wall became one long flat run. Two wall pieces on either side of an opening are
+**coplanar**, so they shared the span key, and the "same key = one flat plane" test skipped the gap whenever
+no ray happened to land inside it. The test is now "same key **and** the face is unbroken between the two
+cells the rays hit" (`faceUnbroken` in `maze.ts`): every cell in between must be solid with open space on the
+viewer's side. A gap, or a cell hidden behind a nearer wall, fails it and the columns in between get bisected.
+It costs no rays, just 4-12 cell lookups a frame (worst 16). A thin pillar standing clear of a far wall can
+still hide between two rays; that one is accepted.
+
+**Result (the fixed poses: corridor views + random):**
 - Blitter vs software model: 0 px differ. Whole picture (copper, mirror, planes) vs model: 0 px differ.
-- Sparse vs 320-ray truth: a thin wall that hides between two rays is the only way to lose a column (0.04 wrong columns a frame at every spacing). The mask is within 1 px of the true edge: about 25 px of 28,800 differ (a straight line through rounded ends is not the per-column rounding).
-- Cost, % of the 313-line frame: clear 5.8, lines 3 (a few edges), fill 10; about 15-20 in total. The rays are JS only (no asm twin yet): rays 19-46, grid steps 47-99 a frame.
+- Sparse vs 320-ray truth: **0 wrong grey columns** at every ray spacing (8, 16, 32), corridor views included.
+- Mask vs truth: about 24 px of 28,800 a frame (worst 46), all within 1 px of the true edge: a straight line
+  between rounded ends is not the same as rounding every column.
+- With the camera on an exact half cell (the start pose 1.5, 1.5) the edge values land on `.5` and float noise
+  flips the rounding on some columns. Harmless, and it goes away in fixed point.
+- Cost, % of the 313-line frame: clear 5.8, lines about 3, fill about 10; 19.1 average, 23.0 worst.
+- Per frame (JS only, no asm twin yet): 27-52 rays, 130-185 grid steps, 4-12 cell lookups, about 5 spans, 6 edges.
