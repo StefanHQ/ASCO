@@ -48,7 +48,6 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - Chevron GIF, tol 1 (more static): delta estimate 79% of VPK1 (track 2 and 4).
 - So far: deltas do not pay on fast motion (about half the vertices are new every frame); `--keep 1` buys 5x more steady vertices for +0.4% size.
 
-- Frame-to-frame deltas: not yet. Each frame is simplified on its own, so only about 4% of vertices repeat from the previous frame (about 20% within 1 px); it needs a tracer that keeps vertices alive across frames first.
 ## Tiles (TVQ1, the C64 "Bad Apple 64" route)
 - `tools/tilevq.mjs <video|gif|folder|frames.json> out.tvq [--tile 16|8] [--book 256] [--chunk 128]`: cuts the full outline of every frame (the `ref` of a mask2lines file) into 16x16 or 8x8 tiles, builds a codebook of K tiles per chunk of frames (binary k-means), and per frame stores a changed-tile bitmap and the codebook index of each changed tile. Writes `out.tvq.txt` (per frame: changed tiles, bytes, wrong pixels). Checks its own round trip. Format: the comment at the top of the tool.
 - Test page 8 plays it (**Load file** takes .tvq), god mode: all codebooks in chip RAM, and per frame one blit per tile that differs between the back plane and the frame (16x16: A to D copy, 3 register writes a tile; 8x8: cookie cut with a constant byte mask in BLTADAT and B shifted 8 for odd columns, 4 writes). No clear, no lines, no fill. `tools/maskrun.py tiles file.tvq` checks the picture against the player's model (MATCH for 16x16 and 8x8, both feeders) and prints cost samples.
