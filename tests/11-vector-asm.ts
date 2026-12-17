@@ -1,6 +1,6 @@
 /*
  * Test 11: the vector mask player in 68000 asm (vectorplayer/asm/vplay.s).
- * The page loads the player and a VPL1 stream into chip RAM once and hands the
+ * The page loads the player and a VPL2 stream into chip RAM once and hands the
  * machine over (ST_HOOK); after that JS only reads the player's counters.
  * Verify renders single frames and compares them with the software model of
  * test 8; Sweep measures edge modes and ring sizes.
@@ -75,7 +75,7 @@ function budgetText(): string {
     const c = ds.frames.map((f) => classify(f.lines, ui.cpumax));
     const sum = (k: 'blit' | 'cpu' | 'dots' | 'cpuRows'): string => (c.reduce((a, x) => a + x[k], 0) / c.length).toFixed(1);
     return [ui.name, 'frames ' + vpl.frames + '  edges/frame avg ' + (vpl.edges / vpl.frames).toFixed(0) + ' max ' + vpl.maxEdges +
-        '  VPL1 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB',
+        '  VPL2 ' + (vpl.bytes.length / 1024).toFixed(1) + ' KB',
     'per frame: blitter lines ' + sum('blit') + ', cpu edges ' + sum('cpu') + ' (' + sum('cpuRows') + ' rows), dots ' + sum('dots')].join('\n');
 }
 

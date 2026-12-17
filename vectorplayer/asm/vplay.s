@@ -1,7 +1,7 @@
 ; ---------------------------------------------------------------------------
 ; vplay: vector mask player (ASCO vectorplayer, track 1)
 ;
-; Plays a VPL1 line-list stream (vectorplayer/tools, tests/mask-fill/vpl.ts) on
+; Plays a VPL2 line-list stream (vectorplayer/tools, tests/mask-fill/vpl.ts) on
 ; the real 68000 + OCS: every frame is cleared, its outline edges drawn (one
 ; pixel per row, XOR) and the shape filled by the blitter, into a ring of
 ; 320x180 one-plane slots. The main loop renders ahead as far as the ring
@@ -126,7 +126,10 @@ VC_FWANT    equ     234     ; w P  that fill is not started yet (set with VC_PEN
 VC_PSLOT    equ     236     ; l P  its slot
 VC_PIDX     equ     240     ; w P  its stream index x 2
 VC_IDLE     equ     242     ; w P  the main loop waits in stop (the vertical blank may finish the pending frame)
-VC_TIMES    equ     256     ; w P  per stream frame: busy lines of its last render
+VC_FBOX     equ     244     ; 4 b P  box of the frame being prepared: first word, last word, first row, last row
+VC_PBOX     equ     248     ; 4 b P  box of the pending frame (its fill)
+VC_SLOTBOX  equ     256     ; 16 x 4 b P  per slot: the box its content covers (cleared before reuse)
+VC_TIMES    equ     512     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
 ; Entry: called by the host's level 3 handler (ST_HOOK). Never returns.
@@ -245,7 +248,7 @@ main:       move.w  VC_CMD(a5),d0
 
 ; checks the stream header and patches CPUMAX; Z clear = bad data
 header:     move.l  VC_DATA(a5),a0
-            cmp.l   #$56504c31,(a0)         ; 'VPL1'
+            cmp.l   #$56504c32,(a0)         ; 'VPL2'
             bne.s   .bad
             move.w  4(a0),VC_FRAMES(a5)
             beq.s   .bad
@@ -308,6 +311,10 @@ start:      clr.w   VC_PLAYING(a5)
             moveq   #11,d0
 .s4:        clr.l   (a0)+                   ; VC_PH and VC_LPH
             dbf     d0,.s4
+            lea     VC_SLOTBOX(a5),a0       ; every slot: clear it all at its first use
+            moveq   #15,d0
+.s6:        move.l  #$001300b3,(a0)+        ; words 0..19, rows 0..179
+            dbf     d0,.s6
             move.w  #$0200,cop_con0+2       ; blank until the first frame
             move.w  #1,VC_STATE(a5)
 .out:       rts
@@ -323,7 +330,8 @@ single:     clr.w   VC_PLAYING(a5)
             addq.l  #8,a4
             move.w  VC_ARG(a5),d7
             bra.s   .sn
-.skip:      move.w  (a4)+,d0                ; rings
+.skip:      addq.l  #4,a4                   ; box
+            move.w  (a4)+,d0                ; rings
             bra.s   .rn
 .r:         move.w  (a4)+,d1                ; vertices
             lsl.w   #2,d1
@@ -375,14 +383,20 @@ step:       move.l  VC_RENDERED(a5),d0
             lea     VC_SLOTTAB(a5),a0
             move.l  (a0,d0.w),a3            ; this frame's slot
             bsr     waitblit                ; the previous frame's lines
-            move.l  #$01000000,BLTCON0(a6)  ; clear: D only, minterm 0
-            move.w  #0,BLTDMOD(a6)
-            move.l  a3,BLTDPTH(a6)
-            move.w  #BLTFULL,BLTSIZE(a6)
+            move.w  VC_RSLOT(a5),d0
+            lsl.w   #2,d0
+            lea     VC_SLOTBOX(a5),a0
+            add.w   d0,a0
+            bsr     clearbox                ; only the box this slot's old frame covers
+            beq.s   .noclr
             tst.w   VC_FWANT(a5)
             beq.s   .nf
             move.w  #$0040,INTREQ(a6)       ; a fill waits: the blitter interrupt
             move.w  #$8040,INTENA(a6)       ; starts it when the clear is done
+            bra.s   .nf
+.noclr:     tst.w   VC_FWANT(a5)            ; nothing to clear: the blitter is free now
+            beq.s   .nf
+            bsr     startfill
 .nf:        bsr     now
             move.l  d0,VC_T+4(a5)
             move.l  VC_DPTR(a5),a4
@@ -415,6 +429,11 @@ step:       move.l  VC_RENDERED(a5),d0
             bsr     now
             move.l  d0,VC_T+24(a5)
             move.l  a3,VC_PSLOT(a5)
+            move.l  VC_FBOX(a5),VC_PBOX(a5) ; its fill covers its box
+            move.w  VC_RSLOT(a5),d0
+            lsl.w   #2,d0
+            lea     VC_SLOTBOX(a5),a0
+            move.l  VC_FBOX(a5),(a0,d0.w)   ; and the slot is dirty there from now on
             move.w  #1,VC_PEND(a5)          ; this frame waits for its fill
             move.w  #1,VC_FWANT(a5)         ; not started yet
             move.w  VC_DFRAME(a5),d7
@@ -455,19 +474,77 @@ step:       move.l  VC_RENDERED(a5),d0
             moveq   #1,d0
             rts
 
-; starts the fill of the pending frame (VC_PSLOT). Keeps all registers.
-startfill:  movem.l d0/a0,-(sp)
+; starts the fill of the pending frame: its box (VC_PBOX) in its slot (VC_PSLOT).
+; An empty box starts nothing. Keeps all registers (called from level 3 too).
+startfill:  movem.l d0-d2/a0-a1,-(sp)
+            lea     VCTL+VC_PBOX,a0
+            clr.w   VCTL+VC_FWANT
+            moveq   #0,d0
+            moveq   #0,d1
+            move.b  2(a0),d0                ; first row
+            move.b  3(a0),d1                ; last row
+            sub.w   d0,d1                   ; rows - 1
+            bmi.s   .none                   ; empty frame: nothing to fill
+            moveq   #0,d0
+            move.b  3(a0),d0
+            mulu    #40,d0
+            moveq   #0,d2
+            move.b  1(a0),d2                ; last word
+            add.w   d2,d0
+            add.w   d2,d0                   ; descending: start at the box's last word
+            move.l  VCTL+VC_PSLOT,a1
+            add.l   d0,a1
+            moveq   #0,d0
+            move.b  (a0),d0                 ; first word
+            sub.w   d0,d2
+            addq.w  #1,d2                   ; words per row
+            addq.w  #1,d1                   ; rows
+            lsl.w   #6,d1
+            or.w    d2,d1                   ; BLTSIZE
+            add.w   d2,d2
+            neg.w   d2
+            add.w   #40,d2                  ; modulo: 40 - 2 x words
             lea     CUSTOM,a0
             move.l  #$09f00012,BLTCON0(a0)  ; fill: A to D, descending, exclusive fill
+            move.w  d2,BLTAMOD(a0)
+            move.w  d2,BLTDMOD(a0)
+            move.l  a1,BLTAPTH(a0)
+            move.l  a1,BLTDPTH(a0)
+            move.w  d1,BLTSIZE(a0)
+.none:      movem.l (sp)+,d0-d2/a0-a1
+            rts
+
+; clears a box (a0 -> first word, last word, first row, last row) of the slot at a3.
+; Z set: the box is empty, nothing started. Uses d0-d2, a1.
+clearbox:   moveq   #0,d0
+            moveq   #0,d1
+            move.b  2(a0),d0                ; first row
+            move.b  3(a0),d1                ; last row
+            sub.w   d0,d1                   ; rows - 1
+            bmi.s   .none
+            mulu    #40,d0
+            moveq   #0,d2
+            move.b  (a0),d2                 ; first word
+            add.w   d2,d0
+            add.w   d2,d0
+            lea     (a3,d0.w),a1            ; the box's first word
             moveq   #0,d0
-            move.l  d0,BLTAMOD(a0)          ; BLTAMOD = BLTDMOD = 0
-            move.l  VCTL+VC_PSLOT,d0
-            add.l   #SLOTBYTES-2,d0
-            move.l  d0,BLTAPTH(a0)
-            move.l  d0,BLTDPTH(a0)
-            move.w  #BLTFULL,BLTSIZE(a0)
-            clr.w   VCTL+VC_FWANT
-            movem.l (sp)+,d0/a0
+            move.b  1(a0),d0
+            sub.w   d2,d0
+            addq.w  #1,d0                   ; words per row
+            addq.w  #1,d1                   ; rows
+            lsl.w   #6,d1
+            or.w    d0,d1                   ; BLTSIZE
+            add.w   d0,d0
+            neg.w   d0
+            add.w   #40,d0                  ; modulo: 40 - 2 x words
+            move.l  #$01000000,BLTCON0(a6)  ; D only, minterm 0
+            move.w  d0,BLTDMOD(a6)
+            move.l  a1,BLTDPTH(a6)
+            move.w  d1,BLTSIZE(a6)
+            moveq   #1,d0                   ; Z clear: started
+            rts
+.none:      moveq   #0,d0                   ; Z set
             rts
 
 ; ---------------------------------------------------------------------------
@@ -493,6 +570,7 @@ render_core:
             bsr     feed
             bsr     waitblit
             move.l  a3,VC_PSLOT(a5)
+            move.l  VC_FBOX(a5),VC_PBOX(a5) ; fill the frame's box only
             bsr     startfill
             bsr     waitblit
             bsr     now
@@ -509,7 +587,8 @@ render_core:
 ; The code is laid out so the common paths fall through or branch short.
 ; In: a3 = slot. Uses all registers; a5/a6 are restored.
 ; ---------------------------------------------------------------------------
-prepass:    movem.l a5-a6,-(sp)
+prepass:    move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last word, first row, last row)
+            movem.l a5-a6,-(sp)
             lea     RTAB,a2
             lea     XTAB,a5
             lea     BLITLIST,a0
