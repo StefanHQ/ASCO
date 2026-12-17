@@ -33,6 +33,7 @@ export default defineConfig({
                 aiKeys: resolve(__dirname, 'tests/04-ai-keys.html'),
                 modMusic: resolve(__dirname, 'tests/05-mod-music.html'),
                 maskFill: resolve(__dirname, 'tests/08-mask-fill.html'),
+                vectorAsm: resolve(__dirname, 'tests/11-vector-asm.html'),
                 mazeLine: resolve(__dirname, 'tests/09-maze-line.html'),
                 mazeLive: resolve(__dirname, 'tests/10-maze-live.html'),
                 index: resolve(__dirname, 'tests/index.html'),

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 11: vector player in asm</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
+  header b { color: #fff; }
+  button, select { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  label.btn { background: #333; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  #log { color: #999; }
+  #cost { color: #fff; }
+  main { flex: 1; display: flex; min-height: 0; }
+  iframe { flex: 1; border: 0; background: #000; min-width: 0; }
+  pre#out { width: 520px; margin: 0; padding: 8px; overflow: auto; background: #181818; color: #cde; font: 12px/1.35 monospace; }
+</style>
+</head>
+<body>
+<header>
+  <b>Vector asm</b>
+  <select id="data" title="Line-list stream to play (vectorplayer/data, or a file you load)">
+    <option value="data">test.json</option><option value="cubes">cubes.json</option><option value="loaded" id="loadedOpt" disabled>file: none</option>
+  </select>
+  <label class="btn" title="Load a line-list JSON from your computer (vectorplayer/tools: mask2lines, glb2lines, svg2lines)">Load JSON<input type="file" id="load" accept=".json,application/json" hidden></label>
+  <select id="rate" title="Playback rate: the stream's own, or forced">
+    <option value="0">source fps</option><option value="1">50 fps</option><option value="2">25 fps</option>
+  </select>
+  <select id="slots" title="Ring slots: frames rendered ahead. 2 = plain double buffer">
+    <option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
+  </select>
+  <select id="edges" title="Which edges the CPU draws: none (blitter only), one-row edges as dots, or y-major edges up to N rows">
+    <option value="0">blitter</option><option value="1" selected>dots</option><option value="2">cpu 2</option><option value="4">cpu 4</option><option value="8">cpu 8</option><option value="16">cpu 16</option>
+  </select>
+  <button id="verify" title="Render frames one at a time and compare each with the software model">Verify</button>
+  <button id="sweep" title="Edge modes and ring sizes, two passes each: busy time and dropped frames">Sweep</button>
+  <span id="cost">-</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <iframe id="emu" title="vAmigaHook"></iframe>
+  <pre id="out"></pre>
+</main>
+<script type="module" src="./11-vector-asm.ts"></script>
+</body>
+</html>
