@@ -7,8 +7,8 @@
  */
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook } from '../amigo/src/amigo';
-import { modelLines, modelFill, readGrid, diffGrid, type Line } from './mask-fill/mask';
-import { toVpl, classify, CODE, VCTL, DATA, SLOTBASE, SLOTBYTES, VC, type Vpl } from './mask-fill/vpl';
+import { modelLines, modelFill, diffGrid, RW, RH, type Line } from './mask-fill/mask';
+import { toVpl, classify, readBox, CODE, VCTL, DATA, VC, type Vpl } from './mask-fill/vpl';
 import testData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
 
@@ -109,7 +109,7 @@ async function startVerify(): Promise<string> {
         E.write16(VCTL + VC.CMD, 2);
         const ok = await until(() => r16(VC.STATE) === 3 && r16(VC.DONE) === f, 5000);
         if (!ok) { rep.push('frame ' + f + ': no answer (state ' + r16(VC.STATE) + ')'); continue; }
-        const got = readGrid(E.chip(), SLOTBASE - 38 * 40);
+        const got = readBox(E.chip(), r32(VC.SBUF), r32(VC.SBOX), RW, RH);
         const want = modelFill(modelLines(ds.frames[f].lines, 'first'), 'edge-right-in');
         const d = diffGrid(got, want);
         rep.push(('frame ' + f).padEnd(11) + (d.count === 0 ? 'MATCH' : 'DIFF ' + d.count + ' px, first at ' + d.x + ',' + d.y) +
@@ -126,8 +126,12 @@ async function startVerify(): Promise<string> {
 function checkShown(): { frame: number; diff: number } | null {
     const ds = DATASETS[ui.data];
     if (!E || !ds || r16(VC.STATE) !== 1 || (r32(VC.SHOWN) | 0) < 0) return null;
-    const frame = r16(30), slot = SLOTBASE + r16(26) * SLOTBYTES;   // VC_SHOWF, VC_SSLOT
-    const got = readGrid(E.chip(), slot - 38 * 40);
+    let frame = -1, buf = 0, box = 0;
+    for (let i = 0; i < 3; i++) {                        // a vertical blank in between: read again
+        frame = r16(VC.SHOWF); buf = r32(VC.SBUF); box = r32(VC.SBOX);
+        if (frame === r16(VC.SHOWF) && buf === r32(VC.SBUF)) break;
+    }
+    const got = readBox(E.chip(), buf, box, RW, RH);
     const want = modelFill(modelLines(ds.frames[frame].lines, 'first'), 'edge-right-in');
     return { frame, diff: diffGrid(got, want).count };
 }

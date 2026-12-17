@@ -25,8 +25,21 @@ export const MAX_EDGES = 1100;                  // per frame: the player's list 
 export const VC = {
     MAGIC: 0, CMD: 4, STATE: 6, SLOTS: 8, CPUMAX: 10, ARG: 12, DATA: 14, PLAYING: 18, HOLD: 20, FRAMES: 22,
     SHOWN: 32, RENDERED: 36, DROPS: 40, PDROPS: 48, PASSES: 52, VB: 60, DONE: 68, LAST: 70, RPASSES: 88,
-    LPH: 144, TIMES: 512,
+    SHOWF: 30, LPH: 144, TIMES: 512, SBUF: 280, SBOX: 284,
 } as const;
+
+/** A frame's box-sized buffer (rows box-words wide, from the box's first row) as a region grid (as readGrid). */
+export function readBox(chip: Uint8Array, buf: number, box: number, rw: number, rh: number): Uint8Array {
+    const fw = (box >>> 24) & 255, lw = (box >>> 16) & 255, fr = (box >>> 8) & 255, lr = box & 255;
+    const g = new Uint8Array(rw * rh);
+    if (lr < fr) return g;
+    const s = (lw - fw + 1) * 2;
+    for (let y = fr; y <= lr; y++) for (let x = fw * 16; x < (lw + 1) * 16 && x < rw; x++) {
+        const bx = x - fw * 16;
+        g[y * rw + x] = (chip[buf + (y - fr) * s + (bx >> 3)] >> (7 - (bx & 7))) & 1;
+    }
+    return g;
+}
 
 export type Ring = [number, number][];
 
