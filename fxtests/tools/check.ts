@@ -9,6 +9,7 @@ import {
     MAP_TEXT, MAP_W, MAP_H, camOf, buildSpans, shadeRuns, levelColumns, truth, testPoses, newStats, W, HALF,
 } from '../../tests/maze-live/maze';
 import { edgePlans, modelMask, truthMask, diffCount, SHIFT, type Shift } from '../../tests/maze-live/mask90';
+const MC = { scale: 1 as const, band: false };
 
 for (const r of MAP_TEXT) if (r.length !== MAP_W) throw new Error('map row of length ' + r.length);
 if (MAP_TEXT.length !== MAP_H) throw new Error('map');
@@ -28,10 +29,10 @@ function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
         const lv = levelColumns(shadeRuns(cam, sp, SH));
         let bc = 0;
         for (let x = 0; x < W; x++) if (lv[x] !== t.level[x]) bc++;
-        const plans = edgePlans(sp, shift);
-        const { mask, clashes: cl } = modelMask(plans);
-        const d = diffCount(mask, truthMask(t.ceil));
-        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; runs += shadeRuns(cam, sp, SH).length; edges += plans.length;
+        const plans = edgePlans(sp, MC, shift);
+        const { mask, clashes: cl } = modelMask(plans, MC);
+        const d = diffCount(mask, truthMask(t.ceil, MC));
+        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; runs += shadeRuns(cam, sp, SH).length; edges += plans.plans.length;
         worstMask = Math.max(worstMask, d);
     }
     const n = poses.length;

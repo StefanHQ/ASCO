@@ -19,7 +19,8 @@ import {
     type Period, type Planes, type Shade,
 } from './maze-live/dither';
 import {
-    edgePlans, maskBlits, modelMask, maskAt, truthMask, readMask, diffCount, STRIDE, type RowPlan, type Parts,
+    edgePlans, maskBlits, modelMask, maskAt, truthMask, readMask, diffCount, maskRows, maskRowOf,
+    STRIDE, ROWS_FULL, type Edges, type MaskCfg, type Parts,
 } from './maze-live/mask90';
 
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
@@ -40,8 +41,13 @@ const PF2 = REG.COLOR00 + 2 * 9;
 
 // parts: only the automated cost split changes it. clean: snap to the 5 levels that read as a shade.
 // offset: pixels the copper delays playfield 1 (the walls) by on odd lines; 0 = off.
-const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes };
+const ui = {
+    spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes,
+    scale: 1 as 1 | 2,      // 2: the mask buffer holds half the rows, the copper shows each twice
+    band: false,            // only clear, draw and fill the rows between the highest and lowest ceiling
+};
 const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean, planes: ui.planes });
+const maskOf = (): MaskCfg => ({ scale: ui.scale, band: ui.band });
 const S = { frame: 0, draw: 0, done: 1, cop: 0 };
 let pose: Pose = startPose();
 let pending = false;                                     // a UI change, applied in the frame hook
@@ -49,8 +55,8 @@ const keys = new Set<string>();
 
 // --- one frame -----------------------------------------------------------------------------
 interface Frame {
-    pose: Pose; spans: Span[]; runs: Run[]; plans: RowPlan[]; stats: Stats;
-    draw: number; spacing: number; shade: Shade; offset: number;
+    pose: Pose; spans: Span[]; runs: Run[]; edges: Edges; stats: Stats;
+    draw: number; spacing: number; shade: Shade; offset: number; mask: MaskCfg;
 }
 let last: Frame | null = null;
 
@@ -71,22 +77,27 @@ function copperList(buf: number): number[] {
         c.move32(REG.BPL1PTH + 12, ZERO_BASE + 2);          // plane 4: zeros, dragged along by plane 5
         c.move32(REG.BPL1PTH + 16, linePlane(buf, 2));      // plane 5: the line's third bit
     }
-    c.move(REG.BPL1MOD, -ROW);                              // odd planes: back to the start of the same row
-    c.move(REG.BPL2MOD, STRIDE - ROW);                      // even planes: on to the next mask row
     const pal = paletteOf(ui.planes);
     const colOf = (y: number): number => pal[floorCol[y < HALF ? y : SCREEN_H - 1 - y]];
     const scrollOf = (y: number): number => (y & 1) ? ui.offset : 0;    // PF1H only: the mask never moves
+    const cfg = maskOf(), rows = maskRows(cfg);
+    // what BPL2MOD must be at the end of line y so line y+1 reads the right buffer row
+    const modOf = (y: number): number =>
+        (y + 1 < SCREEN_H ? maskRowOf(y + 1, cfg) - maskRowOf(y, cfg) : 0) * STRIDE - ROW;
+    c.move(REG.BPL1MOD, -ROW);                              // odd planes: back to the start of the same row
+    c.move(REG.BPL2MOD, modOf(0));                          // even planes: on to the next mask row, or stay
     c.move(PF2, colOf(0));
     c.move(REG.BPLCON1, scrollOf(0));
     for (let y = 1; y < SCREEN_H; y++) {
         const mirror = y === HALF, colour = colOf(y) !== colOf(y - 1), scroll = scrollOf(y) !== scrollOf(y - 1);
-        if (!mirror && !colour && !scroll) continue;
+        const mod = modOf(y) !== modOf(y - 1);
+        if (!mirror && !colour && !scroll && !mod) continue;
         c.wait(FIRST_LINE + y);                             // hpos 7: before the fetch starts (DDFSTRT 0x38)
         if (mirror) {
-            c.move32(REG.BPL1PTH + 4, maskPlane(buf) + (HALF - 1) * STRIDE + 2);  // plane 2: the last mask row again
-            if (ui.planes === 3) c.move32(REG.BPL1PTH + 12, ZERO_BASE + (HALF - 1) * STRIDE + 2);
-            c.move(REG.BPL2MOD, -STRIDE - ROW);             // ... and then one row back each line
+            c.move32(REG.BPL1PTH + 4, maskPlane(buf) + (rows - 1) * STRIDE + 2);  // plane 2: the last mask row again
+            if (ui.planes === 3) c.move32(REG.BPL1PTH + 12, ZERO_BASE + (rows - 1) * STRIDE + 2);
         }
+        if (mirror || mod) c.move(REG.BPL2MOD, modOf(y));   // ... and then back down the rows
         if (scroll) c.move(REG.BPLCON1, scrollOf(y));
         if (colour) c.move(PF2, colOf(y));
     }
@@ -130,16 +141,19 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     const cam = camOf(p);
     const spans = buildSpans(cam, spacing, stats);
     const runs = shadeRuns(cam, spans, shadeOf());
-    const plans = edgePlans(spans);
+    const edges = edgePlans(spans, maskOf());
     const planes = linePlanes(runs);
     planes.forEach((bytes, i) => E.writeBytes(linePlane(S.draw, i), bytes));
-    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlits(plans, maskPlane(S.draw), ui.parts)));
+    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlits(edges, maskPlane(S.draw), maskOf(), ui.parts)));
     Amigo.setCpuBlits(E, true, CPU_LIST);
     // the display shows the buffers drawn in the previous frame: its copper list is already in memory
     E.pokeReg(REG.COP1LCH, COP[S.done] >>> 16);
     E.pokeReg(REG.COP1LCL, COP[S.done] & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
-    const f: Frame = { pose: p, spans, runs, plans, stats, draw: S.draw, spacing, shade: shadeOf(), offset: ui.offset };
+    const f: Frame = {
+        pose: p, spans, runs, edges, stats, draw: S.draw, spacing,
+        shade: shadeOf(), offset: ui.offset, mask: maskOf(),
+    };
     [S.draw, S.done] = [S.done, S.draw];
     return f;
 }
@@ -200,18 +214,19 @@ function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Ro
     const cam = camOf(f.pose);
     const t = truth(cam, f.shade);
     const levels = levelColumns(f.runs);
-    const { mask, clashes } = modelMask(f.plans);
-    const tm = truthMask(t.ceil);
+    const { mask, clashes } = modelMask(f.edges, f.mask);
+    const tm = truthMask(t.ceil, f.mask);
     let cols = 0;
     for (let x = 0; x < W; x++) if (levels[x] !== t.level[x]) cols++;
     const wantCol = new Uint8Array(W);
     for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.shade);
-    const mine = composite(wallColours(f.runs, f.shade), floorCol, maskAt(mask), f.offset);
-    const want = composite(wantCol, floorCol, maskAt(tm), f.offset);
+    const mine = composite(wallColours(f.runs, f.shade), floorCol, maskAt(mask, f.mask), f.offset);
+    const want = composite(wantCol, floorCol, maskAt(tm, f.mask), f.offset);
     return {
         spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps, cells: f.stats.cells,
-        spans: f.spans.length, runs: f.runs.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
-        hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw)), mask), picPx: countDiff(pic(), mine), clashes,
+        spans: f.spans.length, runs: f.runs.length, edges: f.edges.plans.length, cols,
+        maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
+        hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw), f.mask), mask), picPx: countDiff(pic(), mine), clashes,
         odd: classOdd,
     };
 }
@@ -226,6 +241,7 @@ function finishVerify(t: VerifyTask): void {
     const out: string[] = ['Verify: ' + t.poses.length + ' fixed poses per ray distance, ' + W + ' x ' + SCREEN_H + ' px = ' + W * SCREEN_H + ' px',
         ui.planes + ' playfield-1 planes (' + greysOf(ui.planes) + ' greys), dither period ' + ui.period + ' px, ' +
         (ui.clean ? 'clean levels' : levelsOf(shadeOf()) + ' levels') + '; line offset ' + (ui.offset || 'off'),
+        'mask ' + maskRows(maskOf()) + ' rows (scale ' + ui.scale + '), band fill ' + (ui.band ? 'on' : 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.', ''];
     out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | runs | edges | late');
@@ -277,7 +293,8 @@ function showStatus(f: Frame): void {
     const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
     const mx = recent.length ? Math.max(...recent) : 0;
     $('status').textContent = 'blitter ' + pc(avg).toFixed(1) + '% (max ' + pc(mx).toFixed(1) + '%) | rays ' + f.stats.rays + ' steps ' + f.stats.steps +
-        ' spans ' + f.spans.length + ' edges ' + f.plans.length + ' | late ' + lateFrames;
+        ' spans ' + f.spans.length + ' edges ' + f.edges.plans.length +
+        ' band ' + f.edges.lo + '-' + f.edges.hi + '/' + maskRows(f.mask) + ' | late ' + lateFrames;
 }
 
 // --- page ----------------------------------------------------------------------------------------------
@@ -290,6 +307,8 @@ $<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLS
 $<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
 $<HTMLSelectElement>('planes').onchange = (e) => { ui.planes = Number((e.target as HTMLSelectElement).value) as Planes; pending = true; };
 $<HTMLSelectElement>('map').onchange = (e) => { pose = setMap(Number((e.target as HTMLSelectElement).value)); };
+$<HTMLSelectElement>('scale').onchange = (e) => { ui.scale = Number((e.target as HTMLSelectElement).value) as 1 | 2; pending = true; };
+$<HTMLSelectElement>('band').onchange = (e) => { ui.band = (e.target as HTMLSelectElement).value === '1'; pending = true; };
 $('verify').onclick = () => startVerify();
 
 const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
@@ -321,7 +340,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         // for automated runs: the page exposes its tasks and the picture (320 x 180 RGBA, 1:1)
         (window as unknown as Record<string, unknown>).mazeLive = {
             startVerify, setParts: (p: Parts) => { ui.parts = p; },
-            set: (k: 'period' | 'clean' | 'offset' | 'planes', v: number | boolean) => {
+            set: (k: 'period' | 'clean' | 'offset' | 'planes' | 'scale' | 'band', v: number | boolean) => {
                 (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
             },
             setMap: (i: number) => { pose = setMap(i); }, out: () => $('out').textContent, status: () => Amigo.status(E),
