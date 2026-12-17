@@ -11,7 +11,7 @@
  * The level becomes a vertical dither pattern in dither.ts; one level per wall, as now.
  */
 
-import { colourAt, fogNorm, type Period } from './dither';
+import { colourAt, fogNorm, snap, type Period, type Shade } from './dither';
 
 export const W = 320;                       // screen columns
 export const HALF = 90;                     // rows above the horizon (the mask stores these)
@@ -146,8 +146,8 @@ export function invZ(cam: Cam, side: 0 | 1, plane: number, x: number): number {
 }
 
 /** The shade level of one wall column: its angle times the depth fog. */
-export function levelAt(cam: Cam, side: 0 | 1, z: number, period: Period): number {
-    return Math.round(2 * period * angleFactor(cam, side) * fogNorm(z, K, HALF));
+export function levelAt(cam: Cam, side: 0 | 1, z: number, sh: Shade): number {
+    return snap(2 * sh.period * angleFactor(cam, side) * fogNorm(z, K, HALF), sh);
 }
 
 /** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
@@ -185,14 +185,14 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
 
 /** Cuts every span into runs of one shade level. 1 / z steps by a constant along a flat plane, so a
  *  68000 would walk this with one add and one fog-table lookup a column, no divides. */
-export function shadeRuns(cam: Cam, spans: Span[], period: Period): Run[] {
+export function shadeRuns(cam: Cam, spans: Span[], sh: Shade): Run[] {
     const out: Run[] = [];
     for (const s of spans) {
         const u0 = invZ(cam, s.side, s.plane, s.x0), u1 = invZ(cam, s.side, s.plane, s.x1);
         const du = s.x1 === s.x0 ? 0 : (u1 - u0) / (s.x1 - s.x0);
         let u = u0, start = s.x0, lvl = -1;
         for (let x = s.x0; x <= s.x1; x++, u += du) {
-            const l = levelAt(cam, s.side, u > 1e-6 ? 1 / u : 1e6, period);
+            const l = levelAt(cam, s.side, u > 1e-6 ? 1 / u : 1e6, sh);
             if (l !== lvl) {
                 if (lvl >= 0) out.push({ x0: start, x1: x - 1, level: lvl });
                 start = x; lvl = l;
@@ -234,25 +234,36 @@ export function ceilingColumns(spans: Span[]): Uint8Array {
 export interface Truth { key: Int32Array; level: Uint8Array; ceil: Uint8Array; }
 
 /** The ground truth: one ray for every column, each with its own distance. */
-export function truth(cam: Cam, period: Period = 8): Truth {
+export function truth(cam: Cam, sh: Shade): Truth {
     const st = newStats();
     const key = new Int32Array(W), level = new Uint8Array(W), ceil = new Uint8Array(W);
     for (let x = 0; x < W; x++) {
         const h = cast(cam, x, st);
         key[x] = h.key;
-        level[x] = levelAt(cam, h.side, h.z, period);
+        level[x] = levelAt(cam, h.side, h.z, sh);
         ceil[x] = Math.min(HALF, Math.max(0, Math.round(HALF - K / h.z)));
     }
     return { key, level, ceil };
 }
 
 /** Colour index per pixel of the 320 x 180 picture (0 black, 1-3 the three greys): the walls' vertical
- *  dither where the mask is clear, the floor and ceiling's horizontal dither where it is set. */
-export function composite(wallCol: Uint8Array, floorCol: Uint8Array, mask: (x: number, y: number) => boolean): Uint8Array {
+ *  dither where the mask is clear, the floor and ceiling's horizontal dither where it is set.
+ *  `offset`: the copper delays playfield 1 (the walls) by this many pixels on odd lines, breaking the
+ *  vertical lines into a two-row pattern. Playfield 2 - the mask, and so the silhouette - never moves.
+ *  Measured on the real chipset: the N pixels scrolled in at the left are index 0, not a wrap of the row.
+ *  With BPL1MOD = -40 no extra word is fetched, so the shifter has nothing in it. Index 0 in playfield 1
+ *  is transparent, so those pixels show the mask where it is set and the background (black) where it is
+ *  not. A leading pad word plus DDFSTRT one word earlier would give them real data. */
+export function composite(wallCol: Uint8Array, floorCol: Uint8Array, mask: (x: number, y: number) => boolean,
+                          offset = 0): Uint8Array {
     const out = new Uint8Array(W * 2 * HALF);
     for (let y = 0; y < 2 * HALF; y++) {
         const my = y < HALF ? y : 2 * HALF - 1 - y;
-        for (let x = 0; x < W; x++) out[y * W + x] = mask(x, my) ? floorCol[my] : wallCol[x];
+        const sh = (y & 1) ? offset : 0;
+        for (let x = 0; x < W; x++) {
+            const wx = x - sh;
+            out[y * W + x] = mask(x, my) ? floorCol[my] : (wx >= 0 ? wallCol[wx] : 0);
+        }
     }
     return out;
 }
