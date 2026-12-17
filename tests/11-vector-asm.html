@@ -27,8 +27,8 @@
   <select id="rate" title="Playback rate: the stream's own, or forced">
     <option value="0">source fps</option><option value="1">50 fps</option><option value="2">25 fps</option>
   </select>
-  <select id="slots" title="Ring slots: frames rendered ahead. 2 = plain double buffer">
-    <option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
+  <select id="slots" title="Memory for frames rendered ahead, in full frames (x 7200 bytes); a frame takes only its box">
+    <option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
   </select>
   <select id="edges" title="Which edges the CPU draws: none (blitter only), one-row edges as dots, or y-major edges up to N rows">
     <option value="0">blitter</option><option value="1" selected>dots</option><option value="2">cpu 2</option><option value="4">cpu 4</option><option value="8">cpu 8</option><option value="16">cpu 16</option>

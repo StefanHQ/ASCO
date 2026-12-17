@@ -82,6 +82,9 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - `asm/vplay.s` -> `prebuilt/vplay.bin`: the 68000 player. Test page **11-vector-asm** loads it and a VPL1 stream (made from the JSON by `tests/mask-fill/vpl.ts`) into chip RAM and hands the machine over; JS then only reads counters.
 - Per frame: blitter clear, prepass (edges into blitter / CPU lists), CPU dots (1-row edges) and CPU edges (y-major, up to N rows), blitter lines (one pixel per row, XOR), blitter fill. Pixel-exact with the god-mode model (Verify, and `vp_headless.py check` while playing).
 - Pipeline: the CPU prepares frame k+1 while the blitter fills frame k (the blitter interrupt starts the fill when the clear ends). Ring of 2..16 slots renders ahead; the vertical blank shows the next ready slot every HOLD frames and counts drops.
-- Page: data, rate (source / 50 / 25 fps), ring slots, edges (blitter / dots / cpu N), Verify, Sweep.
+- Box-sized buffers (the Batman Rises idea): each frame is drawn into a buffer exactly its box wide and high, taken from a ring of memory (the arena, "slots" x 7200 bytes, at least 3) by a small allocator while playing; the copper shows it in place (DDFSTRT/DDFSTOP from the box's words, plane DMA on from its first row to its last). Up to 31 frames ahead.
+  - Cubes (small boxes): 30 frames ahead in 3 frames of memory (was 2).
+  - Dancers (boxes 86% of the frame): 10.5 frames per 64 KB instead of 9.1. At 50 fps, tol 1, dots: 3 frames of memory = 45 drops a pass (fixed 3-slot ring: 0), 4 = 0 drops. Variable sizes leave gaps in a small arena: use 4 or more for wide clips.
+- Page: data, rate (source / 50 / 25 fps), arena size (in full frames), edges (blitter / dots / cpu N), Verify, Sweep.
 - Build: `vasmm68k_mot -quiet -Fbin -m68000 -o vectorplayer/prebuilt/vplay.bin vectorplayer/asm/vplay.s` (vasm 2.0f; CI does not assemble, commit the .bin).
 - `tools/vp_headless.py`: verify / sweep / check / look from the command line (local dev server).
