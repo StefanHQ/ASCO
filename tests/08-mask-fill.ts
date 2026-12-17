@@ -15,6 +15,7 @@ import {
 
 import maskData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
+import { unpackVpk, type Vpk } from './mask-fill/vpk';
 
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
 
@@ -23,13 +24,20 @@ type DataKind = 'data' | 'cubes' | 'loaded';
 type Shape = ShapeKind | DataKind;
 interface RefPoly { closed: boolean; pts: [number, number][]; }
 interface DataFrame { lines: Line[]; ref: RefPoly[]; }
-interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; hold?: number; }
+interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; hold?: number; packed?: Vpk; }
 const DATASETS: Record<DataKind, DataSet> = { data: maskData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: { frames: [{ lines: [], ref: [] }] } };
 const isData = (s: Shape): s is DataKind => s === 'data' || s === 'cubes' || s === 'loaded';
 const MAX_LINES = 1200;                     // the copper list buffer (64 KB) holds about 1300 line blits
 
 /** what a data set costs to keep: edges per frame and a plain size estimate (4 bytes per edge, 2 per ring, 2 per frame) */
 function budget(name: string, ds: DataSet): string {
+    if (ds.packed) {
+        const v = ds.packed, secs = ds.frames.length * v.hold / 50, c = ds.frames.map((f) => f.lines.length);
+        return [name + ' (packed VPK1)', 'frames      ' + ds.frames.length + ' @ ' + (50 / v.hold).toFixed(1) + ' fps (' + secs.toFixed(1) + ' s)',
+            'edges/frame avg ' + (v.vertices / ds.frames.length).toFixed(0) + '  max ' + Math.max(...c) + '  min ' + Math.min(...c),
+            'size        ' + (v.bytes / 1024).toFixed(1) + ' KB (' + (v.bytes / v.vertices).toFixed(2) + ' B/vertex)',
+            'per second  ' + (v.bytes / secs / 1024).toFixed(1) + ' KB/s'].join('\n');
+    }
     const c = ds.frames.map((f) => f.lines.length), total = c.reduce((a, b) => a + b, 0);
     const rings = ds.frames.reduce((a, f) => a + f.ref.length, 0);
     const bytes = total * 4 + rings * 2 + ds.frames.length * 2;
@@ -301,7 +309,11 @@ $<HTMLInputElement>('load').onchange = async (e) => {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
-        const ds = JSON.parse(await file.text()) as DataSet & { format?: string };
+        let ds: DataSet & { format?: string };
+        if (/\.vpk$/i.test(file.name)) {
+            const v = unpackVpk(new Uint8Array(await file.arrayBuffer()));
+            ds = { format: 'mask-lines', frames: v.frames, hold: v.hold, packed: v };
+        } else ds = JSON.parse(await file.text()) as DataSet & { format?: string };
         if (ds.format !== 'mask-lines' || !Array.isArray(ds.frames) || !ds.frames.length) throw new Error('not a mask-lines file');
         DATASETS.loaded = ds;
         const opt = $<HTMLOptionElement>('loadedOpt');
