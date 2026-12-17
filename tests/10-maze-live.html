@@ -25,6 +25,9 @@
   <select id="period" title="Dither period in pixels: how many columns the repeating pattern spans. Shorter blends better, longer gives more shades">
     <option value="4">dither 4 px (9 shades)</option><option value="8" selected>dither 8 px (17 shades)</option><option value="16">dither 16 px (33 shades)</option>
   </select>
+  <select id="cpu" title="Who casts the rays. god: JS, in floats. asm: the 68000 (fxtests/asm/mazeray.s), checked every frame against the integer twin; its cost is measured by the host">
+    <option value="god" selected>CPU: god</option><option value="asm">CPU: asm</option>
+  </select>
   <select id="map" title="corridors: one-cell corridors. open: halls with islands of wall and single pillars, longer sight lines and about 3x the spans and mask edges">
     <option value="0" selected>map: corridors</option><option value="1">map: open</option>
   </select>

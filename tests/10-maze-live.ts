@@ -7,6 +7,11 @@
  *     blitter fill. The host CPU feeds the blits (the copper only does the display).
  *   - Line planes and mask are double buffered: one is drawn while the other is shown (1 frame latency).
  * Verify: hardware vs software model, the sparse result vs a 320-ray ground truth, cost in % of the frame.
+ *
+ * CPU god / asm: in asm mode the ray stage runs on the 68000 (fxtests/asm/mazeray.s, the host's per-frame
+ * hook). JS writes the pose into its control block each frame, reads its span list back and does the rest
+ * as in god mode. Every asm span list is checked word for word against the integer twin
+ * (maze-live/fixed.ts); the host times the hook, which is the CPU cost shown.
  */
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
@@ -23,7 +28,14 @@ import {
     STRIDE, ROWS_FULL, type Edges, type MaskCfg, type Parts,
 } from './maze-live/mask90';
 
-const { MAP, REG, LINES_PER_FRAME } = Amigo;
+import { hookCost, FRAME_CLOCKS } from '../amigo/src/player';
+import {
+    makeTables, mapBytes, quantise, poseOf, buildSpansI, packSpans, unpackSpans, toSpans, SPAN_WORDS, type QPose,
+} from './maze-live/fixed';
+import { RAY, RC, OUT, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
+
+const { MAP, ST, REG, LINES_PER_FRAME } = Amigo;
+const RAY_URL = new URL('../fxtests/prebuilt/mazeray.bin', import.meta.url).href;
 
 // chip RAM used by this test
 const COP = [MAP.COPPER_A, MAP.COPPER_B];
@@ -45,6 +57,8 @@ const ui = {
     spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes,
     scale: 1 as 1 | 2,      // 2: the mask buffer holds half the rows, the copper shows each twice
     band: false,            // only clear, draw and fill the rows between the highest and lowest ceiling
+    cpu: 'god' as 'god' | 'asm',    // who casts the rays: JS (float) or the 68000 (integer, mazeray.s)
+    prof: false,            // asm: time every ray into the profile (adds a little cost per ray)
 };
 const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean, planes: ui.planes });
 const maskOf = (): MaskCfg => ({ scale: ui.scale, band: ui.band });
@@ -57,6 +71,7 @@ const keys = new Set<string>();
 interface Frame {
     pose: Pose; spans: Span[]; runs: Run[]; edges: Edges; stats: Stats;
     draw: number; spacing: number; shade: Shade; offset: number; mask: MaskCfg;
+    asm: AsmOut | null;     // asm mode: the span list as the 68000 wrote it, and how it compared
 }
 let last: Frame | null = null;
 
@@ -136,10 +151,113 @@ function rebuild(E: VAmigaHook): void {
     }
 }
 
+// --- the 68000 ray stage (asm mode) ---------------------------------------------------------------
+const TABLES = makeTables();
+let rayBin: Uint8Array | null = null;
+fetch(RAY_URL).then((r) => r.arrayBuffer()).then((b) => { rayBin = new Uint8Array(b); }).catch(() => { rayBin = null; });
+
+interface AsmOut { q: QPose; spacing: number; words: number[]; stats: Stats; same: boolean; why: string }
+const asm = {
+    on: false, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [] as string[], cost: [] as number[],
+    map: mapBytes(),                    // the map the stage's last finished run used: the twin checks against this
+    nextMap: null as Uint8Array | null, // a map written since: the run after next uses it
+};
+/** The hook's last run in % of a frame. A run that overran the frame ends in the next one: add a frame. */
+function hookPc(E: VAmigaHook): number {
+    let cc = hookCost(E);
+    if (cc < 0) cc += FRAME_CLOCKS;
+    return cc / FRAME_CLOCKS * 100;
+}
+const be16 = (c: Uint8Array, a: number): number => (c[a] << 8) | c[a + 1];
+const words16 = (a: ArrayLike<number>): number[] => Array.from(a, (v) => v & 0xFFFF);
+
+/** Loads the code, the tables and the map, and makes the stage the host's per-frame hook. */
+function asmStart(E: VAmigaHook): boolean {
+    if (!rayBin) { log('mazeray.bin not loaded'); return false; }
+    E.write32(MAP.STATUS + ST.HOOK, 0);
+    E.writeBytes(RAY.CODE, rayBin);
+    E.writeWords(RAY.SIN, words16(TABLES.sin));
+    E.writeWords(RAY.UTAB, words16(TABLES.u));
+    E.writeWords(RAY.RECIP, words16(TABLES.recip));
+    asmMap(E);
+    E.chip().fill(0, RAY.CTL, RAY.CTL + 64);
+    E.write16(RAY.CTL + RC.ON, 1);
+    asmPose(E, pose, ui.spacing);
+    E.write32(MAP.STATUS + ST.HOOK, RAY.CODE);
+    Object.assign(asm, { on: true, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [], cost: [], nextMap: null });
+    return true;
+}
+function asmStop(E: VAmigaHook): void {
+    E.write32(MAP.STATUS + ST.HOOK, 0);
+    E.write16(RAY.CTL + RC.ON, 0);
+    asm.on = false;
+}
+function asmMap(E: VAmigaHook): void {
+    const m = mapBytes();
+    E.writeBytes(RAY.MAP, m);
+    if (asm.on) asm.nextMap = m; else asm.map = m;     // the list read this frame was still cast on the old map
+}
+/** The input for the next run: what the joystick would give the 68000. */
+function asmPose(E: VAmigaHook, p: Pose, spacing: number): void {
+    const q = quantise(p);
+    E.write16(RAY.CTL + RC.PX, q.px);
+    E.write16(RAY.CTL + RC.PY, q.py);
+    E.write16(RAY.CTL + RC.ANG, q.a);
+    E.write16(RAY.CTL + RC.SPACING, spacing);
+    E.write16(RAY.CTL + RC.PROF, ui.prof ? 1 : 0);
+}
+/** The span list of the stage's last run, if there is a new one, checked against the integer twin. */
+function asmRead(E: VAmigaHook): AsmOut | null {
+    const c = E.chip(), ctl = RAY.CTL;
+    if (E.read32(ctl + RC.MAGIC) >>> 0 !== RAY_MAGIC) return null;
+    if (be16(c, ctl + RC.VERSION) !== RAY_VERSION) { log('mazeray.bin is not layout version ' + RAY_VERSION); return null; }
+    const frame = E.read32(ctl + RC.FRAME) >>> 0;
+    if (frame === asm.lastFrame) return null;
+    asm.lastFrame = frame;
+    asm.cost.push(hookPc(E));
+    if (asm.cost.length > 25) asm.cost.shift();
+    const o = be16(c, ctl + RC.READY) ? RAY.OUT1 : RAY.OUT0;   // the last finished list; the stage may be writing the other
+    const q: QPose = { px: be16(c, o + OUT.EPX), py: be16(c, o + OUT.EPY), a: be16(c, o + OUT.EANG) };
+    const spacing = be16(c, o + OUT.ESPACING);
+    const n = be16(c, o + OUT.COUNT);
+    const words: number[] = [n];
+    for (let i = 0; i < n * SPAN_WORDS; i++) words.push(be16(c, o + OUT.SPANS + 2 * i));
+    const stats = { rays: be16(c, o + OUT.RAYS), steps: be16(c, o + OUT.STEPS), cells: be16(c, o + OUT.CELLS) };
+    const ts = newStats();
+    const twin = packSpans(buildSpansI(q, spacing, TABLES, asm.map, ts));
+    let why = '';
+    if (twin.length !== words.length) why = 'span count ' + n + ' vs twin ' + twin[0];
+    else { const i = twin.findIndex((v, k) => v !== words[k]); if (i >= 0) why = 'word ' + i + ': ' + words[i] + ' vs twin ' + twin[i]; }
+    if (!why && (ts.rays !== stats.rays || ts.steps !== stats.steps || ts.cells !== stats.cells))
+        why = 'stats ' + [stats.rays, stats.steps, stats.cells] + ' vs twin ' + [ts.rays, ts.steps, ts.cells];
+    asm.checked++;
+    if (asm.nextMap) { asm.map = asm.nextMap; asm.nextMap = null; }
+    if (why) {
+        asm.bad++;
+        const line = JSON.stringify(q) + ' sp ' + spacing + ' hook ' + hookPc(E).toFixed(1) + '%: ' + why;
+        if (!asm.firstBad) asm.firstBad = line;
+        if (asm.badList.length < 60) asm.badList.push(line);
+    }
+    return { q, spacing, words, stats, same: !why, why };
+}
+let asmLast: AsmOut | null = null;
+
 function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
-    const stats = newStats();
-    const cam = camOf(p);
-    const spans = buildSpans(cam, spacing, stats);
+    let stats = newStats();
+    let cam = camOf(p);
+    let spans: Span[];
+    let out: AsmOut | null = null;
+    if (ui.cpu === 'asm' && asm.on) {
+        out = asmRead(E) ?? asmLast;
+        asmPose(E, p, spacing);                         // the input for the stage's next run
+    }
+    if (out) {
+        asmLast = out;
+        p = poseOf(out.q);                              // the frame shows what the 68000 cast
+        cam = camOf(p);
+        spans = toSpans(unpackSpans(out.words));
+        stats = out.stats;
+    } else spans = buildSpans(cam, spacing, stats);
     const runs = shadeRuns(cam, spans, shadeOf());
     const edges = edgePlans(spans, maskOf());
     const planes = linePlanes(runs);
@@ -151,8 +269,8 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     E.pokeReg(REG.COP1LCL, COP[S.done] & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
     const f: Frame = {
-        pose: p, spans, runs, edges, stats, draw: S.draw, spacing,
-        shade: shadeOf(), offset: ui.offset, mask: maskOf(),
+        pose: p, spans, runs, edges, stats, draw: S.draw, spacing: out ? out.spacing : spacing,
+        shade: shadeOf(), offset: ui.offset, mask: maskOf(), asm: out,
     };
     [S.draw, S.done] = [S.done, S.draw];
     return f;
@@ -175,7 +293,12 @@ function setup(E: VAmigaHook): void {
 // --- cost ---------------------------------------------------------------------------------------
 const lineCost = (st: Status): number => { const d = st.end - st.start; return d < 0 ? d + LINES_PER_FRAME : d; };
 /** The list did not fit in a frame: it started late (the previous frame was still running) or ran past the end. */
-const late = (st: Status): boolean => st.start > 10 || st.end < st.start;
+const late = (st: Status): boolean => {
+    let limit = 10;                                     // asm mode: the list starts after the ray stage
+    if (asm.on) limit += (E_ ? (E_.read32(MAP.STATUS + ST.HEND) >>> 8) & 0x1FF : 0);
+    return st.start > limit || st.end < st.start;
+};
+let E_: VAmigaHook | null = null;
 const pc = (lines: number): number => lines / LINES_PER_FRAME * 100;
 const recent: number[] = [];
 let lateFrames = 0;
@@ -202,10 +325,12 @@ function classes(pic: Uint32Array): Uint8Array {
 const countDiff = (a: Uint8Array, b: Uint8Array): number => { let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n; };
 
 // --- Verify -------------------------------------------------------------------------------------------
-const HOLD = 4;                                             // frames per pose: the picture lags the data by 2
+// frames per pose: the picture lags the data by 2; in asm mode the span list adds one more
+const hold = (): number => (ui.cpu === 'asm' ? 5 : 4);
 interface Row {
     spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number;
     cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number; odd: number;
+    cpu: number; asmBad: number;    // asm mode: the ray stage's cost (% of frame) and whether it differed from the twin
 }
 interface VerifyTask { poses: Pose[]; spacings: number[]; si: number; pi: number; held: number; rows: Row[]; }
 let task: VerifyTask | null = null;
@@ -227,7 +352,7 @@ function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Ro
         spans: f.spans.length, runs: f.runs.length, edges: f.edges.plans.length, cols,
         maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
         hwPx: diffCount(readMask(E.chip(), maskPlane(f.draw), f.mask), mask), picPx: countDiff(pic(), mine), clashes,
-        odd: classOdd,
+        odd: classOdd, cpu: f.asm ? hookPc(E) : 0, asmBad: f.asm && !f.asm.same ? 1 : 0,
     };
 }
 
@@ -243,7 +368,8 @@ function finishVerify(t: VerifyTask): void {
         (ui.clean ? 'clean levels' : levelsOf(shadeOf()) + ' levels') + '; line offset ' + (ui.offset || 'off'),
         'mask ' + maskRows(maskOf()) + ' rows (scale ' + ui.scale + '), band fill ' + (ui.band ? 'on' : 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
-        'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.', ''];
+        'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.',
+        ui.cpu === 'asm' ? 'CPU: asm - the ray stage on the 68000, cost measured by the host (hook start to end)' : 'CPU: god - JS casts the rays, no CPU cost measured', ''];
     out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | runs | edges | late');
     const rows2: string[] = [];
     for (const sp of t.spacings) {
@@ -261,6 +387,15 @@ function finishVerify(t: VerifyTask): void {
     out.push('', 'rays | wrong level columns | mask px vs truth | picture px vs truth | hw-model | pic-model | clashes | unclear',
         '     |     avg / worst     |    avg / worst    |     avg / worst     |  worst   |   worst   |  worst  |  worst');
     out.push(...rows2);
+    if (ui.cpu === 'asm') {
+        out.push('', 'rays | ray stage CPU % of frame avg / worst | asm span lists different from the twin');
+        for (const sp of t.spacings) {
+            const r = t.rows.filter((x) => x.spacing === sp);
+            const a = r.reduce((s2, x) => s2 + x.cpu, 0) / r.length, m = Math.max(...r.map((x) => x.cpu));
+            out.push(String(sp).padStart(4) + ' | ' + (a.toFixed(1) + ' / ' + m.toFixed(1)).padStart(36) + ' | ' + r.filter((x) => x.asmBad).length + ' of ' + r.length);
+        }
+        out.push('all frames checked while verifying and before: ' + asm.checked + ', different: ' + asm.bad + (asm.firstBad ? ' (first: ' + asm.firstBad + ')' : ''));
+    }
     $('out').textContent = out.join('\n');
 }
 
@@ -269,13 +404,16 @@ function frame(E: VAmigaHook, pic: () => Uint8Array): void {
     S.frame++;
     const st = Amigo.status(E);                             // the previous frame's list
     if (pending) { rebuild(E); pending = false; }
+    if (ui.cpu === 'asm' && !asm.on) { if (!asmStart(E)) ui.cpu = 'god'; }
+    else if (ui.cpu === 'god' && asm.on) asmStop(E);
+    if (mapDirty && asm.on) { asmMap(E); mapDirty = false; asmLast = null; }
     if (S.frame > 2) { recent.push(lineCost(st)); if (recent.length > 25) recent.shift(); if (late(st)) lateFrames++; }
     let spacing = ui.spacing;
     if (task) {
         spacing = task.spacings[task.si];
         pose = task.poses[task.pi];
-        if (task.held === HOLD - 1 && last) task.rows.push(measure(E, st, last, pic));
-        if (++task.held >= HOLD) {
+        if (task.held === hold() - 1 && last) task.rows.push(measure(E, st, last, pic));
+        if (++task.held >= hold()) {
             task.held = 0;
             if (++task.pi >= task.poses.length) { task.pi = 0; task.si++; }
             if (task.si >= task.spacings.length) { finishVerify(task); task = null; }
@@ -290,10 +428,15 @@ function frame(E: VAmigaHook, pic: () => Uint8Array): void {
     if (!task && S.frame % 10 === 0) showStatus(last);
 }
 
+let mapDirty = false;
 function showStatus(f: Frame): void {
     const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
     const mx = recent.length ? Math.max(...recent) : 0;
-    $('status').textContent = 'blitter ' + pc(avg).toFixed(1) + '% (max ' + pc(mx).toFixed(1) + '%) | rays ' + f.stats.rays + ' steps ' + f.stats.steps +
+    const cpu = asm.on && asm.cost.length
+        ? 'rays (asm) ' + (asm.cost.reduce((a, b) => a + b, 0) / asm.cost.length).toFixed(1) + '% (max ' + Math.max(...asm.cost).toFixed(1) +
+          '%) asm=twin ' + (asm.checked - asm.bad) + '/' + asm.checked + ' | '
+        : 'rays (god) | ';
+    $('status').textContent = cpu + 'blitter ' + pc(avg).toFixed(1) + '% (max ' + pc(mx).toFixed(1) + '%) | rays ' + f.stats.rays + ' steps ' + f.stats.steps +
         ' spans ' + f.spans.length + ' edges ' + f.edges.plans.length +
         ' band ' + f.edges.lo + '-' + f.edges.hi + '/' + maskRows(f.mask) + ' | late ' + lateFrames;
 }
@@ -307,7 +450,8 @@ $<HTMLSelectElement>('period').onchange = (e) => { ui.period = Number((e.target 
 $<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLSelectElement).value === 'clean'; pending = true; };
 $<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
 $<HTMLSelectElement>('planes').onchange = (e) => { ui.planes = Number((e.target as HTMLSelectElement).value) as Planes; pending = true; };
-$<HTMLSelectElement>('map').onchange = (e) => { pose = setMap(Number((e.target as HTMLSelectElement).value)); };
+$<HTMLSelectElement>('map').onchange = (e) => { pose = setMap(Number((e.target as HTMLSelectElement).value)); mapDirty = true; };
+$<HTMLSelectElement>('cpu').onchange = (e) => { ui.cpu = (e.target as HTMLSelectElement).value as 'god' | 'asm'; };
 $<HTMLSelectElement>('scale').onchange = (e) => { ui.scale = Number((e.target as HTMLSelectElement).value) as 1 | 2; pending = true; };
 $<HTMLSelectElement>('band').onchange = (e) => { ui.band = (e.target as HTMLSelectElement).value === '1'; pending = true; };
 $('verify').onclick = () => startVerify();
@@ -326,6 +470,7 @@ hookKeys(window);
 Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
     .then((w) => {
         const E = w.vAmigaHook;
+        E_ = E;
         hookKeys(w as unknown as Window);
         const reader = Amigo.pictureReader(w);
         const buf = new Uint32Array(Amigo.PIC_W * Amigo.PIC_H);
@@ -348,7 +493,20 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             set: (k: 'period' | 'clean' | 'offset' | 'planes' | 'scale' | 'band', v: number | boolean) => {
                 (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
             },
-            setMap: (i: number) => { pose = setMap(i); }, out: () => $('out').textContent, status: () => Amigo.status(E),
+            setMap: (i: number) => { pose = setMap(i); mapDirty = true; }, out: () => $('out').textContent, status: () => Amigo.status(E),
+            setCpu: (c: 'god' | 'asm') => { ui.cpu = c; }, setProf: (on: boolean) => { ui.prof = on; },
+            asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, firstBad: asm.firstBad, badList: [...asm.badList], cost: [...asm.cost],
+                last: asmLast ? { q: asmLast.q, spacing: asmLast.spacing, stats: asmLast.stats, same: asmLast.same } : null,
+                hook: hookPc(E) }),
+            prof: () => {                               // the last run's per-ray timings: column, steps, colour clocks
+                const c = E.chip(), n = (c[RAY.PROF] << 8) | c[RAY.PROF + 1], pos = (v: number): number => ((v >>> 8) & 0x1FF) * 227 + (v & 0xFF);
+                const out: [number, number, number][] = [];
+                for (let i = 0; i < n; i++) {
+                    const a = RAY.PROF + 2 + i * 12;
+                    out.push([(c[a] << 8) | c[a + 1], (c[a + 2] << 8) | c[a + 3], pos(E.read32(a + 8) >>> 0) - pos(E.read32(a + 4) >>> 0)]);
+                }
+                return out;
+            },
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; },
             pose: () => pose, classes: () => Array.from(pic()),
             rgba: () => { const g = grab(); return Array.from(new Uint8Array(g.buffer, g.byteOffset, g.byteLength)); },
