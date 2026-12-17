@@ -47,6 +47,7 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 ## Disc estimates (squeeze.mjs)
 - `tools/squeeze.mjs tol1.json tol2.json tol4.json [--only rows|curves|patches|frames]`: size (VPK2 step coding, no LZ) and wrong pixels as shown, for: x/y grids shown as 1x2 / 1x4 rows, quadratic curves, a coarse outline + codebook tile patches, every other frame stored (hold or interlace blend). Sizes and pictures only, no CPU numbers.
 - Dancers, against tol 2 + grid 3 + middle steps (54.5 KB, 4.65%): none of these beat it at the same error yet. y grid on full-height tracing: 52.4 KB, 5.1% (1x2). Curves: 68.9 KB, 4.6%. Patches: 61.1 KB, 5.1%. Half the frames: 27.2 KB but 10.5% (fast motion: hold and interlace alike).
+- Traced at row height (`mask2lines --rows N`, shown 1 x N): 1x2 tol 2 grid 1 = 54.1 KB, 4.42%; 1x2 tol 2 grid 3 = 47.4 KB, 5.25%; 1x4 tol 2 grid 3 = 35.6 KB, 6.74%. On disc that is only 0-5% better than full height at the same error; the gain is at run time (fewer edges: 70 a frame at 1x2 tol 2 vs 93, and half the rows to fill).
 
 ## Coherent tracing (vertices kept between frames)
 - `tools/mask2lines.mjs ... --keep R`: a vertex of the last frame that lies within R output pixels of the new outline stays exactly where it was; the outline between kept vertices is simplified as usual, and kept vertices the outline no longer needs are dropped. Less edge jitter where the shape holds still.
