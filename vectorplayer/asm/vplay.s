@@ -9,8 +9,9 @@
 ;
 ; Pipeline (playing): while the blitter fills frame k in its slot, the CPU
 ; prepares frame k+1 in the next slot: clear (blitter, first), prepass (lists),
-; dots and CPU edges. Then the CPU feeds frame k+1's lines. The prepass starts
-; frame k's fill itself as soon as the clear is done. Single frames (command 2)
+; dots and CPU edges. Then the CPU feeds frame k+1's lines. Frame k's fill is
+; started by the blitter interrupt the moment the clear is done. When the ring
+; is full the fill runs while the CPU idles; the vertical blank marks it ready. Single frames (command 2)
 ; use the plain serial order (render_core).
 ;
 ; Edges: the blitter draws long ones. Edges of CPUMAX rows or fewer go to the
@@ -32,6 +33,7 @@ CUSTOM      equ     $dff000
 DMACONR     equ     $002
 VPOSR       equ     $004
 VHPOSR      equ     $006
+INTENAR     equ     $01c
 INTREQR     equ     $01e
 BLTCON0     equ     $040
 BLTAFWM     equ     $044
@@ -121,6 +123,7 @@ VC_PEND     equ     232     ; w P  a frame has its lines and waits for its fill
 VC_FWANT    equ     234     ; w P  that fill is not started yet (set with VC_PEND, cleared by startfill)
 VC_PSLOT    equ     236     ; l P  its slot
 VC_PIDX     equ     240     ; w P  its stream index x 2
+VC_IDLE     equ     242     ; w P  the main loop waits in stop (the vertical blank may finish the pending frame)
 VC_TIMES    equ     256     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
@@ -217,9 +220,12 @@ main:       move.w  VC_CMD(a5),d0
             bsr     step
             tst.w   d0
             bne.s   main
-.idle:      stop    #$2000                  ; until the next vertical blank
+.idle:      move.w  #1,VC_IDLE(a5)
+            stop    #$2000                  ; until the next vertical blank
+            clr.w   VC_IDLE(a5)
             bra.s   main
 .cmd:       clr.w   VC_CMD(a5)
+            move.w  #$0040,INTENA(a6)       ; no blitter interrupt outside a step
             cmp.w   #1,d0
             bne.s   .c2
             bsr     start
@@ -341,23 +347,12 @@ step:       move.l  VC_RENDERED(a5),d0
             sub.l   VC_SHOWN(a5),d0
             cmp.l   VC_SLOTSL(a5),d0
             blt.s   .go
-            tst.w   VC_PEND(a5)             ; ring full: finish the pending frame
+            tst.w   VC_PEND(a5)             ; ring full: start the pending fill and idle
             beq.s   .full
-            bsr     now
-            move.l  d0,VC_T(a5)
-            bsr     waitblit
             tst.w   VC_FWANT(a5)
-            beq.s   .f1
+            beq.s   .full                   ; already running: the vertical blank marks it ready
+            bsr     waitblit                ; its lines
             bsr     startfill
-            bsr     waitblit
-.f1:        clr.w   VC_PEND(a5)
-            addq.l  #1,VC_RENDERED(a5)
-            bsr     now
-            sub.l   VC_T(a5),d0
-            add.l   d0,VC_PH+16(a5)         ; counts as fill wait
-            lea     VC_TIMES(a5),a0
-            move.w  VC_PIDX(a5),d1
-            add.w   d0,(a0,d1.w)            ; and as that frame's time
 .full:      move.w  #1,VC_PLAYING(a5)       ; (keep) playing
             moveq   #0,d0
             rts
@@ -373,20 +368,22 @@ step:       move.l  VC_RENDERED(a5),d0
             move.w  #0,BLTDMOD(a6)
             move.l  a3,BLTDPTH(a6)
             move.w  #BLTFULL,BLTSIZE(a6)
-            bsr     now
+            tst.w   VC_FWANT(a5)
+            beq.s   .nf
+            move.w  #$0040,INTREQ(a6)       ; a fill waits: the blitter interrupt
+            move.w  #$8040,INTENA(a6)       ; starts it when the clear is done
+.nf:        bsr     now
             move.l  d0,VC_T+4(a5)
             move.l  VC_DPTR(a5),a4
-            bsr     prepass                 ; starts the pending fill when the clear is done
+            bsr     prepass
             bsr     now
             move.l  d0,VC_T+8(a5)
-            tst.w   VC_FWANT(a5)
-            beq.s   .started
-            bsr     waitblit                ; the clear
-            bsr     startfill
+            tst.w   VC_PEND(a5)
+            beq.s   .nop
+.wf:        tst.w   VC_FWANT(a5)            ; until the interrupt has started the fill:
+            bne.s   .wf                     ; then the clear is done
             bra.s   .t3
-.started:   tst.w   VC_PEND(a5)
-            bne.s   .t3
-            bsr     waitblit                ; no fill: wait for the clear itself
+.nop:       bsr     waitblit                ; no fill: wait for the clear itself
 .t3:        bsr     now
             move.l  d0,VC_T+12(a5)
             bsr     dots                    ; the blitter fills the other slot meanwhile
@@ -498,7 +495,6 @@ render_core:
 ;   dot (4 bytes):           byte offset, mask
 ; Vertices are read as longs (x:y). An edge covers its rows y1 .. y2 - 1 (top
 ; to bottom; a shared vertex row is drawn once, a peak twice, which cancels).
-; After every ring: starts the pending fill if the blitter is free (pollfill).
 ; In: a3 = slot. Uses all registers; a5/a6 are restored.
 ; ---------------------------------------------------------------------------
 prepass:    movem.l a5-a6,-(sp)
@@ -627,12 +623,6 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
             move.l  #$80000000,d6           ; one more body, then out (dbf leaves the high word)
             bra     .body
 .rdone:     move.w  (sp)+,d7
-            tst.w   VCTL+VC_FWANT           ; a fill waits: start it once the blitter is free
-            beq.s   .rnext
-            btst    #6,CUSTOM+DMACONR
-            btst    #6,CUSTOM+DMACONR
-            bne.s   .rnext
-            bsr     startfill
 .rnext:     dbf     d7,.ring
             move.l  a6,d0
             movem.l (sp)+,a5-a6
@@ -743,17 +733,42 @@ now:        move.w  sr,-(sp)
             rts
 
 ; ---------------------------------------------------------------------------
-; level 3: vertical blank. Every HOLD blanks: show the next frame if it is
-; ready (the copper sets the plane pointer at line 32), else count a drop.
+; level 3: blitter done (starts a waiting fill) and vertical blank. Every
+; HOLD blanks: show the next frame if it is ready (the copper sets the plane
+; pointer at line 32), else count a drop.
 ; ---------------------------------------------------------------------------
-level3:     movem.l d0-d1/a0/a5-a6,-(sp)
+level3:     movem.l d0-d2/a0/a5-a6,-(sp)
             lea     CUSTOM,a6
             lea     VCTL,a5
+            move.w  INTREQR(a6),d2
+            and.w   INTENAR(a6),d2          ; enabled sources only
+            btst    #6,d2                   ; blitter done (the clear): start the waiting fill
+            beq.s   .nb
+            move.w  #$0040,INTENA(a6)
+            move.w  #$0040,INTREQ(a6)
+            move.w  #$0040,INTREQ(a6)
+            tst.w   VC_FWANT(a5)
+            beq.s   .nb
+            bsr     startfill
+.nb:        btst    #5,d2
+            beq     .out
             move.w  #$0020,INTREQ(a6)
             move.w  #$0020,INTREQ(a6)
             add.l   #313,VC_LINEBASE(a5)
             addq.l  #1,VC_VB(a5)
             addq.l  #1,STATUS+ST_FRAME
+            tst.w   VC_IDLE(a5)             ; main idles with a frame in its fill:
+            beq.s   .nm                     ; ready once the blitter is done
+            tst.w   VC_PEND(a5)
+            beq.s   .nm
+            tst.w   VC_FWANT(a5)
+            bne.s   .nm
+            btst    #6,DMACONR(a6)
+            btst    #6,DMACONR(a6)
+            bne.s   .nm
+            clr.w   VC_PEND(a5)
+            addq.l  #1,VC_RENDERED(a5)
+.nm:
             tst.w   VC_PLAYING(a5)
             beq.s   .out
             subq.w  #1,VC_TICK(a5)
@@ -790,7 +805,7 @@ level3:     movem.l d0-d1/a0/a5-a6,-(sp)
             addq.w  #1,VC_PASSES(a5)
             bra.s   .out
 .late:      addq.l  #1,VC_DROPS(a5)
-.out:       movem.l (sp)+,d0-d1/a0/a5-a6
+.out:       movem.l (sp)+,d0-d2/a0/a5-a6
             rte
 
 ; ---------------------------------------------------------------------------

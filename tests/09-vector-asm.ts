@@ -21,7 +21,7 @@ const DATASETS: Record<DataKind, DataSet | null> = {
     data: testData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: null,
 };
 const PHASES = ['lines tail', 'prepass', 'fill start', 'cpu dots+edges', 'fill wait', 'lines feed'];
-const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1 };
+const ui = { data: 'data' as DataKind, name: 'test.json', slots: 4, cpumax: 1, hold: 0 };
 let E: VAmigaHook | null = null;
 let vpl: Vpl | null = null;
 let busy = false;                               // a verify or sweep runs
@@ -49,7 +49,7 @@ async function restart(): Promise<void> {
     const ds = DATASETS[ui.data];
     if (!ds) return;
     await halt();
-    vpl = toVpl(ds.frames, ds.hold ?? 2);
+    vpl = toVpl(ds.frames, ui.hold || ds.hold || 2);
     E!.writeBytes(DATA, vpl.bytes);
     E!.write16(VCTL + VC.SLOTS, ui.slots);
     E!.write16(VCTL + VC.CPUMAX, ui.cpumax);
@@ -141,14 +141,15 @@ async function measure(slots: number, cpumax: number): Promise<{ avg: number; wo
     const t = busyTable(), n = t.length;
     return { avg: t.reduce((a, b) => a + b, 0) / n, worst: Math.max(...t), drops: r32(VC.PDROPS), ph: PHASES.map((_, i) => r32(VC.LPH + 4 * i) / n) };
 }
-async function startSweep(configs?: [number, number][]): Promise<string> {
+async function startSweep(configs?: [number, number][], hold?: number): Promise<string> {
     if (!E || busy) return '';
     busy = true;
-    const keep = { slots: ui.slots, cpumax: ui.cpumax };
+    const keep = { slots: ui.slots, cpumax: ui.cpumax, hold: ui.hold };
+    if (hold !== undefined) ui.hold = hold;
     const list = configs ?? [[2, 0], [2, 1], [2, 4], [2, 8], [3, 1], [4, 1], [6, 1], [8, 1]];
-    const hold = DATASETS[ui.data]?.hold ?? 2;
-    const rep = ['Sweep ' + ui.name + ': busy per frame in % of a 50 Hz frame (budget at ' + (50 / hold).toFixed(1) + ' fps: ' +
-        (hold * 100) + '%), drops in the 2nd pass',
+    const fhold = ui.hold || DATASETS[ui.data]?.hold || 2;
+    const rep = ['Sweep ' + ui.name + ': busy per frame in % of a 50 Hz frame (budget at ' + (50 / fhold).toFixed(1) + ' fps: ' +
+        (fhold * 100) + '%), drops in the 2nd pass',
     'edges  slots |  avg    worst | drops | ' + PHASES.map((p) => p.split(' ')[0].slice(0, 6).padStart(6)).join(' ')];
     for (const [slots, cpumax] of list) {
         const m = await measure(slots, cpumax);
@@ -157,7 +158,7 @@ async function startSweep(configs?: [number, number][]): Promise<string> {
             String(m.drops).padStart(5) + ' | ' + m.ph.map((x) => pc(x).padStart(6)).join(' ') : name + ' ' + slots + ': timeout');
         $('out').textContent = rep.join('\n');
     }
-    ui.slots = keep.slots; ui.cpumax = keep.cpumax;
+    ui.slots = keep.slots; ui.cpumax = keep.cpumax; ui.hold = keep.hold;
     busy = false;
     await restart();
     $('out').textContent = rep.join('\n');
@@ -170,6 +171,7 @@ $<HTMLSelectElement>('data').onchange = (e) => {
     ui.name = ui.data === 'data' ? 'test.json' : ui.data === 'cubes' ? 'cubes.json' : ui.name;
     void restart().catch((err: Error) => { $('out').textContent = err.message; });
 };
+$<HTMLSelectElement>('rate').onchange = (e) => { ui.hold = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('slots').onchange = (e) => { ui.slots = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLSelectElement>('edges').onchange = (e) => { ui.cpumax = Number((e.target as HTMLSelectElement).value); void restart(); };
 $<HTMLInputElement>('load').onchange = async (e) => {

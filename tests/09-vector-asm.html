@@ -24,6 +24,9 @@
     <option value="data">test.json</option><option value="cubes">cubes.json</option><option value="loaded" id="loadedOpt" disabled>file: none</option>
   </select>
   <label class="btn" title="Load a line-list JSON from your computer (vectorplayer/tools: mask2lines, glb2lines, svg2lines)">Load JSON<input type="file" id="load" accept=".json,application/json" hidden></label>
+  <select id="rate" title="Playback rate: the stream's own, or forced">
+    <option value="0">source fps</option><option value="1">50 fps</option><option value="2">25 fps</option>
+  </select>
   <select id="slots" title="Ring slots: frames rendered ahead. 2 = plain double buffer">
     <option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option><option>12</option><option>16</option>
   </select>
