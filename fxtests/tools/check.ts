@@ -14,6 +14,7 @@ for (const r of MAP_TEXT) if (r.length !== MAP_W) throw new Error('map row of le
 if (MAP_TEXT.length !== MAP_H) throw new Error('map');
 
 const poses = testPoses(Number(process.argv[3]) || 200);
+const SH = { period: 8 as const, clean: false };
 
 function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
     badCols: number; badMask: number; clashes: number; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number; worstMask: number;
@@ -23,14 +24,14 @@ function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
         const cam = camOf(p);
         const st = newStats();
         const sp = buildSpans(cam, spacing, st);
-        const t = truth(cam);
-        const lv = levelColumns(shadeRuns(cam, sp, 8));
+        const t = truth(cam, SH);
+        const lv = levelColumns(shadeRuns(cam, sp, SH));
         let bc = 0;
         for (let x = 0; x < W; x++) if (lv[x] !== t.level[x]) bc++;
         const plans = edgePlans(sp, shift);
         const { mask, clashes: cl } = modelMask(plans);
         const d = diffCount(mask, truthMask(t.ceil));
-        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; runs += shadeRuns(cam, sp, 8).length; edges += plans.length;
+        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; runs += shadeRuns(cam, sp, SH).length; edges += plans.length;
         worstMask = Math.max(worstMask, d);
     }
     const n = poses.length;

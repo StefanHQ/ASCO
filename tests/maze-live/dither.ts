@@ -21,6 +21,13 @@ export const CLASS_R = [0x00, 0x33, 0x77, 0xBB] as const;       // their red cha
 export type Period = 4 | 8 | 16;
 export const levelsOf = (p: Period): number => 2 * p + 1;       // 9, 17 or 33 shades
 
+/** How a brightness becomes a level. `clean`: snap to the five levels whose pattern is flat or a plain
+ *  one-on-one-off (0, 1/4, 1/2, 3/4, full). Those are the only ones that read as a shade rather than as
+ *  lines, so five honest shades can beat seventeen noisy ones. */
+export interface Shade { period: Period; clean: boolean; }
+export const snap = (level: number, sh: Shade): number =>
+    sh.clean ? Math.round(level / (sh.period / 2)) * (sh.period / 2) : Math.round(level);
+
 /** Ordered (Bayer) threshold for position i: the bits of i reversed, so the lines spread out evenly
  *  instead of clumping. Period 8: 0 4 2 6 1 5 3 7. */
 export function threshold(i: number, period: Period): number {
@@ -70,13 +77,13 @@ export function fogNorm(z: number, k: number, half: number): number {
 /** The level of a ceiling row (0 = top of the screen, half - 1 = just above the horizon). The floor
  *  mirrors it. Distance z = k / rows-from-the-horizon, so the gradient follows the perspective, not the
  *  screen: darkest at the horizon, lightest at the top and bottom edges. */
-export function floorLevel(row: number, half: number, k: number, period: Period): number {
-    return Math.round(fogNorm(k / (half - row), k, half) * 2 * period);
+export function floorLevel(row: number, half: number, k: number, sh: Shade): number {
+    return snap(fogNorm(k / (half - row), k, half) * 2 * sh.period, sh);
 }
 
 /** The colour index (1..3) of each ceiling row, horizontally dithered. */
-export function floorColours(half: number, k: number, period: Period): Uint8Array {
+export function floorColours(half: number, k: number, sh: Shade): Uint8Array {
     const out = new Uint8Array(half);
-    for (let y = 0; y < half; y++) out[y] = colourAt(floorLevel(y, half, k, period), y, period);
+    for (let y = 0; y < half; y++) out[y] = colourAt(floorLevel(y, half, k, sh), y, sh.period);
     return out;
 }

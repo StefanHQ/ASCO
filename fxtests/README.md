@@ -106,3 +106,31 @@ different distances now differ. But with the three greys spread right across the
 surface on an intermediate level, almost nothing on screen is flat, and the picture reads as texture more
 than as shading. Three colours really buy about **5 usable shades** (the 3 flat ones plus the 2 half
 mixes), not 17. Levers if that matters: move the three greys closer together, or quantise to those 5.
+
+### Quantised levels and the per-line wall shift (2026-12-17)
+
+Two things to try by eye, both in the page's dropdowns, both defaulting to off.
+
+- **`5 clean levels`** snaps every shade to 0, 1/4, 1/2, 3/4, full, the only ones whose pattern is flat or
+  a plain one-on-one-off. Applies to walls and floor alike. Free.
+- **`offset 1..4 px`** has the copper write **BPLCON1** (the horizontal scroll register) on every line,
+  delaying **playfield 1 only** by that many pixels on odd lines. The vertical lines become a two-row
+  pattern, which blends far better. Playfield 2 is untouched, so the silhouette stays crisp.
+
+**Cost:** the copper list grows from 190 to 460 instructions, **0.66% -> 1.61% of a frame** (+0.95%).
+Still static, still built once. Blitter and CPU unchanged (19.2% / 23.0% worst). `offset off` falls
+straight back to the 190-instruction list.
+
+**Measured, not assumed: the left edge.** On a shifted line the N pixels scrolled in at the far left are
+**index 0**, not a wrap of the row: with BPL1MOD = -40 no extra word is fetched, so the shifter holds
+nothing. Index 0 in playfield 1 is transparent, so those pixels show the mask where it is set and black
+where it is not - a 1-4 px dashed black edge down the left of the screen on alternate lines. The first
+model guessed a wrap and the picture compare caught it at exactly N x 90 px; the model now matches the
+hardware and the compare is back to 0. The clean fix, not done: give the line planes a leading pad word
+(42-byte rows, as the mask already has) and move DDFSTRT one word earlier.
+
+**Interaction worth knowing:** in `5 clean levels` the dithered patterns are one-on-one-off, period 2, so
+an **even** offset is invisible. Measured at the same pose: offset 1 changes 17,556 px, offset 2 only 426
+(which is just the left edge). Use odd offsets with clean levels.
+
+**Verify at offset 4:** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level columns.

@@ -15,7 +15,7 @@ import {
     testPoses, newStats, type Pose, type Span, type Run, type Stats,
 } from './maze-live/maze';
 import {
-    COLOURS as GREYS, CLASS_R, colourAt, floorColours, patternTable, levelsOf, type Period,
+    COLOURS as GREYS, CLASS_R, colourAt, floorColours, patternTable, levelsOf, type Period, type Shade,
 } from './maze-live/dither';
 import {
     edgePlans, maskBlits, modelMask, maskAt, truthMask, readMask, diffCount, STRIDE, type RowPlan, type Parts,
@@ -41,19 +41,25 @@ const BASE_COLOURS: [number, number][] = [
     [REG.COLOR00 + 2 * 3, GREYS[3]], [PF2, GREYS[1]],
 ];
 
-const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period };  // parts: only the automated cost split changes it
+// parts: only the automated cost split changes it. clean: snap to the 5 levels that read as a shade.
+// offset: pixels the copper delays playfield 1 (the walls) by on odd lines; 0 = off.
+const ui = { spacing: 16, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0 };
+const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean });
 const S = { frame: 0, draw: 0, done: 1, cop: 0 };
 let pose: Pose = { ...START };
-let pending: Period | null = null;                       // a period picked in the UI, applied in the frame hook
+let pending = false;                                     // a UI change, applied in the frame hook
 const keys = new Set<string>();
 
 // --- one frame -----------------------------------------------------------------------------
-interface Frame { pose: Pose; spans: Span[]; runs: Run[]; plans: RowPlan[]; stats: Stats; draw: number; spacing: number; period: Period; }
+interface Frame {
+    pose: Pose; spans: Span[]; runs: Run[]; plans: RowPlan[]; stats: Stats;
+    draw: number; spacing: number; shade: Shade; offset: number;
+}
 let last: Frame | null = null;
 
 // the floor / ceiling colour of each ceiling row, and the two copper lists: all static, built once per
 // dither period. Only which of the two is used changes per frame (one per buffer).
-let floorCol = floorColours(HALF, K, ui.period);
+let floorCol = floorColours(HALF, K, shadeOf());
 let patterns = patternTable(ui.period);
 let copperWords = 0;
 
@@ -67,15 +73,18 @@ function copperList(buf: number): number[] {
     c.move(REG.BPL1MOD, -ROW);                              // planes 1, 3: back to the start of the same row
     c.move(REG.BPL2MOD, STRIDE - ROW);                      // plane 2: on to the next mask row
     const colOf = (y: number): number => GREYS[floorCol[y < HALF ? y : SCREEN_H - 1 - y]];
+    const scrollOf = (y: number): number => (y & 1) ? ui.offset : 0;    // PF1H only: the mask never moves
     c.move(PF2, colOf(0));
+    c.move(REG.BPLCON1, scrollOf(0));
     for (let y = 1; y < SCREEN_H; y++) {
-        const mirror = y === HALF, colour = colOf(y) !== colOf(y - 1);
-        if (!mirror && !colour) continue;
+        const mirror = y === HALF, colour = colOf(y) !== colOf(y - 1), scroll = scrollOf(y) !== scrollOf(y - 1);
+        if (!mirror && !colour && !scroll) continue;
         c.wait(FIRST_LINE + y);                             // hpos 7: before the fetch starts (DDFSTRT 0x38)
         if (mirror) {
             c.move32(REG.BPL1PTH + 4, maskPlane(buf) + (HALF - 1) * STRIDE + 2);  // plane 2: the last mask row again
             c.move(REG.BPL2MOD, -STRIDE - ROW);             // ... and then one row back each line
         }
+        if (scroll) c.move(REG.BPLCON1, scrollOf(y));
         if (colour) c.move(PF2, colOf(y));
     }
     return c.end().words;
@@ -99,10 +108,9 @@ function linePlanes(runs: Run[]): [Uint8Array, Uint8Array] {
 
 /** Rebuilds everything that depends on the dither period: the pattern table, the floor gradient and
  *  both copper lists. Called at setup and when the period is changed. */
-function rebuild(E: VAmigaHook, period: Period): void {
-    ui.period = period;
-    patterns = patternTable(period);
-    floorCol = floorColours(HALF, K, period);
+function rebuild(E: VAmigaHook): void {
+    patterns = patternTable(ui.period);
+    floorCol = floorColours(HALF, K, shadeOf());
     for (let b = 0; b < 2; b++) {
         const words = copperList(b);
         copperWords = words.length;
@@ -114,7 +122,7 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     const stats = newStats();
     const cam = camOf(p);
     const spans = buildSpans(cam, spacing, stats);
-    const runs = shadeRuns(cam, spans, ui.period);
+    const runs = shadeRuns(cam, spans, shadeOf());
     const plans = edgePlans(spans);
     const [p1, p3] = linePlanes(runs);
     E.writeBytes(linePlane1(S.draw), p1);
@@ -125,7 +133,7 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     E.pokeReg(REG.COP1LCH, COP[S.done] >>> 16);
     E.pokeReg(REG.COP1LCL, COP[S.done] & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
-    const f: Frame = { pose: p, spans, runs, plans, stats, draw: S.draw, spacing, period: ui.period };
+    const f: Frame = { pose: p, spans, runs, plans, stats, draw: S.draw, spacing, shade: shadeOf(), offset: ui.offset };
     [S.draw, S.done] = [S.done, S.draw];
     return f;
 }
@@ -143,7 +151,7 @@ function setup(E: VAmigaHook): void {
     E.pokeReg(REG.BPL1MOD, 0);
     E.pokeReg(REG.BPL2MOD, 0);
     for (const [reg, v] of BASE_COLOURS) E.pokeReg(reg, v);
-    rebuild(E, ui.period);
+    rebuild(E);
 }
 
 // --- cost ---------------------------------------------------------------------------------------
@@ -178,16 +186,16 @@ let task: VerifyTask | null = null;
 
 function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Row {
     const cam = camOf(f.pose);
-    const t = truth(cam, f.period);
+    const t = truth(cam, f.shade);
     const levels = levelColumns(f.runs);
     const { mask, clashes } = modelMask(f.plans);
     const tm = truthMask(t.ceil);
     let cols = 0;
     for (let x = 0; x < W; x++) if (levels[x] !== t.level[x]) cols++;
     const wantCol = new Uint8Array(W);
-    for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.period);
-    const mine = composite(wallColours(f.runs, f.period), floorCol, maskAt(mask));
-    const want = composite(wantCol, floorCol, maskAt(tm));
+    for (let x = 0; x < W; x++) wantCol[x] = colourAt(t.level[x], x, f.shade.period);
+    const mine = composite(wallColours(f.runs, f.shade.period), floorCol, maskAt(mask), f.offset);
+    const want = composite(wantCol, floorCol, maskAt(tm), f.offset);
     return {
         spacing: f.spacing, cost: pc(lineCost(st)), late: late(st), rays: f.stats.rays, steps: f.stats.steps, cells: f.stats.cells,
         spans: f.spans.length, runs: f.runs.length, edges: f.plans.length, cols, maskPx: diffCount(mask, tm), compPx: countDiff(mine, want),
@@ -203,7 +211,8 @@ function startVerify(): void {
 function finishVerify(t: VerifyTask): void {
     const copPc = copperWords / 2 / 100 * 0.35;             // measured on OUTRedux: ~0.35% of a frame per 100 copper instructions
     const out: string[] = ['Verify: ' + t.poses.length + ' fixed poses per ray distance, ' + W + ' x ' + SCREEN_H + ' px = ' + W * SCREEN_H + ' px',
-        'dither period ' + ui.period + ' px, ' + levelsOf(ui.period) + ' shade levels from 3 colours',
+        'dither period ' + ui.period + ' px, ' + (ui.clean ? '5 clean levels' : levelsOf(ui.period) + ' levels') +
+        ' from 3 colours; line offset ' + (ui.offset || 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.', ''];
     out.push('rays | cost avg / max | rays | grid steps | cell checks | spans | runs | edges | late');
@@ -229,7 +238,7 @@ function finishVerify(t: VerifyTask): void {
 function frame(E: VAmigaHook, pic: () => Uint8Array): void {
     S.frame++;
     const st = Amigo.status(E);                             // the previous frame's list
-    if (pending !== null) { rebuild(E, pending); pending = null; }
+    if (pending) { rebuild(E); pending = false; }
     if (S.frame > 2) { recent.push(lineCost(st)); if (recent.length > 25) recent.shift(); if (late(st)) lateFrames++; }
     let spacing = ui.spacing;
     if (task) {
@@ -262,7 +271,9 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const log = (s: string): void => { $('log').textContent = s; };
 
 $<HTMLSelectElement>('rays').onchange = (e) => { ui.spacing = Number((e.target as HTMLSelectElement).value); };
-$<HTMLSelectElement>('period').onchange = (e) => { pending = Number((e.target as HTMLSelectElement).value) as Period; };
+$<HTMLSelectElement>('period').onchange = (e) => { ui.period = Number((e.target as HTMLSelectElement).value) as Period; pending = true; };
+$<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLSelectElement).value === 'clean'; pending = true; };
+$<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
 $('verify').onclick = () => startVerify();
 
 const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
@@ -293,7 +304,10 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         });
         // for automated runs: the page exposes its tasks and the picture (320 x 180 RGBA, 1:1)
         (window as unknown as Record<string, unknown>).mazeLive = {
-            startVerify, setParts: (p: Parts) => { ui.parts = p; }, out: () => $('out').textContent, status: () => Amigo.status(E),
+            startVerify, setParts: (p: Parts) => { ui.parts = p; },
+            set: (k: 'period' | 'clean' | 'offset', v: number | boolean) => {
+                (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
+            }, out: () => $('out').textContent, status: () => Amigo.status(E),
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; },
             pose: () => pose, classes: () => Array.from(pic()),
             rgba: () => { const g = grab(); return Array.from(new Uint8Array(g.buffer, g.byteOffset, g.byteLength)); },
