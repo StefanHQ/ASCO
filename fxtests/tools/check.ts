@@ -6,7 +6,7 @@
  * `tune` tries the line shifts of mask90.SHIFT and prints the best.
  */
 import {
-    MAP_TEXT, MAP_W, MAP_H, camOf, buildSpans, levelColumns, truth, testPoses, newStats, W, HALF,
+    MAP_TEXT, MAP_W, MAP_H, camOf, buildSpans, shadeRuns, levelColumns, truth, testPoses, newStats, W, HALF,
 } from '../../tests/maze-live/maze';
 import { edgePlans, modelMask, truthMask, diffCount, SHIFT, type Shift } from '../../tests/maze-live/mask90';
 
@@ -16,25 +16,25 @@ if (MAP_TEXT.length !== MAP_H) throw new Error('map');
 const poses = testPoses(Number(process.argv[3]) || 200);
 
 function run(spacing: number, shift: { rise: Shift; fall: Shift }): {
-    badCols: number; badMask: number; clashes: number; rays: number; steps: number; cells: number; spans: number; edges: number; worstMask: number;
+    badCols: number; badMask: number; clashes: number; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number; worstMask: number;
 } {
-    let badCols = 0, badMask = 0, clashes = 0, rays = 0, steps = 0, cells = 0, spans = 0, edges = 0, worstMask = 0;
+    let badCols = 0, badMask = 0, clashes = 0, rays = 0, steps = 0, cells = 0, spans = 0, runs = 0, edges = 0, worstMask = 0;
     for (const p of poses) {
         const cam = camOf(p);
         const st = newStats();
         const sp = buildSpans(cam, spacing, st);
         const t = truth(cam);
-        const lv = levelColumns(sp);
+        const lv = levelColumns(shadeRuns(cam, sp, 8));
         let bc = 0;
         for (let x = 0; x < W; x++) if (lv[x] !== t.level[x]) bc++;
         const plans = edgePlans(sp, shift);
         const { mask, clashes: cl } = modelMask(plans);
         const d = diffCount(mask, truthMask(t.ceil));
-        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; edges += plans.length;
+        badCols += bc; badMask += d; clashes += cl; rays += st.rays; steps += st.steps; cells += st.cells; spans += sp.length; runs += shadeRuns(cam, sp, 8).length; edges += plans.length;
         worstMask = Math.max(worstMask, d);
     }
     const n = poses.length;
-    return { badCols: badCols / n, badMask: badMask / n, clashes: clashes / n, rays: rays / n, steps: steps / n, cells: cells / n, spans: spans / n, edges: edges / n, worstMask };
+    return { badCols: badCols / n, badMask: badMask / n, clashes: clashes / n, rays: rays / n, steps: steps / n, cells: cells / n, spans: spans / n, runs: runs / n, edges: edges / n, worstMask };
 }
 
 if (process.argv[2] === 'tune') {
@@ -58,6 +58,6 @@ if (process.argv[2] === 'tune') {
         const r = run(sp, SHIFT);
         console.log(String(sp).padStart(7), '|', r.badCols.toFixed(2).padStart(10), '|',
             (r.badMask.toFixed(2) + ' / ' + r.worstMask).padStart(27), '|', r.clashes.toFixed(2).padStart(7), '|',
-            r.rays.toFixed(1).padStart(4), '|', r.steps.toFixed(0).padStart(10), '|', r.cells.toFixed(0).padStart(11), '|', r.spans.toFixed(1).padStart(5), '|', r.edges.toFixed(1).padStart(5));
+            r.rays.toFixed(1).padStart(4), '|', r.steps.toFixed(0).padStart(10), '|', r.cells.toFixed(0).padStart(11), '|', r.spans.toFixed(1).padStart(5), '|', r.runs.toFixed(1).padStart(4), '|', r.edges.toFixed(1).padStart(5));
     }
 }

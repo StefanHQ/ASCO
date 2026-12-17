@@ -58,13 +58,20 @@ export const patternTable = (period: Period): [number, number][] =>
 // --- floor and ceiling -----------------------------------------------------------------------------
 export const FOG = 2.2;         // cells: where the fade is half way. Smaller = the dark band reaches further out.
 
+/** Depth fog: 1 up close, towards 0 far away. Walls and floor share it, so they meet at the horizon. */
+export const fogAt = (z: number): number => FOG / (z + FOG);
+
+/** The same, scaled so the nearest thing on screen (the floor right under you, z = k / half) is a full 1.
+ *  Without this the whole picture would sit in the lower half of the range. */
+export function fogNorm(z: number, k: number, half: number): number {
+    return Math.min(1, fogAt(z) / fogAt(k / half));
+}
+
 /** The level of a ceiling row (0 = top of the screen, half - 1 = just above the horizon). The floor
  *  mirrors it. Distance z = k / rows-from-the-horizon, so the gradient follows the perspective, not the
  *  screen: darkest at the horizon, lightest at the top and bottom edges. */
 export function floorLevel(row: number, half: number, k: number, period: Period): number {
-    const d = half - row;                               // rows from the horizon: 1 (far) .. half (under your feet)
-    const b = (dd: number): number => { const z = k / dd; return FOG / (z + FOG); };
-    return Math.round(b(d) / b(half) * (2 * period));
+    return Math.round(fogNorm(k / (half - row), k, half) * 2 * period);
 }
 
 /** The colour index (1..3) of each ceiling row, horizontally dithered. */

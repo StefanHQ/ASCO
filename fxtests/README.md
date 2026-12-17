@@ -81,3 +81,28 @@ the measured 0.35% per 100 instructions, and it is written once, not per frame.
 
 **Verify (24 poses x 3 ray spacings):** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level
 columns. Blitter 19.1% average, 23.0% worst - unchanged by the dither.
+
+### Depth fog and a 70 degree FOV (2026-12-17)
+
+- **FOV 90 -> 70.1 degrees**: `FOCAL` 160 -> 228, and `K` follows it (`FOCAL / 2`) so walls stay one cell
+  tall. Walls are noticeably bigger on screen.
+- **Depth fog on the walls**, multiplied into the angle lighting:
+  `level = 2 * period * (AMBIENT + (1 - AMBIENT) * |cos angle|) * fog(z)`, with the same fog curve the
+  floor uses, so wall and floor meet at the same shade at the horizon. Fog fades to #333, never to black
+  (COLOR00 is only the border).
+- The fog is normalised so the nearest thing on screen is a full 1. That also means the floor gradient
+  barely moved when `K` changed.
+- **One level per wall had to go**: a corridor wall runs from z about 1 to z about 20, so each span is cut
+  into **runs** of one level. 1 / z is linear along a flat plane, so a 68000 walks this with one add and
+  one fog-table lookup a column, no divides.
+- **Runs feed the two line planes only.** The mask and its edges still come from the spans, so splitting
+  for fog costs nothing on the blitter: 19.0% average / 22.7% worst, against 19.1 / 23.0 before fog.
+  About 6.3 runs a frame (worst 11) against 5.0 spans. The copper list is 190 instructions, ~0.66%.
+- Verify: hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level columns.
+
+**What it looks like:** fog does cure the 45 degree collision, because two walls at the same angle and
+different distances now differ. But with the three greys spread right across the range (#333 / #777 /
+#BBB) only the 50/50 mixes read as a shade - the sparse ones read as lines. Now that fog puts nearly every
+surface on an intermediate level, almost nothing on screen is flat, and the picture reads as texture more
+than as shading. Three colours really buy about **5 usable shades** (the 3 flat ones plus the 2 half
+mixes), not 17. Levers if that matters: move the three greys closer together, or quantise to those 5.
