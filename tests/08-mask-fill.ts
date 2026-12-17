@@ -19,13 +19,26 @@ import cubesData from '../vectorplayer/data/cubes.json';
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
 
 // --- data: the line lists made by vectorplayer/tools/svg2lines.mjs ---------------------
-type DataKind = 'data' | 'cubes';
+type DataKind = 'data' | 'cubes' | 'loaded';
 type Shape = ShapeKind | DataKind;
 interface RefPoly { closed: boolean; pts: [number, number][]; }
 interface DataFrame { lines: Line[]; ref: RefPoly[]; }
-interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; }
-const DATASETS: Record<DataKind, DataSet> = { data: maskData as unknown as DataSet, cubes: cubesData as unknown as DataSet };
-const isData = (s: Shape): s is DataKind => s === 'data' || s === 'cubes';
+interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; hold?: number; }
+const DATASETS: Record<DataKind, DataSet> = { data: maskData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: { frames: [{ lines: [], ref: [] }] } };
+const isData = (s: Shape): s is DataKind => s === 'data' || s === 'cubes' || s === 'loaded';
+const MAX_LINES = 1200;                     // the copper list buffer (64 KB) holds about 1300 line blits
+
+/** what a data set costs to keep: edges per frame and a plain size estimate (4 bytes per edge, 2 per ring, 2 per frame) */
+function budget(name: string, ds: DataSet): string {
+    const c = ds.frames.map((f) => f.lines.length), total = c.reduce((a, b) => a + b, 0);
+    const rings = ds.frames.reduce((a, f) => a + f.ref.length, 0);
+    const bytes = total * 4 + rings * 2 + ds.frames.length * 2;
+    const hold = ds.hold ?? DATA_HOLD;
+    return [name, 'frames      ' + ds.frames.length + ' @ ' + (50 / hold).toFixed(1) + ' fps (' + (ds.frames.length * hold / 50).toFixed(1) + ' s)',
+        'edges/frame avg ' + (total / ds.frames.length).toFixed(0) + '  max ' + Math.max(...c) + '  min ' + Math.min(...c),
+        'edges total ' + total, 'size        ' + (bytes / 1024).toFixed(1) + ' KB (4 B/edge + 2 B/ring + 2 B/frame)',
+        'per second  ' + (bytes / (ds.frames.length * hold / 50) / 1024).toFixed(1) + ' KB/s'].join('\n');
+}
 const DATA_HOLD = 2;                        // vertical blanks per data frame (25 Hz)
 /** the line list of a shape; for 'data', t is the frame number */
 function linesFor(shape: Shape, n: number, t: number): Line[] {
@@ -92,7 +105,10 @@ const key = (c: Cfg): string => c.mode + '/' + c.n + '/' + c.part;
 
 // --- one frame ---------------------------------------------------------------------
 let lastDrawn = 0;
+let cut = false;
 function applyCfg(E: VAmigaHook, mode: Mode, parts: { lines: boolean; fill: boolean }, lines: Line[]): void {
+    cut = lines.length > MAX_LINES;
+    if (cut) lines = lines.slice(0, MAX_LINES);
     const { blits, drawn } = frameBlits(lines, PLANES[S.draw], parts);
     lastDrawn = drawn;
     const cop = new Amigo.Copper();
@@ -181,7 +197,7 @@ function frame(E: VAmigaHook, onStatus: (st: Status, mode: Mode, drawn: number) 
 
     let lines: Line[];
     if (isData(shape) && !task) {
-        if (ui.animate && S.frame % DATA_HOLD === 0) S.d++;
+        if (ui.animate && S.frame % (DATASETS[shape].hold ?? DATA_HOLD) === 0) S.d++;
         lines = linesFor(shape, n, S.d);
         S.shown = S.prevD; S.prevD = S.d;       // the shown plane is the one drawn one frame ago
     } else {
@@ -271,16 +287,29 @@ const log = (s: string): void => { $('log').textContent = s; };
 function showStatus(st: Status, mode: Mode, drawn: number): void {
     const lines = lineCost(st, mode);
     $('cost').textContent = mode.toUpperCase() + ' | 50 Hz: ' + (lines / LINES_PER_FRAME * 100).toFixed(1) + '% | 25 Hz: ' +
-        (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' edges)';
+        (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' edges' + (cut ? ', CUT at ' + MAX_LINES : '') + ')';
 }
 
-$<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as Shape; };
+$<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as Shape; if (isData(ui.shape)) $('out').textContent = budget(ui.shape, DATASETS[ui.shape]); };
 $<HTMLSelectElement>('n').onchange = (e) => { ui.n = Number((e.target as HTMLSelectElement).value); };
 $<HTMLSelectElement>('mode').onchange = (e) => { ui.mode = (e.target as HTMLSelectElement).value as Mode; };
 $<HTMLInputElement>('lines').onchange = (e) => { ui.lines = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('fill').onchange = (e) => { ui.fill = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('animate').onchange = (e) => { ui.animate = (e.target as HTMLInputElement).checked; };
 $<HTMLInputElement>('ref').onchange = (e) => { ui.ref = (e.target as HTMLInputElement).checked; };
+$<HTMLInputElement>('load').onchange = async (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    try {
+        const ds = JSON.parse(await file.text()) as DataSet & { format?: string };
+        if (ds.format !== 'mask-lines' || !Array.isArray(ds.frames) || !ds.frames.length) throw new Error('not a mask-lines file');
+        DATASETS.loaded = ds;
+        const opt = $<HTMLOptionElement>('loadedOpt');
+        opt.disabled = false; opt.textContent = 'file: ' + file.name;
+        $<HTMLSelectElement>('shape').value = 'loaded'; ui.shape = 'loaded'; S.d = 0;
+        $('out').textContent = budget(file.name, ds);
+    } catch (err) { $('out').textContent = 'Load failed: ' + (err as Error).message; }
+};
 $('sweep').onclick = () => startSweep();
 $('verify').onclick = () => startVerify();
 

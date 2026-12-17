@@ -10,6 +10,7 @@
   header b { color: #fff; }
   button, select { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
   #log { color: #999; }
+  label.btn { background: #333; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
   #cost { color: #fff; }
   main { flex: 1; display: flex; min-height: 0; position: relative; }
   canvas#ov { position: absolute; pointer-events: none; display: none; }
@@ -21,7 +22,7 @@
 <header>
   <b>Mask fill</b>
   <select id="shape" title="Shape: blob = no overlap, star = edges cross each other, two = two overlapping blobs, data = line lists from vectorplayer/data (test.json: 48 SVG frames, cubes.json: 100 frames from a .glb), played at 25 Hz">
-    <option value="blob">blob</option><option value="star">star</option><option value="two">two blobs</option><option value="data">data (test.json)</option><option value="cubes">data (cubes.json)</option>
+    <option value="blob">blob</option><option value="star">star</option><option value="two">two blobs</option><option value="data">data (test.json)</option><option value="cubes">data (cubes.json)</option><option value="loaded" id="loadedOpt" disabled>file: none</option>
   </select>
   <select id="n" title="Edges (line count) per frame">
     <option>8</option><option>16</option><option selected>32</option><option>64</option><option>128</option><option>256</option>
@@ -33,6 +34,7 @@
   <label title="Fill the shape"><input type="checkbox" id="fill" checked> fill</label>
   <label title="Wobble the shape every frame"><input type="checkbox" id="animate" checked> animate</label>
   <label title="Overlay the original SVG outlines on the picture (data only)"><input type="checkbox" id="ref"> ref</label>
+  <label title="Load a line-list JSON from your computer (made by vectorplayer/tools: mask2lines, glb2lines, svg2lines). Shows its budget in the side panel." class="btn">Load JSON<input type="file" id="load" accept=".json,application/json" hidden></label>
   <button id="sweep" title="Cost vs number of lines, both feeders">Sweep</button>
   <button id="verify" title="Picture vs software model, three shapes">Verify</button>
   <span id="cost">-</span>
