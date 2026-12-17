@@ -134,3 +134,30 @@ an **even** offset is invisible. Measured at the same pose: offset 1 changes 17,
 (which is just the left edge). Use odd offsets with clean levels.
 
 **Verify at offset 4:** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level columns.
+
+### Seven greys: 3 bitplanes on playfield 1 (2026-12-17)
+
+A `planes` dropdown: 2 planes / 3 greys (as before) or **3 planes / 7 greys**. Playfield 1 is the odd
+bitplanes, so 3 of them means BPLCON0 must enable **5** (0x5600): plane 4 comes along with plane 5 whether
+it is wanted or not, and is pointed at a zeroed buffer mirrored exactly like the mask (4 copper
+instructions). Seven is the most dual playfield allows on playfield 1 - COLOR01 to COLOR07.
+
+Palette #333 #444 #555 #666 #777 #888 #999: seven greys **one 4-bit intensity step apart**, so the mix
+between neighbours barely reads as lines at all. 49 levels at period 8, against 17 before. The offset
+dropdown now goes to 6 px.
+
+**Cost of the 5th plane, measured.** In lores up to 4 bitplanes leave the CPU alone; the 5th steals a DMA
+slot per 16 pixels across the fetch window, and the host's blit list overlaps the display for part of its
+run. Blitter **19.2% -> 21.8% average, 23.0% -> 27.2% worst**: +2.6 and +4.2 points. The CPU also loses
+about 18% of its slots on display lines, which will matter once the ray code is asm. Runs went 6.3 -> 11.2
+a frame (worst 18), since 49 levels change more often along a wall; that is line-plane writes only, not
+blitter work.
+
+**The emulator's colour curve is not v * 17.** Read back off vAmigaHook: 0->0, 3->43, 4->59, 5->74, 6->90,
+7->107, 8->124, 9->140, 11->173, which fits `16.25v - 5.75` to within 2. With greys 4 steps apart the old
+assumption was harmless; one step apart it would have made the picture compare report nonsense.
+`emuRed` in `dither.ts` now carries the measured curve, and the classifier counts any pixel further than 6
+from the colour it was read as and reports it as **unclear**, so it can never guess quietly.
+
+**Verify, 3 planes, offset 3:** hardware vs model 0 px, whole picture vs model 0 px, 0 wrong level
+columns, 0 unclear pixels.
