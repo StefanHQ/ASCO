@@ -4,7 +4,8 @@
 //       outline, frame by frame as shown on screen. Sizes and pictures only: nothing here runs on the Amiga.
 // Why:  build only what pays off (disc track). CPU cost needs the asm player; these numbers do not say it.
 // How:  node squeeze.mjs tol1.json tol2.json tol4.json [--only rows|curves|patches|frames]
-//   rows:    x grid gx, y grid gy, shown with rows yf pixels high (1x2, 1x4 look)
+//   rows:    x grid gx, y grid gy, shown with rows yf pixels high (1x2, 1x4 look); a file traced with mask2lines
+//            --rows N is tried at y grid N, shown 1 x N (put a full-height file first: its ref is the yardstick)
 //   curves:  quadratic curves fitted to the full outline (one control point per curve) instead of straight edges
 //   patches: a coarse outline + 16x16 or 8x8 tiles from a codebook where it is most wrong
 //   frames:  every other frame stored (12.5 fps), the frame between shown as: the last one again, or its even rows
@@ -173,7 +174,8 @@ console.log(n + ' frames, ' + secs.toFixed(1) + ' s; sizes include 10 header byt
 
 if (!only || only === 'rows') {
     console.log('\n-- rows: x grid, y grid, shown 1 x yf');
-    for (const { name, d } of data) for (const [gx, gy, yf] of [[3, 3, 1], [1, 2, 2], [2, 2, 2], [3, 4, 2], [2, 4, 4], [3, 4, 4], [3, 8, 4]]) {
+    for (const { name, d } of data) for (const [gx, gy, yf] of (d.source?.rows > 1 ? [1, 2, 3].map((g) => [g, d.source.rows, d.source.rows])   // traced at row height
+        : [[3, 3, 1], [1, 2, 2], [2, 2, 2], [3, 4, 2], [2, 4, 4], [3, 4, 4], [3, 8, 4]])) {
         let bytes = 10, diff = 0;
         d.frames.forEach((f, i) => { const q = quant(rings(f.lines), gx, gy); bytes += frameBytes(q); diff += diffOf(raster(toPlane(q, gx, gy), yf), refs[i]); });
         row(name + ' grid ' + gx + 'x' + gy + ' rows 1x' + yf, bytes, diff);

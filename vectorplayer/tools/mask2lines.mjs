@@ -1,7 +1,7 @@
 // Black-and-white mask footage (video, GIF or a folder of PNGs) -> per-frame line list (JSON "mask-lines" v1).
 // What: threshold each frame, trace every outline (holes too), simplify, fit into the 320x180 region.
 // Why:  a source for masks that come as pictures (Blender renders, After Effects mattes, roto output).
-// How:  node mask2lines.mjs <video|gif|folder> out.json [--tol 1] [--minarea 11] [--step 1] [--thresh 128] [--frames N] [--keep R | --track R]
+// How:  node mask2lines.mjs <video|gif|folder> out.json [--tol 1] [--minarea 11] [--step 1] [--thresh 128] [--frames N] [--keep R | --track R] [--rows N]
 //   --tol      simplify tolerance in output pixels (Douglas-Peucker): the detail / line-count dial
 //   --minarea  drop outlines smaller than this many output pixels² (specks, small text, tiny holes)
 //   --step     use every Nth frame (2 = half the frames, played at half rate)
@@ -10,6 +10,8 @@
 //   --keep     coherent tracing: a vertex of the previous frame that lies within R output pixels of the new outline
 //              stays exactly where it was (0 = only where the outline did not move); the outline between kept
 //              vertices is simplified as usual. Off by default. Less edge jitter, and repeated vertices for frame deltas.
+//   --rows     trace at 1/N of the region's height (for the 1x2, 1x4 look): every traced row is N rows high,
+//              --tol counts x in pixels and y in traced rows. The "ref" then has the same row height.
 //   --track    like --keep, but a kept vertex moves onto the new outline (it follows the shape): every frame then
 //              says which vertices are last frame's ones (field "ids", a stable id per vertex) for frame-delta tests.
 // Needs ffmpeg (decodes every format, a PNG folder too). Tracing is plain algorithms: pixel-edge outlines,
@@ -20,7 +22,7 @@ import { join } from 'node:path';
 
 const RX0 = 0, RY0 = 38, RW = 320, RH = 180;
 const args = process.argv.slice(2);
-const opt = { tol: 1, minarea: 11, step: 1, thresh: 128, frames: Infinity, keep: -1, track: -1 };
+const opt = { tol: 1, minarea: 11, step: 1, thresh: 128, frames: Infinity, keep: -1, track: -1, rows: 1 };
 const pos = [];
 for (let i = 0; i < args.length; i++) {
     if (args[i].startsWith('--')) { opt[args[i].slice(2)] = Number(args[++i]); } else pos.push(args[i]);
@@ -28,6 +30,7 @@ for (let i = 0; i < args.length; i++) {
 const [input, outFile] = pos;
 if (!input || !outFile) { console.error('usage: node mask2lines.mjs <video|gif|folder> out.json [--tol 1] [--minarea 11] [--step 1] [--thresh 128] [--frames N] [--keep R | --track R]'); process.exit(1); }
 if (opt.keep >= 0 && opt.track >= 0) { console.error('--keep and --track: pick one'); process.exit(1); }
+if (opt.rows > 1 && (opt.keep >= 0 || opt.track >= 0)) { console.error('--rows does not go with --keep / --track yet'); process.exit(1); }
 
 // --- decode: ffmpeg gives raw 8-bit grey frames --------------------------------------------------
 let src = input, inArgs = ['-i', input];
@@ -40,18 +43,22 @@ if (statSync(input).isDirectory()) {
 const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate', '-of', 'csv=p=0',
     ...(statSync(input).isDirectory() ? [join(input, readdirSync(input).filter((f) => /\.png$/i.test(f)).sort()[0])] : [input])], { encoding: 'utf8' });
 const [W, H, rate] = probe.stdout.trim().split(',');
-const w = Number(W), h = Number(H);
+const w = Number(W);
+let h = Number(H);
 const [rn, rd] = rate.split('/').map(Number);
 const fps = rd ? rn / rd : rn;
-const vf = 'select=not(mod(n\\,' + opt.step + '))' + ',format=gray';
+// --rows N: scale the picture's height so one traced row is N region rows (x keeps the source's pixels)
+const k0 = Math.min(RW / w, RH / h);
+if (opt.rows > 1) h = Math.max(2, Math.round(h * k0 / opt.rows));
+const vf = 'select=not(mod(n\\,' + opt.step + '))' + (opt.rows > 1 ? ',scale=' + w + ':' + h + ':flags=area' : '') + ',format=gray';
 const dec = spawnSync('ffmpeg', ['-v', 'error', ...inArgs, '-vf', vf, '-vsync', '0', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 2 ** 31 });
 if (dec.status !== 0) throw new Error('ffmpeg: ' + dec.stderr.toString());
 const raw = dec.stdout, fsize = w * h;
 const nFrames = Math.min(Math.floor(raw.length / fsize), opt.frames);
 
 // --- fit the picture into the region (aspect kept, centred) -------------------------------------
-const k = Math.min(RW / w, RH / h);
-const fw = w * k, fh = h * k, fx0 = RX0 + (RW - fw) / 2, fy0 = RY0 + (RH - fh) / 2;
+const k = k0;
+const fw = w * k, fh = opt.rows > 1 ? h * opt.rows : h * k, fx0 = RX0 + (RW - fw) / 2, fy0 = RY0 + (RH - fh) / 2;
 // pixel corner (0..w, 0..h) -> region pixel; corner w lands on the last pixel column, so lines stay inside
 const mapX = (cx) => fx0 + cx * (fw - 1) / w, mapY = (cy) => fy0 + cy * (fh - 1) / h;
 
@@ -187,7 +194,9 @@ function keepRing(r, tol, grid, follow, newId) {
 }
 
 const frames = [];
-const srcTol = opt.tol / k, refTol = 0.3 / k, srcMin = opt.minarea / (k * k);
+const srcTol = opt.tol / k, refTol = 0.3 / k, srcMin = opt.minarea / (k * k) / (opt.rows > 1 ? opt.rows * k : 1);
+// --rows: simplify with x in region pixels and y in traced rows (one row step counts 1, not N)
+const dpRows = (r, t) => { const m = r.map((p) => Object.assign([p[0] * k, p[1]], { src: p })); return dpRing(m, t).map((q) => q.src); };
 const follow = opt.track >= 0, keepR = (follow ? opt.track : opt.keep) >= 0 ? (follow ? opt.track : opt.keep) / k : -1;
 let prevSrc = null, prevOut = null, keptV = 0, allV = 0, trackedV = 0, moved = 0, nextId = 0;
 const newId = () => nextId++;
@@ -200,9 +209,10 @@ for (let f = 0; f < nFrames; f++) {
         if (Math.abs(area(r0)) < srcMin) continue;
         const r = corners(r0);
         if (r.length < 3) continue;
-        const rr = dpRing(r, refTol);
+        const rr = opt.rows > 1 ? dpRows(r, 0.3) : dpRing(r, refTol);
         ref.push({ closed: true, pts: rr.map(([x, y]) => [Math.round(mapX(x) * 10) / 10, Math.round(mapY(y) * 10) / 10]) });
-        const simp = grid ? keepRing(r, srcTol, grid, follow, newId) : dpRing(r, srcTol).map((p) => Object.assign(p, { id: newId() }));
+        const simp = grid ? keepRing(r, srcTol, grid, follow, newId)
+            : (opt.rows > 1 ? dpRows(r, opt.tol) : dpRing(r, srcTol)).map((p) => Object.assign([p[0], p[1]], { id: newId() }));
         const q = [];
         for (const s of simp) {
             const o = [Math.round(mapX(s[0])), Math.round(mapY(s[1]))];
@@ -226,7 +236,7 @@ for (let f = 0; f < nFrames; f++) {
 }
 const hold = Math.max(1, Math.round(50 / (fps / opt.step)));      // vertical blanks per frame at 50 Hz
 writeFileSync(outFile, JSON.stringify({ format: 'mask-lines', version: 1, plane: [320, 256], hold, refFill: 'evenodd',
-    source: { file: src, w, h, fps, step: opt.step, tol: opt.tol, minarea: opt.minarea, thresh: opt.thresh, keep: opt.keep, track: opt.track }, frames }) + '\n');
+    source: { file: src, w, h, fps, step: opt.step, tol: opt.tol, minarea: opt.minarea, thresh: opt.thresh, keep: opt.keep, track: opt.track, rows: opt.rows }, frames }) + '\n');
 const counts = frames.map((fr) => fr.lines.length), total = counts.reduce((a, b) => a + b, 0);
 console.log('wrote', outFile, '|', frames.length, 'frames @', (50 / hold).toFixed(1), 'fps | edges per frame avg', (total / frames.length).toFixed(0),
     'max', Math.max(...counts), '| total', total, '| raw size', (total * 4 / 1024).toFixed(0), 'KB (4 bytes per edge)',
