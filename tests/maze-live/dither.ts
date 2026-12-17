@@ -21,15 +21,18 @@
 export type Planes = 2 | 3;
 export type Period = 4 | 8 | 16;
 
-/** Index 0 is the background (playfield 1 shows through to the mask there), 1.. are the greys.
- *  2 planes: the wide ramp, 4 apart. 3 planes: seven greys one intensity step apart, so the mix between
- *  neighbours is nearly invisible as lines. */
-export const PALETTES: Record<Planes, readonly number[]> = {
-    2: [0x000, 0x333, 0x777, 0xBBB],
-    3: [0x000, 0x333, 0x444, 0x555, 0x666, 0x777, 0x888, 0x999],
+/** `colours[i]` is what playfield-1 index i shows; `lo` is the lowest index used as a shade.
+ *  Index 0 is transparent in playfield 1, so inside a wall it shows COLOR00 - black. That makes it a
+ *  usable shade, not just a background, which is how the 2-plane palette gets four levels down to black.
+ *  2 planes: 000 222 444 666, two intensity steps apart, darkest fully black.
+ *  3 planes: seven greys one step apart starting at #333; index 0 is left unused there. */
+export interface Pal { colours: readonly number[]; lo: number }
+export const PALETTES: Record<Planes, Pal> = {
+    2: { colours: [0x000, 0x222, 0x444, 0x666], lo: 0 },
+    3: { colours: [0x000, 0x333, 0x444, 0x555, 0x666, 0x777, 0x888, 0x999], lo: 1 },
 };
-export const paletteOf = (p: Planes): readonly number[] => PALETTES[p];
-export const greysOf = (p: Planes): number => PALETTES[p].length - 1;       // 3 or 7
+export const paletteOf = (p: Planes): readonly number[] => PALETTES[p].colours;
+export const greysOf = (p: Planes): number => PALETTES[p].colours.length - PALETTES[p].lo;   // 4 or 7
 /** What the emulator shows for a 4-bit channel, 8 bit. MEASURED off vAmigaHook, not assumed: it is not
  *  the naive v * 17. Points read back from the picture (v -> red): 0->0, 3->43, 4->59, 5->74, 6->90,
  *  7->107, 8->124, 9->140, 11->173. This line fits all of them to within 2, against a 16 gap between
@@ -42,8 +45,8 @@ export const classRed = (p: Planes): number[] => paletteOf(p).map((c) => emuRed(
 /** How a brightness becomes a level. `clean`: snap to the levels whose pattern is flat or a plain
  *  one-on-one-off, the only ones that read as a shade rather than as lines. */
 export interface Shade { period: Period; clean: boolean; planes: Planes; }
-export const maxLevel = (sh: Shade): number => (greysOf(sh.planes) - 1) * sh.period;    // 16 or 48
-export const levelsOf = (sh: Shade): number => maxLevel(sh) + 1;                        // 17 or 49
+export const maxLevel = (sh: Shade): number => (greysOf(sh.planes) - 1) * sh.period;    // 24 or 48
+export const levelsOf = (sh: Shade): number => maxLevel(sh) + 1;                        // 25 or 49
 export const snap = (level: number, sh: Shade): number =>
     sh.clean ? Math.round(level / (sh.period / 2)) * (sh.period / 2) : Math.round(level);
 
@@ -59,10 +62,11 @@ export function threshold(i: number, period: Period): number {
 /** The colour index (1..greys) of position i at this level. i is the screen column for a wall,
  *  the screen row for the floor and the ceiling. */
 export function colourAt(level: number, i: number, sh: Shade): number {
+    const pal = PALETTES[sh.planes];
     const m = maxLevel(sh);
     const l = level < 0 ? 0 : level > m ? m : level;
     const base = Math.floor(l / sh.period), frac = l - base * sh.period;
-    return Math.min(greysOf(sh.planes), 1 + base + (threshold(i & (sh.period - 1), sh.period) < frac ? 1 : 0));
+    return Math.min(pal.colours.length - 1, pal.lo + base + (threshold(i & (sh.period - 1), sh.period) < frac ? 1 : 0));
 }
 
 /** One wall level as one word per playfield-1 bitplane (plane 1 = bit 0 of the index, plane 3 = bit 1,
@@ -87,22 +91,25 @@ export const FOG = 2.2;         // cells: where the fade is half way. Smaller = 
 /** Depth fog: 1 up close, towards 0 far away. Walls and floor share it, so they meet at the horizon. */
 export const fogAt = (z: number): number => FOG / (z + FOG);
 
-/** The same, scaled so the nearest thing on screen (the floor right under you, z = k / half) is a full 1.
- *  Without this the whole picture would sit in the lower half of the range. */
-export function fogNorm(z: number, k: number, half: number): number {
-    return Math.min(1, fogAt(z) / fogAt(k / half));
+/** The same, scaled so the nearest thing on screen (the floor right under you, z = k / half) is a full 1
+ *  and the draw distance `far` is a full 0 - so anything at or past it is the darkest colour, which with
+ *  the 2-plane palette is black. Without the first scaling the whole picture would sit in the lower half
+ *  of the range; without the second nothing would ever reach the bottom of it. */
+export function fogNorm(z: number, k: number, half: number, far: number): number {
+    const near = fogAt(k / half), end = fogAt(far);
+    return Math.max(0, Math.min(1, (fogAt(z) - end) / (near - end)));
 }
 
 /** The level of a ceiling row (0 = top of the screen, half - 1 = just above the horizon). The floor
  *  mirrors it. Distance z = k / rows-from-the-horizon, so the gradient follows the perspective, not the
  *  screen: darkest at the horizon, lightest at the top and bottom edges. */
-export function floorLevel(row: number, half: number, k: number, sh: Shade): number {
-    return snap(fogNorm(k / (half - row), k, half) * maxLevel(sh), sh);
+export function floorLevel(row: number, half: number, k: number, sh: Shade, far: number): number {
+    return snap(fogNorm(k / (half - row), k, half, far) * maxLevel(sh), sh);
 }
 
 /** The colour index of each ceiling row, horizontally dithered. */
-export function floorColours(half: number, k: number, sh: Shade): Uint8Array {
+export function floorColours(half: number, k: number, sh: Shade, far: number): Uint8Array {
     const out = new Uint8Array(half);
-    for (let y = 0; y < half; y++) out[y] = colourAt(floorLevel(y, half, k, sh), y, sh);
+    for (let y = 0; y < half; y++) out[y] = colourAt(floorLevel(y, half, k, sh, far), y, sh);
     return out;
 }

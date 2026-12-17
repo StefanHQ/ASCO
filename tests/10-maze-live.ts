@@ -11,8 +11,8 @@
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
 import {
-    W, HALF, K, MAPS, setMap, startPose, camOf, walk, buildSpans, shadeRuns, levelColumns, wallColours,
-    truth, composite, testPoses, newStats, type Pose, type Span, type Run, type Stats,
+    W, HALF, K, MAPS, setMap, startPose, drawDist, camOf, walk, buildSpans, shadeRuns, levelColumns,
+    wallColours, truth, composite, testPoses, newStats, type Pose, type Span, type Run, type Stats,
 } from './maze-live/maze';
 import {
     paletteOf, classRed, greysOf, colourAt, floorColours, patternTable, levelsOf,
@@ -62,7 +62,7 @@ let last: Frame | null = null;
 
 // the floor / ceiling colour of each ceiling row, and the two copper lists: all static, built once per
 // dither period. Only which of the two is used changes per frame (one per buffer).
-let floorCol = floorColours(HALF, K, shadeOf());
+let floorCol = floorColours(HALF, K, shadeOf(), drawDist());
 let patterns = patternTable(shadeOf());
 let copperWords = 0;
 
@@ -124,7 +124,7 @@ function linePlanes(runs: Run[]): Uint8Array[] {
 function rebuild(E: VAmigaHook): void {
     const sh = shadeOf();
     patterns = patternTable(sh);
-    floorCol = floorColours(HALF, K, sh);
+    floorCol = floorColours(HALF, K, sh, drawDist());
     E.pokeReg(REG.BPLCON0, ui.planes === 3 ? 0x5600 : 0x3600);  // 5 planes for 3 odd ones: plane 4 comes along
     const pal = paletteOf(ui.planes);
     E.pokeReg(REG.COLOR00, pal[0]);
@@ -283,7 +283,8 @@ function frame(E: VAmigaHook, pic: () => Uint8Array): void {
     } else {
         const turn = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
         const fwd = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
-        if (turn || fwd) pose = walk(pose, fwd * 0.04, turn * 0.035);
+        const side = (keys.has('s') ? 1 : 0) - (keys.has('a') ? 1 : 0);      // strafe: a left, s right
+        if (turn || fwd || side) pose = walk(pose, fwd * 0.04, side * 0.04, turn * 0.035);
     }
     last = render(E, pose, spacing);
     if (!task && S.frame % 10 === 0) showStatus(last);
@@ -311,10 +312,14 @@ $<HTMLSelectElement>('scale').onchange = (e) => { ui.scale = Number((e.target as
 $<HTMLSelectElement>('band').onchange = (e) => { ui.band = (e.target as HTMLSelectElement).value === '1'; pending = true; };
 $('verify').onclick = () => startVerify();
 
-const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+const MOVE_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'a', 's'];
 function hookKeys(win: Window): void {
-    win.addEventListener('keydown', (e) => { if (ARROWS.includes(e.key)) { keys.add(e.key); e.preventDefault(); } });
-    win.addEventListener('keyup', (e) => { keys.delete(e.key); });
+    const norm = (k: string): string => (k.length === 1 ? k.toLowerCase() : k);
+    win.addEventListener('keydown', (e) => {
+        const k = norm(e.key);
+        if (MOVE_KEYS.includes(k)) { keys.add(k); e.preventDefault(); }
+    });
+    win.addEventListener('keyup', (e) => { keys.delete(norm(e.key)); });
 }
 hookKeys(window);
 
