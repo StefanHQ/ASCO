@@ -228,3 +228,32 @@ the blitter. Its mask error roughly triples against the per-column truth - that 
 
 Hardware vs model 0 px, picture vs model 0 px and 0 unclear pixels in every mode, so the per-line
 BPL2MOD row doubling and the band blits both do exactly what the model says.
+
+### Four colours down to black, and a draw distance (2026-12-17)
+
+**Index 0 is now a shade, not just a background.** Playfield-1 index 0 is transparent, so inside a wall
+it shows COLOR00 - black. The 2-plane palette therefore has **four** levels, not three:
+**#000 #222 #444 #666**, two intensity steps apart. 25 levels at period 8. The 3-plane palette is
+unchanged (seven greys from #333, index 0 unused there).
+
+**Draw distance.** `DRAW_FRACTION = 2/3` of the map's width, so **10.67 cells** on a 16-wide map. The fog
+curve is the same one as before, rescaled to read a full 1 at the nearest thing on screen and a full 0 at
+the draw distance, so anything at or past it is the darkest colour - black, with the 2-plane palette.
+Walls fade out at z ~ 10 cells instead of standing lit at the far side of the map. The floor and ceiling
+use the same function, so **16 ceiling rows around the horizon go fully black at the same z**.
+
+Wall levels (0 = black) at 2 planes, by distance in cells:
+
+| angle | 1 | 2 | 3 | 4 | 5 | 7 | 9 | 10 | 10.7 |
+|-------|---|---|---|---|---|---|---|----|------|
+| face on | 24 | 18 | 13 | 10 | 7 | 4 | 1 | 0 | 0 |
+| 45 deg | 18 | 14 | 10 | 7 | 5 | 3 | 1 | 0 | 0 |
+| edge on | 4 | 3 | 2 | 1 | 1 | 1 | 0 | 0 | 0 |
+
+**Strafe** on `a` (left) and `s` (right), along the camera's right vector, sliding on walls like the
+existing movement. Arrows are unchanged.
+
+**Measured:** blitter 19.1% average / 22.7% worst at 2 planes, copper 191 instructions (0.67%). Verify:
+hardware vs model 0 px, picture vs model 0 px, 0 wrong level columns, 0 unclear pixels - so the
+extrapolated `emuRed(2)` holds up: the emulator shows 0, 28, 59, 90 against the predicted 0, 27, 59, 92,
+inside the classifier's slack of 6.

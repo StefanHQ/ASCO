@@ -18,6 +18,7 @@ export const HALF = 90;                     // rows above the horizon (the mask 
 export const FOCAL = 228;                   // px: 2 * atan(160 / 228) = 70.1 degrees field of view
 export const K = FOCAL / 2;                 // wall half height (0.5 cell) x focal: top edge y = HALF - K / z
 export const AMBIENT = 0.15;                // how lit a wall is that faces fully edge on, before fog
+export const DRAW_FRACTION = 2 / 3;         // draw distance as a share of the map's width
 export const RADIUS = 0.25;                 // the camera stays this far (cells) from a wall
 
 export interface Pose { x: number; y: number; yaw: number }   // cells, cells, radians (0 = east, y grows south)
@@ -88,6 +89,10 @@ export function setMap(i: number): Pose {
 }
 export const startPose = (): Pose => ({ ...MAPS[current].start });
 
+/** Draw distance in cells: at and past it everything is the darkest colour, which with the 2-plane
+ *  palette is black, so walls fade out before the far side of the map instead of standing there lit. */
+export const drawDist = (): number => DRAW_FRACTION * MAP_W;
+
 export function solid(cx: number, cy: number): boolean {
     if (cx < 0 || cy < 0 || cx >= MAP_W || cy >= MAP_H) return true;
     return MAP_TEXT[cy][cx] === '#';
@@ -101,10 +106,12 @@ export function camOf(p: Pose): Cam {
     return { px: p.x, py: p.y, fx, fy, rx: -fy, ry: fx };
 }
 
-/** Walks the pose by (forward, strafe) cells, sliding along walls. */
-export function walk(p: Pose, fwd: number, turn: number): Pose {
+/** Walks the pose by (forward, strafe) cells and turns it, sliding along walls. Strafe is positive to
+ *  the right, along the camera's right vector. */
+export function walk(p: Pose, fwd: number, strafe: number, turn: number): Pose {
     const yaw = p.yaw + turn;
-    const dx = Math.cos(yaw) * fwd, dy = Math.sin(yaw) * fwd;
+    const f = Math.cos(yaw), g = Math.sin(yaw);
+    const dx = f * fwd - g * strafe, dy = g * fwd + f * strafe;
     const free = (x: number, y: number): boolean =>
         !solid(Math.floor(x - RADIUS), Math.floor(y - RADIUS)) && !solid(Math.floor(x + RADIUS), Math.floor(y - RADIUS)) &&
         !solid(Math.floor(x - RADIUS), Math.floor(y + RADIUS)) && !solid(Math.floor(x + RADIUS), Math.floor(y + RADIUS));
@@ -193,7 +200,7 @@ export function invZ(cam: Cam, side: 0 | 1, plane: number, x: number): number {
 
 /** The shade level of one wall column: its angle times the depth fog. */
 export function levelAt(cam: Cam, side: 0 | 1, z: number, sh: Shade): number {
-    return snap(maxLevel(sh) * angleFactor(cam, side) * fogNorm(z, K, HALF), sh);
+    return snap(maxLevel(sh) * angleFactor(cam, side) * fogNorm(z, K, HALF, drawDist()), sh);
 }
 
 /** Top edge of a wall plane in column x (real rows above the horizon; < 0 = above the screen). */
