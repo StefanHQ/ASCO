@@ -16,6 +16,7 @@ import {
 import maskData from '../vectorplayer/data/test.json';
 import cubesData from '../vectorplayer/data/cubes.json';
 import { unpackVpk, type Vpk } from './mask-fill/vpk';
+import { unpackTvq, tvqBudget, TvqPlayer, type Tvq } from './mask-fill/tvq';
 
 const { MAP, REG, LINES_PER_FRAME } = Amigo;
 
@@ -24,13 +25,14 @@ type DataKind = 'data' | 'cubes' | 'loaded';
 type Shape = ShapeKind | DataKind;
 interface RefPoly { closed: boolean; pts: [number, number][]; }
 interface DataFrame { lines: Line[]; ref: RefPoly[]; }
-interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; hold?: number; packed?: Vpk; }
+interface DataSet { frames: DataFrame[]; refFill?: 'evenodd' | 'nonzero'; hold?: number; packed?: Vpk; tvq?: Tvq; }
 const DATASETS: Record<DataKind, DataSet> = { data: maskData as unknown as DataSet, cubes: cubesData as unknown as DataSet, loaded: { frames: [{ lines: [], ref: [] }] } };
 const isData = (s: Shape): s is DataKind => s === 'data' || s === 'cubes' || s === 'loaded';
 const MAX_LINES = 1200;                     // the copper list buffer (64 KB) holds about 1300 line blits
 
 /** what a data set costs to keep: edges per frame and a plain size estimate (4 bytes per edge, 2 per ring, 2 per frame) */
 function budget(name: string, ds: DataSet): string {
+    if (ds.tvq) return tvqBudget(name, ds.tvq);
     if (ds.packed) {
         const v = ds.packed, secs = ds.frames.length * v.hold / 50, c = ds.frames.map((f) => f.lines.length);
         return [name + ' (packed VPK1)', 'frames      ' + ds.frames.length + ' @ ' + (50 / v.hold).toFixed(1) + ' fps (' + secs.toFixed(1) + ' s)',
@@ -56,6 +58,8 @@ function linesFor(shape: Shape, n: number, t: number): Line[] {
 
 // chip RAM used by this test (beyond Amigo's map): long copper lists and the CPU blit list
 const COP_A = 0x090000, COP_B = 0x0A0000, CPU_LIST = 0x0B0000;
+const BOOKS = 0x0C0000;                     // tile codebooks (TVQ files), one 64 KB page each
+const MAX_TILES = 1500;                     // blits a frame (copper list and CPU list space)
 const PLANES = [MAP.PF1, MAP.PF2];          // one bitplane, double buffered: one is drawn while the other is shown
 
 type Mode = 'copper' | 'cpu';
@@ -108,6 +112,9 @@ interface SweepTask {
 }
 interface VerifyTask { kind: 'verify'; cfgs: Cfg[]; i: number; held: number; report: string[]; }
 let task: SweepTask | VerifyTask | null = null;
+// tile files: the player, and whether the planes must be cleared before it draws (they hold another picture)
+let player: TvqPlayer | null = null;
+let tilesFresh = true, drawnWhat = 'edges', tileCheckWant = false, tileCheckOut = '';
 
 const key = (c: Cfg): string => c.mode + '/' + c.n + '/' + c.part;
 
@@ -118,7 +125,32 @@ function applyCfg(E: VAmigaHook, mode: Mode, parts: { lines: boolean; fill: bool
     cut = lines.length > MAX_LINES;
     if (cut) lines = lines.slice(0, MAX_LINES);
     const { blits, drawn } = frameBlits(lines, PLANES[S.draw], parts);
-    lastDrawn = drawn;
+    lastDrawn = drawn; drawnWhat = 'edges';
+    applyBlits(E, mode, blits);
+}
+/** tile file: blit the tiles that differ between the back plane and frame d */
+function applyTiles(E: VAmigaHook, mode: Mode, d: number): void {
+    const p = player!;
+    if (tilesFresh) {                       // the planes hold another picture: start from empty planes
+        for (const pl of PLANES) E.chip().fill(0, pl, pl + Amigo.PLANE_BYTES);
+        p.reset(); tilesFresh = false;
+    }
+    if (tileCheckWant) {                    // the plane on screen now was finished last frame: compare it with the model
+        tileCheckWant = false;
+        const want = p.expected(S.done), chip = E.chip(), pl = PLANES[S.done];
+        let diff = 0, first = '';
+        for (let y = 0; y < 256; y++) for (let x = 0; x < 320; x++) {
+            const got = (chip[pl + y * 40 + (x >> 3)] >> (7 - (x & 7))) & 1;
+            if (got !== want[y * 320 + x]) { if (!diff) first = x + ',' + y; diff++; }
+        }
+        tileCheckOut = diff ? 'DIFF ' + diff + ' px (first at ' + first + ')' : 'MATCH';
+    }
+    p.seek(d);
+    const r = p.blits(S.draw, MAX_TILES);
+    cut = r.cut; lastDrawn = r.tiles; drawnWhat = 'tiles';
+    applyBlits(E, mode, r.blits);
+}
+function applyBlits(E: VAmigaHook, mode: Mode, blits: Amigo.Blit[]): void {
     const cop = new Amigo.Copper();
     cop.move32(REG.BPL1PTH, PLANES[S.done]);    // show the finished plane while this frame draws the other
     S.done = S.draw; S.draw ^= 1;
@@ -204,6 +236,16 @@ function frame(E: VAmigaHook, onStatus: (st: Status, mode: Mode, drawn: number) 
     } else if (ui.animate) S.t += 0.05;
 
     let lines: Line[];
+    if (isData(shape) && !task && DATASETS[shape].tvq && player) {
+        const ds = DATASETS[shape];
+        if (ui.animate && S.frame % (ds.hold ?? DATA_HOLD) === 0) S.d++;
+        S.shown = S.prevD; S.prevD = S.d;
+        applyTiles(E, mode, ((S.d % ds.frames.length) + ds.frames.length) % ds.frames.length);
+        drawOverlay();
+        if (S.frame % 10 === 0) onStatus(st, mode, lastDrawn);
+        return;
+    }
+    tilesFresh = true;
     if (isData(shape) && !task) {
         if (ui.animate && S.frame % (DATASETS[shape].hold ?? DATA_HOLD) === 0) S.d++;
         lines = linesFor(shape, n, S.d);
@@ -295,7 +337,7 @@ const log = (s: string): void => { $('log').textContent = s; };
 function showStatus(st: Status, mode: Mode, drawn: number): void {
     const lines = lineCost(st, mode);
     $('cost').textContent = mode.toUpperCase() + ' | 50 Hz: ' + (lines / LINES_PER_FRAME * 100).toFixed(1) + '% | 25 Hz: ' +
-        (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' edges' + (cut ? ', CUT at ' + MAX_LINES : '') + ')';
+        (lines / (LINES_PER_FRAME * 2) * 100).toFixed(1) + '% (' + lines + ' lines, ' + drawn + ' ' + drawnWhat + (cut ? ', CUT at ' + (drawnWhat === 'tiles' ? MAX_TILES : MAX_LINES) : '') + ')';
 }
 
 $<HTMLSelectElement>('shape').onchange = (e) => { ui.shape = (e.target as HTMLSelectElement).value as Shape; if (isData(ui.shape)) $('out').textContent = budget(ui.shape, DATASETS[ui.shape]); };
@@ -310,7 +352,14 @@ $<HTMLInputElement>('load').onchange = async (e) => {
     if (!file) return;
     try {
         let ds: DataSet & { format?: string };
-        if (/\.vpk$/i.test(file.name)) {
+        if (/\.tvq$/i.test(file.name)) {
+            const v = unpackTvq(new Uint8Array(await file.arrayBuffer()));
+            if (!emu) throw new Error('the emulator is not running yet');
+            player = new TvqPlayer(v, BOOKS, PLANES);
+            player.upload(emu);
+            tilesFresh = true;
+            ds = { format: 'mask-lines', frames: Array.from({ length: v.frames }, () => ({ lines: [], ref: [] })), hold: v.hold, tvq: v };
+        } else if (/\.vpk$/i.test(file.name)) {
             const v = unpackVpk(new Uint8Array(await file.arrayBuffer()));
             ds = { format: 'mask-lines', frames: v.frames, hold: v.hold, packed: v };
         } else ds = JSON.parse(await file.text()) as DataSet & { format?: string };
@@ -325,9 +374,11 @@ $<HTMLInputElement>('load').onchange = async (e) => {
 $('sweep').onclick = () => startSweep();
 $('verify').onclick = () => startVerify();
 
+let emu: VAmigaHook | null = null;
 Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
     .then((w) => {
         const E = w.vAmigaHook;
+        emu = E;
         let first = true;
         E.onFrame(() => {
             if (first) {
@@ -340,7 +391,8 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             frame(E, showStatus);
         });
         // for automated runs: the page exposes its tasks
-        (window as unknown as Record<string, unknown>).maskTest = { startSweep, startVerify, out: () => $('out').textContent, status: () => Amigo.status(E), shownFrame: () => S.shown };
+        (window as unknown as Record<string, unknown>).maskTest = { startSweep, startVerify, out: () => $('out').textContent, status: () => Amigo.status(E), shownFrame: () => S.shown,
+            tileCheck: () => { tileCheckWant = true; }, tileResult: () => tileCheckOut, cost: () => $('cost').textContent };
         log('running');
     })
     .catch((e: Error) => { log('ERROR ' + e.message); console.error(e); });
