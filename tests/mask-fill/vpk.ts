@@ -10,13 +10,15 @@ export interface Vpk { frames: { lines: Line[]; ref: [] }[]; hold: number; bytes
 
 export function unpackVpk(b: Uint8Array): Vpk {
     if (b[0] !== 0x56 || b[1] !== 0x50 || b[2] !== 0x4b || (b[3] !== 0x31 && b[3] !== 0x32)) throw new Error('not a VPK1/VPK2 file');
-    const v2 = b[3] === 0x32, g = v2 ? b[8] : 1, mid = v2 && (b[9] & 1) === 1;
+    const v2 = b[3] === 0x32, g = v2 ? b[8] : 1, mid = v2 && (b[9] & 1) === 1, hasBox = v2 && (b[9] & 2) === 2;
     let p = v2 ? 10 : 8, vertices = 0, rings = 0;
     const rw = (): number => { const v = (b[p] << 8) | b[p + 1]; p += 2; return v; };
     const sb = (x: number): number => (x << 24) >> 24, sw = (x: number): number => (x << 16) >> 16;
     const n = (b[4] << 8) | b[5], hold = (b[6] << 8) | b[7], frames: Vpk['frames'] = [];
     for (let f = 0; f < n; f++) {
-        const len = rw(), end = p + len, nr = b[p++], lines: Line[] = [];
+        const len = rw(), end = p + len;
+        if (hasBox) p += 4;                             // the frame's box (the player uses it)
+        const nr = b[p++], lines: Line[] = [];
         for (let r = 0; r < nr; r++) {
             let nv = b[p++];
             if (nv & 0x80) nv = ((nv & 0x7f) << 8) | b[p++];

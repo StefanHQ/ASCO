@@ -107,3 +107,10 @@ Tests for the mask / line-list idea (rotoscoped one-colour masks drawn by the bl
 - **What:** page 11 loads a `.vpk` (pack.mjs) and keeps it packed in memory; vplay unpacks each frame in asm just before it renders it. The `VPK / VPL2` select plays the same file unpacked, for comparison.
 - **Why:** memory: dancers tol 2 is 95.5 KB (VPK1) or 75.8 KB (VPK2 middle steps) instead of 161.5 KB VPL2.
 - **How:** `unpack` turns one packed frame into a VPL2 frame in `DECBUF` (box, rings, vertices); the rest of the player is unchanged. A vertex is one long (x << 16 + y), so a one-byte step is one table add. Grid 1 at rows 1x1 writes it as it is; other grids and the rows mode go through two small tables. Its cost shows as "unpack avg" (% of a 50 Hz frame) and counts in the busy time.
+
+### Boxes and reading in place
+
+- **`pack.mjs --box 1`** (VPK2 flags bit 1): each frame starts with its box (first / last 16-pixel column, first / last row in grid units), 4 bytes a frame (dancers: +1.7 KB). Rows now stay inside 0..179 at every grid (grid 3 could reach row 180 before).
+- **Read in place:** box + grid 1 + rows 1x1: the prepass decodes the packed frame itself (`prepassk`, the same classify as `prepass`, built from one macro), no unpack pass. Page 11 shows "read in place".
+- **Other boxed files** (grid 2-3, rows 1x2 / 1x4): unpacked into DECBUF as before, without the min / max per vertex.
+- **Dancers tol 2, busy avg / worst (% of a 50 Hz frame):** VPL2 40.0 / 62.3; VPK2 mid unpacked 55.3 / 87.2; VPK2 mid + box read in place 48.5 / 76.7; grid 3 mid unpack 16.1 % -> 11.7 % with boxes.

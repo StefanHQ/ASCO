@@ -109,7 +109,8 @@ function showStats(): void {
         s += ' | busy avg ' + pc(avg) + ' worst ' + pc(worst) + ' of a 50 Hz frame (' + pc(avg, hold * LINES_PER_FRAME) + ' / ' +
             pc(worst, hold * LINES_PER_FRAME) + ' of ' + (50 / hold).toFixed(1) + ' fps)';
     }
-    if (r16(VC.PACKED) && rp > 0) s += ' | unpack avg ' + pc(r32(VC.LDECS) / r16(VC.FRAMES));
+    if (r16(VC.PACKED) && r16(VC.FUSED)) s += ' | read in place';
+    else if (r16(VC.PACKED) && rp > 0) s += ' | unpack avg ' + pc(r32(VC.LDECS) / r16(VC.FRAMES));
     if (passes > 0) s += ' | last pass drops ' + r32(VC.PDROPS);
     $('cost').textContent = s;
 }
@@ -229,7 +230,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         setInterval(() => { if (!busy) showStats(); }, 250);
         (window as unknown as Record<string, unknown>).vpTest = {
             startVerify, startSweep, out: () => $('out').textContent, cost: () => $('cost').textContent, checkShown,
-            stats: () => ({ decl: r16(VC.DECL), unpack: r16(VC.PACKED) ? r32(VC.LDECS) / r16(VC.FRAMES) : 0, state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
+            stats: () => ({ fused: r16(VC.FUSED), decl: r16(VC.DECL), unpack: r16(VC.PACKED) ? r32(VC.LDECS) / r16(VC.FRAMES) : 0, state: r16(VC.STATE), passes: r16(VC.PASSES), drops: r32(VC.DROPS), shown: r32(VC.SHOWN), rendered: r32(VC.RENDERED), vb: r32(VC.VB), times: busyTable() }),
         };
     })
     .catch((e: Error) => { log('ERROR ' + e.message); console.error(e); });
