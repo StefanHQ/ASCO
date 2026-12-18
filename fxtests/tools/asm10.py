@@ -1,7 +1,8 @@
 """
-Maze live (test 10), asm mode: bit-exact sweep. Drives the page through random poses on both maps at ray
-spacings 8, 16 and 32; the page checks every span list the 68000 writes against the integer twin
-(maze-live/fixed.ts), word for word and with the work counts. Also collects the ray stage's cost per frame.
+Maze live (test 10), asm mode: bit-exact sweep and cost. Drives the page through random poses on both maps
+at ray spacings 8, 16 and 32; the page checks every run the 68000 makes against the integer twin
+(maze-live/fixed.ts): span list, work counts, runs, line planes. Prints the cost first: CPU per part (beam
+stamps), the whole hook, the blitter list, and where the frame's work ends (68000 + blitter), % of a frame.
 
   python3 -I fxtests/tools/asm10.py [poses per map and spacing]
 
@@ -44,15 +45,19 @@ with sync_playwright() as p:
                 pg.evaluate('window.mazeLive.setPose(%f,%f,%f)' % (cx + 0.3 + 0.4 * rnd.random(), cy + 0.3 + 0.4 * rnd.random(), rnd.random() * 6.283))
                 c0 = checked(pg); t1 = time.time()
                 while checked(pg) < c0 + 3 and time.time() - t1 < 10: time.sleep(0.02)
-                cs.append(pg.evaluate('window.mazeLive.asmInfo().hook'))
+                cs.append(pg.evaluate("""(() => { const i = window.mazeLive.asmInfo(), st = window.mazeLive.status();
+                    const lines = (st.end - st.start + 313) % 313, end = st.end < st.start ? st.end + 313 : st.end;
+                    return Object.assign({}, i.last.parts, { blit: lines / 313 * 100, busy: end / 313 * 100 }); })()"""))
             costs[(m, sp)] = cs
     info = pg.evaluate('window.mazeLive.asmInfo()')
     b.close()
 
 print('frames checked: %d, different from the twin: %d' % (info['checked'], info['bad']))
 for line in info['badList'][:10]: print('  ', line)
-print('\nray stage on the 68000, %% of a PAL frame, %d random poses each' % N)
-print('map        spacing |  avg | median | worst | frames over 75%')
+print('\n%% of a PAL frame, %d random poses each, avg / worst' % N)
+print('busy end = where the frame\'s work ends: the 68000 hook, then the blitter list it feeds')
+keys = ['busy', 'hook', 'rays', 'shade', 'planes', 'blit']
+print('map        sp | ' + ' | '.join('%11s' % k for k in keys) + ' | busy > 100%')
 for (m, sp), cs in costs.items():
-    s = sorted(cs)
-    print('%-10s %7d | %4.1f | %6.1f | %5.1f | %d of %d' % (['corridors', 'open'][m], sp, sum(s) / len(s), s[len(s) // 2], s[-1], sum(1 for c in s if c > 75), len(s)))
+    cells = ['%4.1f / %4.1f' % (sum(c[k] for c in cs) / len(cs), max(c[k] for c in cs)) for k in keys]
+    print('%-10s %2d | ' % (['corridors', 'open'][m], sp) + ' | '.join('%11s' % x for x in cells) + ' | %d of %d' % (sum(1 for c in cs if c['busy'] > 100), len(cs)))

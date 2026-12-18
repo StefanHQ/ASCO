@@ -20,7 +20,8 @@
  * needed during the walk: what the later stages need is 1/z at each span's two ends, which is
  * |d| / (plane - pos): one table lookup (RECIP, indexed by the 8.8 distance) and one mulu per end.
  */
-import { W, HALF, K, FOCAL, MAP_TEXT, MAP_W, MAP_H, type Pose, type Span, type Stats } from './maze';
+import { W, HALF, K, FOCAL, AMBIENT, MAP_TEXT, MAP_W, MAP_H, drawDist, type Pose, type Span, type Run, type Stats } from './maze';
+import { fogNorm, maxLevel, snap, type Shade } from './dither';
 
 export const ANG = 1024;
 export const ONE = 16384;                         // 2.14
@@ -170,4 +171,117 @@ export function toSpans(recs: SpanRec[]): Span[] {
             ya: HALF - K * iz0, yb: HALF - K * iz1, iz0, iz1,
         };
     });
+}
+
+// --- stage 2: shading and the line planes ----------------------------------------------------------
+/*
+ * A column's shade level is its wall's angle times the depth fog, snapped. The fog only depends on 1/z, so
+ * for one wall angle the level is a step function of 1/z: level >= L exactly when 1/z >= TH[L]. JS builds
+ * those thresholds once per shade setting (data, like the sine table), for 65 wall angles: the row is
+ * |cos| (x planes) or |sin| (y planes) of the view angle in 64ths.
+ *
+ * 1/z is linear in x along a flat plane, and the level only goes one way along it, so a span needs no work
+ * per column at all: the levels at its two ends, then for each level in between the column where 1/z
+ * crosses that threshold - one mulu and one divu each. The rule is exact (rational), so the asm and this
+ * twin agree to the column:
+ *   level rising (1/z grows to the right): the first column with level >= L is x0 + ceil((TH - iz0) n / d)
+ *   level falling:                         the last column with level >= L is x0 + floor((iz0 - TH) n / d)
+ * with n = x1 - x0 and d = |iz1 - iz0|.
+ */
+export const TH_ROWS = 65;          // wall angles: |cos| or |sin| in 64ths
+export const TH_ROW = 128;          // thresholds per row: levels 0 .. 127, unused ones 0xFFFF
+export const PAT_STRIDE = 4;        // words per level in the pattern table (one per plane, padded)
+
+/** The float level of 1/z (4.12) at one wall angle: the same formula as levelAt in maze.ts. */
+function levelF(iz: number, a: number, sh: Shade): number {
+    const z = iz > 0 ? IZ_ONE / iz : 1e9;
+    return snap(maxLevel(sh) * a * fogNorm(z, K, HALF, drawDist()), sh);
+}
+
+/** TH[row * 128 + L] = the smallest 1/z (4.12) with level >= L; 0xFFFF where the level is never reached. */
+export function makeThresholds(sh: Shade): Uint16Array {
+    const th = new Uint16Array(TH_ROWS * TH_ROW).fill(0xFFFF);
+    const m = maxLevel(sh);
+    for (let r = 0; r < TH_ROWS; r++) {
+        const a = AMBIENT + (1 - AMBIENT) * r / (TH_ROWS - 1);
+        th[r * TH_ROW] = 0;
+        for (let L = 1; L <= m; L++) {
+            if (levelF(0xFFFF, a, sh) < L) break;           // never reached at this angle (nor any level above)
+            let lo = 0, hi = 0xFFFF;                        // levelF(lo) < L <= levelF(hi)
+            while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (levelF(mid, a, sh) >= L) hi = mid; else lo = mid; }
+            th[r * TH_ROW + L] = hi;
+        }
+    }
+    return th;
+}
+
+/** The threshold row of a wall plane: |cos| for an x plane (side 0), |sin| for a y plane, in 64ths. */
+export function angleRow(q: QPose, side: 0 | 1, T: Tables): number {
+    const v = side === 0 ? T.sin[q.a + ANG / 4] : T.sin[q.a];
+    return (Math.abs(v) + 128) >> 8;
+}
+
+/** The level of 1/z on one row: the largest L with TH[L] <= iz (a 7-step binary search in the asm). */
+export function levelOfIz(th: Uint16Array, row: number, iz: number): number {
+    let L = 0;
+    for (let step = 64; step >= 1; step >>= 1) if (th[row * TH_ROW + L + step] <= iz) L += step;
+    return L;
+}
+
+export interface RunRec { x0: number; x1: number; level: number }
+
+/** Spans to runs of one level, by the threshold crossings. */
+export function shadeRunsI(q: QPose, spans: SpanRec[], T: Tables, th: Uint16Array): RunRec[] {
+    const out: RunRec[] = [];
+    for (const s of spans) {
+        const row = angleRow(q, s.side, T), base = row * TH_ROW, n = s.x1 - s.x0;
+        const L0 = levelOfIz(th, row, s.iz0);
+        const L1 = n === 0 ? L0 : levelOfIz(th, row, s.iz1);
+        if (L0 === L1) { out.push({ x0: s.x0, x1: s.x1, level: L0 }); continue; }
+        let start = s.x0, cur = L0;
+        if (L1 > L0) {
+            const d = s.iz1 - s.iz0;
+            for (let L = L0 + 1; L <= L1; L++) {
+                const b = s.x0 + Math.floor(((th[base + L] - s.iz0) * n + d - 1) / d);
+                if (b > start) { out.push({ x0: start, x1: b - 1, level: cur }); start = b; }
+                cur = L;
+            }
+        } else {
+            const d = s.iz0 - s.iz1;
+            for (let L = L0; L > L1; L--) {
+                const e = s.x0 + Math.floor(((s.iz0 - th[base + L]) * n) / d);
+                if (e >= start) { out.push({ x0: start, x1: e, level: cur }); start = e + 1; }
+                cur = L - 1;
+            }
+        }
+        out.push({ x0: start, x1: s.x1, level: cur });
+    }
+    return out;
+}
+
+/** The pattern table as the asm reads it: PAT_STRIDE words a level, plane 1 first. */
+export function patternData(patterns: number[][]): number[] {
+    const w = new Array<number>(TH_ROW * PAT_STRIDE).fill(0);
+    patterns.forEach((p, l) => p.forEach((v, i) => { w[l * PAT_STRIDE + i] = v & 0xFFFF; }));
+    return w;
+}
+
+/** The line planes of a run list: `planes` rows of 40 bytes, plane 1 first. */
+export function linePlanesI(runs: RunRec[], patterns: number[][], planes: number): Uint8Array {
+    const out = new Uint8Array(planes * 40);
+    for (const r of runs) {
+        const w = patterns[r.level];
+        for (let x = r.x0; x <= r.x1; x++) {
+            const bit = 0x80 >> (x & 7), sh = 15 - (x & 15);
+            for (let p = 0; p < planes; p++) if ((w[p] >>> sh) & 1) out[p * 40 + (x >> 3)] |= bit;
+        }
+    }
+    return out;
+}
+
+export const packRuns = (runs: RunRec[]): number[] => [runs.length, ...runs.flatMap((r) => [r.x0, r.x1, r.level])];
+export function unpackRuns(words: ArrayLike<number>): Run[] {
+    const out: Run[] = [];
+    for (let i = 0; i < words[0]; i++) out.push({ x0: words[1 + 3 * i], x1: words[2 + 3 * i], level: words[3 + 3 * i] });
+    return out;
 }

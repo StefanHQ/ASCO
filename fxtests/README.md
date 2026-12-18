@@ -313,3 +313,41 @@ frame. The blit list starts after the hook, so it ran late and that frame's pict
 
 **Tools:** `tools/checkfixed.ts` (stage 0, no emulator), `tools/asm10.py` (bit-exact sweep + cost per
 spacing), `tools/prof10.py` (per-ray fit and per-frame split). Needs as for test 9.
+
+## Maze live: shading and line planes in asm (stage 2)
+
+**Cost first, % of a PAL frame** (`tools/asm10.py`, 30 random poses per row, avg / worst). Busy end = where
+the frame's work ends: the 68000 hook, then the blitter list it feeds. JS still builds the mask's line list
+and the blit list (stage 3), so that part is not in these numbers yet.
+
+| map | rays every | busy end | whole hook | rays | shade | line planes | blitter |
+|-----|-----------|----------|-----------|------|-------|-------------|---------|
+| corridors | 8 | 68.0 / 92.7 | 50.1 / 75.0 | 46.3 / 79.4 | 2.2 / 9.0 | 2.7 / 8.2 | 22.3 / 28.1 |
+| corridors | 16 | 57.5 / 97.1 | 34.7 / 77.7 | 28.8 / 63.3 | 2.4 / 7.5 | 2.8 / 6.6 | 22.8 / 25.2 |
+| corridors | 32 | 44.0 / 73.5 | 21.4 / 49.1 | 16.7 / 37.2 | 1.7 / 5.7 | 2.2 / 5.6 | 22.5 / 24.9 |
+| open | 8 | 81.7 / 117.6 | 61.7 / 85.8 | 56.2 / 87.9 | 3.5 / 7.2 | 3.7 / 6.4 | 21.8 / 30.4 |
+| open | 16 | 61.9 / 89.5 | 38.3 / 70.2 | 32.1 / 59.4 | 2.6 / 5.6 | 2.9 / 5.7 | 23.5 / 26.8 |
+| open | 32 | 54.1 / 89.8 | 30.2 / 66.8 | 23.4 / 53.7 | 2.8 / 6.5 | 3.3 / 5.9 | 23.8 / 27.5 |
+
+Open map, rays every 8: 4 of 30 frames go past the frame (busy end over 100%).
+
+**What:** after the span list, the 68000 cuts the spans into runs of one shade level and writes the line
+planes (2 or 3 rows of 40 bytes). JS takes both back; it still builds the mask edges and the blit list.
+
+**How the shading avoids per-column work:** a column's level is its wall's angle times the depth fog, and the
+fog only depends on 1/z. So for one wall angle the level is a step function of 1/z: level >= L exactly when
+1/z >= TH[L]. JS builds those thresholds once per shade setting, as data (65 angles x 128 levels,
+`makeThresholds` in `fixed.ts`). Along a flat plane 1/z is linear in x and the level only goes one way, so a
+span needs its two end levels (a 7-step binary search each) and one mulu + divu per level boundary. The rule
+is exact (rational), so asm and twin agree to the column.
+
+**Line planes:** each level is one pattern word per plane, locked to column 0: a run is its word masked into
+its first and last words and moved into the words between.
+
+**Checked:** span list, work counts, runs and line-plane bytes against the twin every run: 993 runs in the
+sweep + 1,465 in the in-page Verify, **0 different**. Wrong level columns vs the float truth: corridors 0.75
+a frame (unchanged), open 0.54 (worst 9; was 0.21 / 1): the wall angle is now in 64ths.
+
+**Known:** on frames that go past the frame, the picture compare fails (up to 35,242 px). Not the asm: JS
+writes the single blit list every frame, so a late list is overwritten while the host still runs it. Stage
+3 gives the 68000 two blit lists of its own.
