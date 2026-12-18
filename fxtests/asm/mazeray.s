@@ -1,10 +1,13 @@
 ; ---------------------------------------------------------------------------
-; mazeray: the maze's ray stage on the 68000 (ASCO fxtests, test 10, stage 1)
+; mazeray: the maze's frame on the 68000 (ASCO fxtests, test 10, stages 1-2)
 ;
-; Casts sparse grid rays, bisects where neighbours hit different (or broken)
-; wall planes, and writes the span list the rest of the frame is built from.
-; Bit-exact twin: tests/maze-live/fixed.ts (castI, faceUnbrokenI, invzI,
-; buildSpansI). Layout: tests/maze-live/asmmap.ts (same numbers as below).
+; Stage 1: casts sparse grid rays, bisects where neighbours hit different (or
+; broken) wall planes, and writes the span list.
+; Stage 2: cuts the spans into runs of one shade level (no work per column:
+; the level only goes one way along a flat plane, so one divide per level
+; boundary), then writes the line planes from the runs' dither patterns.
+; Bit-exact twin: tests/maze-live/fixed.ts (buildSpansI, shadeRunsI,
+; linePlanesI). Layout: tests/maze-live/asmmap.ts (same numbers as below).
 ;
 ; Run as the host's per-frame hook (ST_HOOK): the host calls it inside its
 ; vertical blank and times it (ST_HSTART / ST_HEND). JS writes the pose into
@@ -29,19 +32,21 @@ CUSTOM      equ     $dff000
 VPOSR       equ     $004
 
 CTL         equ     $064000
-OUT0        equ     $064100
-OUT1        equ     $065100
-PROF        equ     $066100
-SIN         equ     $067100
-UTAB        equ     $067B00
-RECIP       equ     $067E00
-MAP         equ     $069E00
-KEY         equ     $06A100
-CELL        equ     $06A380
-STARTS      equ     $06A500
-XS          equ     $06A780
+OUT0        equ     $020000
+OUT1        equ     $022000
+PROF        equ     $024000
+SIN         equ     $025000
+UTAB        equ     $025A00
+RECIP       equ     $026000
+MAP         equ     $028000
+KEY         equ     $028400
+CELL        equ     $028680
+STARTS      equ     $028800
+XS          equ     $028B00
+PAT         equ     $029000
+TH          equ     $02A000
 
-; output buffer header (tests/maze-live/asmmap.ts OUT)
+; output buffer (tests/maze-live/asmmap.ts OUT)
 O_EPX       equ     0
 O_EPY       equ     2
 O_EANG      equ     4
@@ -49,8 +54,16 @@ O_ESPACING  equ     6
 O_RAYS      equ     8
 O_STEPS     equ     10
 O_CELLS     equ     12
-O_COUNT     equ     14
-O_SPANS     equ     16
+O_EPLANES   equ     14
+O_TSTART    equ     16          ; beam position (VPOSR:VHPOSR) at the end of each part
+O_TSPANS    equ     20
+O_TRUNS     equ     24
+O_TPLANES   equ     28
+O_COUNT     equ     $40
+O_SPANS     equ     $42
+O_NRUNS     equ     $1000
+O_RUNS      equ     $1002
+O_PLANES    equ     $1800
 
 ; control block (public part: tests/maze-live/asmmap.ts RC)
 C_MAGIC     equ     0
@@ -63,24 +76,27 @@ C_SPACING   equ     14
 C_PROF      equ     16
 C_FRAME     equ     18
 C_READY     equ     22
-; private: counters while a run is going, copied into its buffer at the end
-C_RAYS      equ     24
-C_STEPS     equ     26
-C_CELLS     equ     28
-V_SPACING   equ     30
-V_PX        equ     40          ; latched pose, 8.8
-V_PY        equ     42
-V_COS       equ     44          ; 2.14
-V_SIN       equ     46
-V_NSIN      equ     48          ; -sin
-V_NSTART    equ     50          ; span starts written
-V_NXS       equ     52          ; sparse columns
-V_ANG       equ     62
-V_PROFP     equ     54          ; .l profile write pointer, 0 = off
-V_WBUF      equ     58          ; .l the buffer this run writes
+C_PLANES    equ     32
+; private (64 up): counters while a run is going, copied into its buffer at the end
+C_RAYS      equ     64
+C_STEPS     equ     66
+C_CELLS     equ     68
+V_SPACING   equ     70
+V_PX        equ     72          ; latched pose, 8.8
+V_PY        equ     74
+V_COS       equ     76          ; 2.14
+V_SIN       equ     78
+V_NSIN      equ     80          ; -sin
+V_NSTART    equ     82          ; span starts written
+V_NXS       equ     84          ; sparse columns
+V_ANG       equ     86
+V_PLANES    equ     88          ; playfield-1 planes this run: 2 or 3
+V_NRUNS     equ     90          ; runs written
+V_PROFP     equ     92          ; .l profile write pointer, 0 = off
+V_WBUF      equ     96          ; .l the buffer this run writes
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
-VERSION     equ     2
+VERSION     equ     3
 W           equ     320
 RECIP_MIN   equ     64          ; 0.25 cell in 8.8
 RECIP_MAX   equ     4095
@@ -112,12 +128,21 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  d2,V_NSIN(a5)
             lea     512(a0),a0          ; cos = SIN[a + 256] (an index displacement only reaches 127)
             move.w  0(a0,d0.w),V_COS(a5)
+            moveq   #2,d0
+            cmp.w   #3,C_PLANES(a5)
+            bne.s   .p2
+            moveq   #3,d0
+.p2:        move.w  d0,V_PLANES(a5)
             ; write the buffer READY does not point at
             lea     OUT0,a0
             tst.w   C_READY(a5)
             bne.s   .wb
             lea     OUT1,a0
 .wb:        move.l  a0,V_WBUF(a5)
+            bsr     stamp
+            move.l  V_WBUF(a5),a0
+            move.l  d0,O_TSTART(a0)
+            move.w  V_SPACING(a5),d1
             clr.w   C_RAYS(a5)
             clr.w   C_STEPS(a5)
             clr.w   C_CELLS(a5)
@@ -217,9 +242,30 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             addq.w  #1,d6
             cmp.w   d7,d6
             blo     .sp
+            bsr     stamp
+            move.l  V_WBUF(a5),a4
+            move.l  d0,O_TSPANS(a4)
+
+            ; stage 2: spans -> runs of one shade level
+            clr.w   V_NRUNS(a5)
+            lea     O_SPANS(a4),a3
+            lea     O_RUNS(a4),a2
+            move.w  O_COUNT(a4),d7
+            subq.w  #1,d7
+.shade:     bsr     shadespan
+            lea     12(a3),a3
+            dbf     d7,.shade
+            move.w  V_NRUNS(a5),O_NRUNS(a4)
+            bsr     stamp
+            move.l  d0,O_TRUNS(a4)
+            ; ... and the line planes
+            bsr     planes
+            bsr     stamp
+            move.l  d0,O_TPLANES(a4)
 
             ; the header, then hand the buffer over
             move.l  V_WBUF(a5),a0
+            move.w  V_PLANES(a5),O_EPLANES(a0)
             move.w  V_PX(a5),O_EPX(a0)
             move.w  V_PY(a5),O_EPY(a0)
             move.w  V_ANG(a5),O_EANG(a0)
@@ -500,6 +546,207 @@ invz:       add.w   d0,d0
             swap    d3                  ; >> 14
             move.w  d3,d0
             rts
+
+; ---------------------------------------------------------------------------
+; stamp: the beam position, VPOSR:VHPOSR. A long read is two reads: when the
+; beam goes from line 255 to 256 between them it reads line 0, so read VPOSR
+; again and retry if it moved. Out d0.l. Clobbers d1.
+; ---------------------------------------------------------------------------
+stamp:      move.l  CUSTOM+VPOSR,d0
+            move.w  CUSTOM+VPOSR,d1
+            swap    d0
+            cmp.w   d0,d1
+            bne.s   stamp
+            swap    d0
+            rts
+
+; ---------------------------------------------------------------------------
+; shadespan: one span (a3) into runs of one level, written at a2 (advanced).
+; The thresholds of the wall's angle are a row of TH: level >= L exactly when
+; 1/z >= TH[L]. 1/z is linear in x along the span and the level goes one way,
+; so only the ends and the crossings are computed:
+;   rising:  first column with level >= L = x0 + ceil((TH - iz0) n / d)
+;   falling: last column with level >= L  = x0 + floor((iz0 - TH) n / d)
+; n = x1 - x0, d = |iz1 - iz0|. Keeps d7, a2 (advanced), a3-a5.
+; Clobbers d0-d6, a0, a1, a6.
+; ---------------------------------------------------------------------------
+shadespan:  move.w  V_COS(a5),d1        ; x plane: |cos|
+            btst    #0,4(a3)            ; side is bit 8 of the word: bit 0 of its high byte
+            beq.s   .c
+            move.w  V_SIN(a5),d1        ; y plane: |sin|
+.c:         tst.w   d1
+            bpl.s   .cp
+            neg.w   d1
+.cp:        add.w   #128,d1
+            and.w   #$FF00,d1           ; row (|v| in 64ths, rounded) * 256 bytes
+            lea     TH+128,a6           ; +128: every threshold read is in reach of a d8
+            adda.w  d1,a6
+            move.w  (a3),d6             ; x0
+            move.w  2(a3),d5
+            sub.w   d6,d5               ; n
+            move.w  8(a3),d4            ; iz0
+            move.w  d4,d0
+            bsr     level
+            move.w  d0,d2               ; cur = L0
+            tst.w   d5
+            beq     .one
+            move.w  10(a3),d0
+            bsr     level               ; L1
+            cmp.w   d2,d0
+            beq     .one
+            move.w  d0,a1               ; L1 (movea keeps the flags)
+            move.w  d6,a0               ; start = x0
+            bcs     .fall               ; L1 < L0: falling to the right
+
+            moveq   #0,d3               ; rising: d = iz1 - iz0
+            move.w  10(a3),d3
+            sub.w   d4,d3
+            move.w  d2,d1               ; L = L0
+.rl:        addq.w  #1,d1
+            move.w  d1,d0
+            add.w   d0,d0
+            move.w  -128(a6,d0.w),d0    ; TH[L]
+            sub.w   d4,d0               ; TH - iz0 > 0
+            mulu.w  d5,d0
+            add.l   d3,d0
+            subq.l  #1,d0
+            divu.w  d3,d0               ; ceil(... / d) <= n
+            add.w   d6,d0               ; b
+            cmp.w   a0,d0
+            bls.s   .rn                 ; nothing of level cur before b
+            move.w  a0,(a2)+
+            move.w  d0,a0               ; start = b
+            subq.w  #1,d0
+            move.w  d0,(a2)+
+            move.w  d2,(a2)+
+            addq.w  #1,V_NRUNS(a5)
+.rn:        move.w  d1,d2               ; cur = L
+            cmp.w   a1,d1
+            blo.s   .rl
+            bra.s   .end
+
+.fall:      moveq   #0,d3               ; falling: d = iz0 - iz1
+            move.w  d4,d3
+            sub.w   10(a3),d3
+            move.w  d2,d1               ; L = L0
+.fl:        move.w  d1,d0
+            add.w   d0,d0
+            move.w  -128(a6,d0.w),d0    ; TH[L] <= iz0
+            neg.w   d0
+            add.w   d4,d0               ; iz0 - TH
+            mulu.w  d5,d0
+            divu.w  d3,d0               ; floor(... / d) < n
+            add.w   d6,d0               ; e
+            cmp.w   a0,d0
+            blo.s   .fn                 ; e < start: no column of level cur left
+            move.w  a0,(a2)+
+            move.w  d0,(a2)+
+            move.w  d2,(a2)+
+            addq.w  #1,V_NRUNS(a5)
+            addq.w  #1,d0
+            move.w  d0,a0               ; start = e + 1
+.fn:        subq.w  #1,d1
+            move.w  d1,d2               ; cur = L - 1
+            cmp.w   a1,d1
+            bhi.s   .fl
+            bra.s   .end
+
+.one:       move.w  d6,a0
+.end:       move.w  a0,(a2)+            ; the last run: start .. x1
+            move.w  2(a3),(a2)+
+            move.w  d2,(a2)+
+            addq.w  #1,V_NRUNS(a5)
+            rts
+
+; ---------------------------------------------------------------------------
+; level: the largest L with TH[L] <= d0.w, a 7-step binary search.
+;   in d0.w = 1/z, a6 = the row + 128. Out d0.w = level. Clobbers d1.
+; ---------------------------------------------------------------------------
+level:      moveq   #0,d1               ; 2L
+            cmp.w   (a6),d0             ; TH[L + 64]
+            blo.s   .1
+            move.w  #128,d1
+.1:         cmp.w   -64(a6,d1.w),d0     ; TH[L + 32]
+            blo.s   .2
+            add.w   #64,d1
+.2:         cmp.w   -96(a6,d1.w),d0     ; + 16
+            blo.s   .3
+            add.w   #32,d1
+.3:         cmp.w   -112(a6,d1.w),d0    ; + 8
+            blo.s   .4
+            add.w   #16,d1
+.4:         cmp.w   -120(a6,d1.w),d0    ; + 4
+            blo.s   .5
+            addq.w  #8,d1
+.5:         cmp.w   -124(a6,d1.w),d0    ; + 2
+            blo.s   .6
+            addq.w  #4,d1
+.6:         cmp.w   -126(a6,d1.w),d0    ; + 1
+            blo.s   .7
+            addq.w  #2,d1
+.7:         move.w  d1,d0
+            lsr.w   #1,d0
+            rts
+
+; ---------------------------------------------------------------------------
+; planes: the line planes from the runs (a4 = this run's buffer). Each level
+; is one word per plane, locked to column 0, so a run is its pattern word
+; masked into its first and last words and moved into the ones between.
+; Clobbers d0-d7, a0-a3, a6.
+; ---------------------------------------------------------------------------
+planes:     lea     O_PLANES(a4),a0
+            move.w  V_PLANES(a5),d0
+            mulu.w  #10,d0              ; 40 bytes a plane = 10 longs
+            subq.w  #1,d0
+            moveq   #0,d1
+.clr:       move.l  d1,(a0)+
+            dbf     d0,.clr
+            lea     O_RUNS(a4),a3
+            move.w  O_NRUNS(a4),d7
+            subq.w  #1,d7
+            bmi.s   .done
+.run:       movem.w (a3)+,d0-d2         ; x0, x1, level
+            move.w  d0,d3
+            and.w   #15,d3
+            moveq   #-1,d4
+            lsr.w   d3,d4               ; first word: $FFFF >> (x0 & 15)
+            move.w  d1,d3
+            and.w   #15,d3
+            moveq   #15,d5
+            sub.w   d3,d5
+            moveq   #-1,d3
+            lsl.w   d5,d3               ; last word: $FFFF << (15 - (x1 & 15))
+            lsr.w   #4,d0               ; w0
+            lsr.w   #4,d1
+            sub.w   d0,d1               ; w1 - w0
+            bne.s   .wide1
+            and.w   d3,d4               ; one word: both masks
+.wide1:     add.w   d0,d0
+            lsl.w   #3,d2               ; level * 8 bytes
+            lea     PAT,a1
+            adda.w  d2,a1
+            lea     O_PLANES(a4),a0
+            adda.w  d0,a0
+            move.w  V_PLANES(a5),d6
+            subq.w  #1,d6
+.pl:        move.w  (a1)+,d2            ; this plane's pattern
+            move.l  a0,a6
+            move.w  d2,d5
+            and.w   d4,d5
+            or.w    d5,(a6)+            ; first (or only) word
+            tst.w   d1
+            beq.s   .np
+            move.w  d1,d0
+            subq.w  #2,d0               ; words between - 1
+            bmi.s   .last
+.mid:       move.w  d2,(a6)+
+            dbf     d0,.mid
+.last:      and.w   d3,d2
+            or.w    d2,(a6)
+.np:        lea     40(a0),a0
+            dbf     d6,.pl
+            dbf     d7,.run
+.done:      rts
 
             cnop    0,2
 rayend:
