@@ -421,3 +421,21 @@ the DDA's start, two 8-bit shifts, and the key / cell bookkeeping. Rays at 16: c
 28.1 / 60.9, open 32.6 / 60.2 -> 31.2 / 57.8. Bit-exact: 1,179 runs, 0 different.
 \* the blitter column moves a few % between sweeps of the same poses (35.1 here, 25.6 in step 1): the worst
 busy frame follows it.
+
+**Step 3, corners instead of bisection: does not pay, parked.** Where two neighbouring rays hit different
+planes, walk both faces to their ends and project the end corners (one divide each) instead of casting
+bisection rays. `tools/checkcorners.ts` (no emulator, 300 random poses per map) against the truth (a ray
+through every column), rays every 16, corridors / open:
+
+| rule | rays a frame | wrong columns a frame (worst) |
+|------|-------------|-------------------------------|
+| bisection (what the asm does) | 26.4 / 31.3 | 0.00 (0) / 0.00 (0) |
+| corners, no rays | 21.3 / 21.6 | 0.52 (13) / 1.10 (17) |
+| corners, a ray either side to check | 24.6 / 27.4 | 0.00 (0) / 0.00 (0) |
+| corners only where both faces end at the same one | 23.9 / 27.7 | 0.14 (3) / 0.16 (2) |
+
+Without rays it misses thin things between the two faces (a pillar, the end of a third wall: up to 36
+columns wrong at rays every 32) and lands a column off where the projection and the integer DDA round
+differently. The safe variant saves 1.8-3.9 rays (1.5-3.2% of a frame) before the walks and projections are
+paid for. Not in the asm; the rule stays in `fixed.ts` behind a flag (off) for the record.
+Also seen: bisection has 0 wrong columns at every spacing on these 600 poses, rays every 32 included.

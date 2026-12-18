@@ -115,8 +115,77 @@ export function invzI(q: QPose, x: number, side: 0 | 1, plane: number, T: Tables
 export interface SpanRec { x0: number; x1: number; side: 0 | 1; step: 1 | -1; plane: number; iz0: number; iz1: number }
 export const SPAN_WORDS = 6;
 
-/** Sparse rays, bisection, span records - the same walk as buildSpans in maze.ts. */
-export function buildSpansI(q: QPose, spacing: number, T: Tables, map: Uint8Array, st: Stats): SpanRec[] {
+/*
+ * Experiment (optimisation step 3, not used by the asm): where two neighbouring rays hit different planes,
+ * the boundary between them is a wall corner: the end of
+ * the left plane's face, or the start of the right plane's face, whichever is in front. Each face is walked
+ * along the map (faceUnbrokenI's rule: a wall cell with open space on the viewer's side) to its end, the two
+ * end corners are projected (one divide each), and:
+ *   same column      -> the corner both faces share
+ *   left one further -> they overlap: one face hides the other; the nearer plane's corner wins
+ *   a gap between    -> something else shows in between: bisect, as before
+ * No rays are cast for it. The column a corner gives is the first whose centre is at or right of it.
+ */
+const NOCOL = null;
+
+/** The first column whose centre is at or right of map point (vx, vy) (8.8), or null: behind the camera, or
+ *  so far to the side that the 68000's divs would overflow. */
+export function vertexColumn(q: QPose, vx: number, vy: number, T: Tables): number | null {
+    const c = T.sin[q.a + ANG / 4], s = T.sin[q.a];
+    const rx = vx - q.px, ry = vy - q.py;                   // 1/256 cells
+    const z = (rx * c + ry * s) >> 14;                      // ahead
+    const xr = (ry * c - rx * s) >> 14;                     // to the right, R = (-sin, cos)
+    if (z <= 0) return NOCOL;
+    const n = 2 * FOCAL * xr + (2 * W / 2 - 1) * z, d = 2 * z;
+    if (Math.abs(Math.trunc(n / d)) > 32767) return NOCOL;
+    return Math.ceil(n / d);                                // ceil(160 + FOCAL xr / z - 0.5)
+}
+
+/** The last cell of h's face from `cell`, going `dir` (+1, -1) while it stays whole (at most 16 cells). */
+export function faceEndI(h: IHit, cell: number, dir: number, map: Uint8Array, st: Stats): number {
+    const w = h.step > 0 ? h.plane : h.plane - 1, v = w - h.step;
+    let c = cell;
+    for (let k = 0; k < 16; k++) {
+        const n = c + dir;
+        st.cells++;
+        const whole = h.side === 0 ? map[cellIndex(w, n)] && !map[cellIndex(v, n)] : map[cellIndex(n, w)] && !map[cellIndex(n, v)];
+        if (!whole) break;
+        c = n;
+    }
+    return c;
+}
+
+/** Along a face, the way its hit moves as the screen goes right: x planes +step in y, y planes -step in x. */
+const rightDir = (h: IHit): number => (h.side === 0 ? h.step : -h.step);
+
+/** The corner where the face ends, going `dir` from cell `end`, as a map point (8.8). */
+const faceVertex = (h: IHit, end: number, dir: number): [number, number] => {
+    const along = (dir > 0 ? end + 1 : end) << 8, at = h.plane << 8;
+    return h.side === 0 ? [at, along] : [along, at];
+};
+
+/** The column where ha's plane (at xa) gives way to hb's (at xb), or null. */
+export function cornerColumn(q: QPose, xa: number, ha: IHit, xb: number, hb: IHit, T: Tables, map: Uint8Array, st: Stats, sharedOnly = false): number | null {
+    const da = rightDir(ha), db = -rightDir(hb);
+    const [ax, ay] = faceVertex(ha, faceEndI(ha, ha.cell, da, map, st), da);
+    const [bx, by] = faceVertex(hb, faceEndI(hb, hb.cell, db, map, st), db);
+    if (sharedOnly && (ax !== bx || ay !== by)) return NOCOL;
+    const ca = vertexColumn(q, ax, ay, T), cb = vertexColumn(q, bx, by, T);
+    if (ca === null || cb === null) return NOCOL;
+    let c = ca;
+    if (ca > cb) {                                           // overlap: compare the planes where both are
+        const m = Math.max(cb, xa + 1);
+        if (m >= ca || m > xb) return NOCOL;
+        c = invzI(q, m, ha.side, ha.plane, T) > invzI(q, m, hb.side, hb.plane, T) ? ca : cb;
+    } else if (ca < cb) return NOCOL;                       // a gap
+    return c > xa && c <= xb ? c : NOCOL;
+}
+
+/** Sparse rays, bisection between neighbours, span records: the same walk as buildSpans in maze.ts, and
+ *  what the asm does. The corner rule is an experiment (optimisation step 3, fxtests/README.md), off by default:
+ *  true = corners without rays, 'verified' = each corner checked by a ray either side, 'shared' = only corners
+ *  both faces end at. fxtests/tools/checkcorners.ts compares them. */
+export function buildSpansI(q: QPose, spacing: number, T: Tables, map: Uint8Array, st: Stats, corners: boolean | 'verified' | 'shared' = false, cst?: { corners: number }): SpanRec[] {
     const hit: (IHit | undefined)[] = new Array(W);
     const castAt = (x: number): IHit => (hit[x] = castI(q, x, T, map, st));
     const xs: number[] = [];
@@ -128,6 +197,24 @@ export function buildSpansI(q: QPose, spacing: number, T: Tables, map: Uint8Arra
         const ha = hit[xa]!, hb = hit[xb]!;
         if (ha.key === hb.key && faceUnbrokenI(ha, hb.cell, map, st)) return;
         if (xb - xa === 1) { starts.push(xb); return; }
+        if (corners && ha.key !== hb.key) {
+            const c = cornerColumn(q, xa, ha, xb, hb, T, map, st, corners === 'shared');
+            if (cst) cst.corners++;
+            if (c !== null && corners === 'verified') {
+                // check it with a ray each side, then refine as usual: right, that is nothing more to do
+                if (c - 1 > xa) castAt(c - 1);
+                if (c < xb) castAt(c);
+                if (c - 1 > xa) refine(xa, c - 1);
+                refine(c - 1, c);
+                if (c < xb) refine(c, xb);
+                return;
+            }
+            if (c !== null) {
+                hit[c] = hb;                                // from c on: hb's plane, no ray needed
+                starts.push(c);
+                return;
+            }
+        }
         const xm = (xa + xb) >> 1;
         castAt(xm);
         refine(xa, xm);
