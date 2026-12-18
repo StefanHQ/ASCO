@@ -1,12 +1,12 @@
 """
 Maze roll (test 12): headless Verify, plus pictures at 1:1 at a few rolls.
-  python3 -I fxtests/tools/run12.py [outdir] [shots]
+  python3 -I fxtests/tools/run12.py [outdir] [shots] [asm]
 Needs: npm run emu, public/host.adf, npm run dev (port 5173), playwright and google-chrome.
 """
 import sys, time, struct, zlib, os
 from playwright.sync_api import sync_playwright
 
-args = [a for a in sys.argv[1:] if a != 'shots']      # shots: only the pictures
+args = [a for a in sys.argv[1:] if a not in ('shots', 'asm')]     # shots: only the pictures; asm: CPU asm
 out = args[0] if args else '/tmp/roll12'
 os.makedirs(out, exist_ok=True)
 
@@ -30,6 +30,9 @@ with sync_playwright() as p:
     pg.goto('http://127.0.0.1:5173/12-maze-roll.html')
     wait(pg, "document.getElementById('log').textContent.startsWith('running')", 120)
     time.sleep(1)
+    if 'asm' in sys.argv:
+        pg.evaluate("window.mazeRoll.setCpu('asm')")
+        time.sleep(2)
     for m in (0, 1) if 'shots' not in sys.argv else ():
         pg.evaluate('window.mazeRoll.setMap(%d)' % m)
         pg.evaluate('window.mazeRoll.startVerify()')

@@ -21,8 +21,11 @@
 <header>
   <b>Maze roll</b>
   <label title="Roll around the view axis, -24 to 24 degrees. The drawing moves the roof and floor edges; the copper shears each line by whole pixels (the 400 px buffer allows 40 px each way)">roll <input id="roll" type="range" min="-24" max="24" step="1" value="0"></label>
-  <select id="floor" title="Floor and ceiling colour. flat: one colour. bands: test 10's gradient, one colour per line - it stays level while the horizon tilts">
+  <select id="floor" title="Floor and ceiling colour. flat: one colour. bands (god mode only): test 10's gradient, one colour per line - it stays level while the horizon tilts">
     <option value="flat" selected>floor: flat</option><option value="bands">floor: bands</option>
+  </select>
+  <select id="cpu" title="Who does the frame. god: JS, in floats. asm: the 68000 in roll mode (fxtests/asm/mazeray.s), checked every frame against the integer twin; its CPU cost per part is measured">
+    <option value="god" selected>CPU: god</option><option value="asm">CPU: asm</option>
   </select>
   <select id="rays" title="Distance between the sparse rays, in buffer columns. Where neighbours differ the exact column is found by bisection">
     <option value="8">rays 8</option><option value="16">rays 16</option><option value="32" selected>rays 32</option>

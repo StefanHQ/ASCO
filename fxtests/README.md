@@ -579,3 +579,44 @@ one colour.
 - `tools/checkroll.ts`: model vs per-column truth and screen vs 3D truth, no emulator (`tune`: search the
   line shifts). `npx esbuild fxtests/tools/checkroll.ts --bundle --platform=node --format=esm --outfile=/tmp/checkroll.mjs && node /tmp/checkroll.mjs`
 - `tools/run12.py`: headless Verify on both maps, pictures at 1:1 (`shots`: pictures only).
+
+### Test 12 in asm (roll mode, mazeray.s v7)
+
+**Headline (CPU asm, rays every 32, rolls -24..24 x 12 fixed poses, % of a frame, avg / worst):**
+
+| map | CPU, roll held | fps (lowest) | copper list rebuild, when the roll changes |
+|---|---|---|---|
+| corridors | **80.7 / 138.7** | 37.9 (26.7) | +69 / +100 |
+| open | **67.9 / 126.1** | 38.8 (27.1) | - |
+
+Roll 0 in the same run: corridors 72.0 / 101.0, open 62.5 / 89.5. Every run checked: 4448 of 4448 the same
+as the integer twin (spans, runs, line planes, blit list, copper list); blitter vs model 0 px, picture vs
+model 0 px.
+
+**Where it goes (corridors, roll held):** rays 49.8, mask list 20.8, shade 4.8, line planes 5.0, waiting for
+blits 0.4. The blitter's work is ~2.5x test 10's (full height, 400 wide) and runs alongside: the CPU, whose
+code and data are in chip RAM, waits for the bus much more. Then 25% more columns, and two outlines.
+
+**Test 10 on v7:** output unchanged (0 different), CPU +0.6 to +1.0% of a frame on average (`tools/asm10.py`
+against the v6 control): the layout switch and stride / width / u table read from variables.
+
+**How:** `CTL RMODE = 1` switches the layout (400 columns, 52-byte rows, 180-row mask); `CTL ROLL` is the
+roll (-68..68 of 1024). Per frame, once: the right vector times cos roll (the rays' x zoom), K cos, cos sin,
+tan (`rollset`). Per span end: roof and floor rows, 2 multiplies (`edgerows`). Both outlines go through the
+same `outline` routine into one plane. The copper list is written per buffer when its roll changed
+(`rollcop`, one add a line). Twin: `tests/maze-roll/fixed-roll.ts`. `tools/run12.py asm`: the Verify in asm.
+
+### Erase by redraw instead of the mask clear (measured, parked)
+
+**Headline: no CPU gain.** Blitter **-7% of a frame on average** (god mode: corridors 56.2 -> 49.5, open
+56.4 -> 49.1), worst frames unchanged (63-65%). CPU in asm, roll held: corridors 80.7 / 138.7 -> 79.6 /
+123.6, open 67.9 / 126.1 -> 69.9 / 129.2; fps unchanged (~37-38).
+
+**What:** the lines go into a separate edge plane, kept clean by drawing last frame's lines again (XOR); one
+fill reads the edges and writes every word of the mask, so there is no clear.
+
+**Why it didn't pay:** the clear is one channel and cheap; drawing every line twice doubles the line work,
+and long vertical lines dominate the worst frames. Copying last frame's line groups into the list costs the
+CPU about what the rays gained from the lighter bus.
+
+**Code:** branch `exp/maze-roll-erase` (asm, twin, page; all checks exact: 3490 of 3490 runs, 0 px).
