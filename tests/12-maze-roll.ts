@@ -22,8 +22,8 @@ import { makeTables, mapBytes, quantise, poseOf, makeThresholds, patternData, sh
 import { RAY, RC, OUT, CTL_BYTES, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
 import {
     rollOf, buildSpansRoll, edgesRoll, maskBlitsRoll, modelMaskRoll, truthRoll, truthMaskRoll, diffRoll, readMaskRoll,
-    screenTruth, onScreen, offsOf, fetchOf, BW, BH, SHOW, PAD, STRIDE, FETCH, GW, MAX_DEG,
-    type Roll, type REdges, type Grid,
+    screenTruth, onScreen, offsOf, fetchOf, rowsOf, BW, BH, SHOW, PAD, STRIDE, FETCH, GW, MAX_DEG,
+    type Roll, type REdges, type Grid, type Scale,
 } from './maze-roll/roll';
 import {
     makeU4, rollK, rollSteps, buildSpansRollI, linePlanesRollI, maskListRollI, copperRollI, edgesRollI, withPts, offI,
@@ -46,7 +46,7 @@ const V_SHOWN = 164;                                        // mazeray.s private
 const SH: Shade = { period: 8, clean: false, planes: 2 };
 type Floor = 'flat' | 'bands';
 type Cpu = 'god' | 'asm';
-const ui = { spacing: 32, roll: 0, floor: 'flat' as Floor, cpu: 'god' as Cpu };
+const ui = { spacing: 32, roll: 0, floor: 'flat' as Floor, cpu: 'god' as Cpu, scale: 1 as Scale };
 const S = { frame: 0, draw: 0, done: 1 };
 let pose: Pose = startPose();
 const keys = new Set<string>();
@@ -62,6 +62,7 @@ const colIdx = (y: number): number => ui.floor === 'bands' && ui.cpu === 'god' ?
 interface Parts12 { rays: number; shade: number; planes: number; mask: number; copper: number; drain: number; busy: number }
 interface Frame {
     pose: Pose; roll: Roll; nspans: number; runs: Run[]; edges: REdges; stats: Stats; draw: number; spacing: number;
+    scale: Scale;               // mask rows: 1 = 180, 2 = 90 (each shown on two lines)
     cop: number;                // copper instructions of its list
     offs: ArrayLike<number>;    // the shear of every line
     cpu: Parts12 | null;        // asm: CPU per part, % of a frame
@@ -70,7 +71,7 @@ interface Frame {
 let last: Frame | null = null;
 
 /** God mode's copper list of one buffer (the asm writes its own: rollcop, twin copperRollI). */
-function copperList(b: number, r: Roll): number[] {
+function copperList(b: number, r: Roll, scale: Scale): number[] {
     const c = new Amigo.Copper();
     const offs = offsOf(r), f0 = fetchOf(offs[0]);
     c.move32(REG.BPL1PTH, linePlane(b, 0) + 2 * f0.wp);
@@ -79,7 +80,7 @@ function copperList(b: number, r: Roll): number[] {
     const con1 = (d: number): number => d | (d << 4);
     const mods = (y: number): [number, number] => {
         const a = fetchOf(offs[y]).wp, n = y + 1 < BH ? fetchOf(offs[y + 1]).wp : a;
-        return [2 * (n - a) - FETCH, STRIDE - FETCH + 2 * (n - a)];
+        return [2 * (n - a) - FETCH, (scale === 2 && !(y & 1) ? 0 : STRIDE) - FETCH + 2 * (n - a)];   // half: odd lines go on
     };
     let [m1, m2] = mods(0), d = f0.d, col = pal[colIdx(0)];
     c.move(REG.BPL1MOD, m1).move(REG.BPL2MOD, m2).move(REG.BPLCON1, con1(d)).move(PF2, col);
@@ -110,19 +111,19 @@ function linePlanes(runs: Run[]): Uint8Array[] {
 }
 
 function renderGod(E: VAmigaHook, p: Pose, spacing: number): Frame {
-    const stats = newStats(), roll = rollOf(ui.roll), cam = camOf(p);
+    const stats = newStats(), roll = rollOf(ui.roll), cam = camOf(p), scale = ui.scale;
     const spans = buildSpansRoll(cam, spacing, stats, roll);
     const runs = shadeRuns(cam, spans, SH);
-    const edges = edgesRoll(spans);
+    const edges = edgesRoll(spans, undefined, scale);
     linePlanes(runs).forEach((bytes, i) => E.writeBytes(linePlane(S.draw, i), bytes));
-    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlitsRoll(edges, maskPlane(S.draw))));
+    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlitsRoll(edges, maskPlane(S.draw), scale)));
     Amigo.setCpuBlits(E, true, CPU_LIST);
-    const cop = copperList(S.draw, roll);
+    const cop = copperList(S.draw, roll, scale);
     E.writeWords(COP[S.draw], cop);
     E.pokeReg(REG.COP1LCH, COP[S.done] >>> 16);             // show what the previous frame drew
     E.pokeReg(REG.COP1LCL, COP[S.done] & 0xFFFF);
     E.pokeReg(REG.COPJMP1, 0);
-    const f: Frame = { pose: p, roll, nspans: spans.length, runs, edges, stats, draw: S.draw, spacing, cop: cop.length / 2, offs: offsOf(roll), cpu: null, same: true };
+    const f: Frame = { pose: p, roll, nspans: spans.length, runs, edges, stats, draw: S.draw, spacing, scale, cop: cop.length / 2, offs: offsOf(roll), cpu: null, same: true };
     [S.draw, S.done] = [S.done, S.draw];
     return f;
 }
@@ -199,6 +200,7 @@ function asmPose(E: VAmigaHook, p: Pose, spacing: number): void {
     E.write16(RAY.CTL + RC.ANG, q.a);
     E.write16(RAY.CTL + RC.SPACING, spacing);
     E.write16(RAY.CTL + RC.ROLL, rollSteps(ui.roll) & 0xFFFF);
+    E.write16(RAY.CTL + RC.SCALE, ui.scale);
 }
 
 /** The stage's last finished run, if new, checked word for word against the twin on the inputs it echoes. */
@@ -212,6 +214,7 @@ function asmRead(E: VAmigaHook): Frame | null {
     const o = be16(c, ctl + RC.READY) ? RAY.OUT1 : RAY.OUT0;
     const q: QPose = { px: be16(c, o + OUT.EPX), py: be16(c, o + OUT.EPY), a: be16(c, o + OUT.EANG) };
     const spacing = be16(c, o + OUT.ESPACING), ra = s16(be16(c, o + OUT.EROLL)), draw = be16(c, o + OUT.EDRAW);
+    const scale: Scale = be16(c, o + OUT.ESCALE) === 2 ? 2 : 1;
     const n = be16(c, o + OUT.COUNT), words = [n];
     for (let i = 0; i < n * SPAN_WORDS; i++) words.push(be16(c, o + OUT.SPANS + 2 * i));
     const nr = be16(c, o + OUT.NRUNS), runWords = [nr];
@@ -254,15 +257,15 @@ function asmRead(E: VAmigaHook): Frame | null {
     chk('runs', runWords, packRuns(truns));
     chk('line planes', [...c.slice(linePlane(draw, 0), linePlane(draw, 0) + STRIDE), ...c.slice(linePlane(draw, 1), linePlane(draw, 1) + STRIDE)],
         [...planes.slice(0, STRIDE), ...planes.slice(LINE_STRIDE, LINE_STRIDE + STRIDE)]);
-    chk('blit list', list, maskListRollI(spans, Kr, maskPlane(draw)));
-    chk('copper list', cop, copperRollI(linePlane(draw, 0), maskPlane(draw), Kr));
+    chk('blit list', list, maskListRollI(spans, Kr, maskPlane(draw), scale));
+    chk('copper list', cop, copperRollI(linePlane(draw, 0), maskPlane(draw), Kr, scale));
     if (asm.quiet > 0) asm.quiet--;
     else {
         asm.checked++;
         if (why) { asm.bad++; if (asm.badList.length < 8) asm.badList.push('run ' + frame + ' (roll ' + ra + '): ' + why); }
     }
     return {
-        pose: poseOf(q), roll: rollOf(ra / 1024 * 360), nspans: n, runs, edges: withPts(edgesRollI(spans, Kr)), stats, draw, spacing,
+        pose: poseOf(q), roll: rollOf(ra / 1024 * 360), nspans: n, runs, edges: withPts(edgesRollI(spans, Kr, scale)), stats, draw, spacing, scale,
         cop: cop.length / 2, offs: Int16Array.from({ length: BH }, (_, y) => offI(y, Kr)), cpu: parts, same: !why,
     };
 }
@@ -332,8 +335,8 @@ function expected(f: Frame, mask: Grid): Uint8Array {
     for (const r of f.runs) for (let x = r.x0; x <= r.x1; x++) wall[x] = colourAt(r.level, x, SH);
     const out = new Uint8Array(SHOW * BH);
     for (let y = 0; y < BH; y++) {
-        const o = f.offs[y], fc = colIdx(y);
-        for (let x = 0; x < SHOW; x++) out[y * SHOW + x] = mask[y * GW + x + o + PAD] ? fc : wall[x + o];
+        const o = f.offs[y], fc = colIdx(y), row = Math.floor(y / f.scale);
+        for (let x = 0; x < SHOW; x++) out[y * SHOW + x] = mask[row * GW + x + o + PAD] ? fc : wall[x + o];
     }
     return out;
 }
@@ -359,16 +362,16 @@ function settled(E: VAmigaHook, c: { pose: Pose; roll: number }): boolean {
 }
 
 function measure(E: VAmigaHook, st: Status, f: Frame, pic: () => Uint8Array): Row {
-    const cam = camOf(f.pose);
-    const { mask, clashes } = modelMaskRoll(f.edges);
+    const cam = camOf(f.pose), rows = rowsOf(f.scale);
+    const { mask, clashes } = modelMaskRoll(f.edges, rows);
     // asm: the buffer on show (the pose has been held, so every buffer holds the same frame by now)
     const shown = ui.cpu === 'asm' ? Math.max(0, be16(E.chip(), RAY.CTL + V_SHOWN) - 1) : f.draw;
-    const hw = readMaskRoll(E.chip(), maskPlane(shown));
-    const scr = screenTruth(cam, f.roll), seen = onScreen(mask, f.offs);
+    const hw = readMaskRoll(E.chip(), maskPlane(shown), rows);
+    const scr = screenTruth(cam, f.roll), seen = onScreen(mask, f.offs, f.scale);
     return {
         roll: Math.round(f.roll.deg), cost: pcl(lineCost(st)), late: late(st), cop: f.cop, spans: f.nspans, edges: f.edges.plans.length,
-        hwPx: diffRoll(hw, mask), picPx: countDiff(pic(), expected(f, mask)),
-        truthPx: diffRoll(mask, truthMaskRoll(truthRoll(cam, f.roll))), screenPx: countDiff(seen, scr), clashes, odd: classOdd,
+        hwPx: diffRoll(hw, mask, undefined, rows), picPx: countDiff(pic(), expected(f, mask)),
+        truthPx: diffRoll(mask, truthMaskRoll(truthRoll(cam, f.roll, f.scale), rows), undefined, rows), screenPx: countDiff(seen, scr), clashes, odd: classOdd,
         cpu: f.cpu, fps: ui.cpu === 'asm' ? asmFps() : 50,
     };
 }
@@ -389,7 +392,8 @@ function finishVerify(t: VerifyTask): void {
     const cpuAvg = (k: keyof Parts12, q = cpu): number => q.reduce((a, x) => a + x.cpu![k], 0) / (q.length || 1);
     const cpuMax = (k: keyof Parts12, q = cpu): number => Math.max(0, ...q.map((x) => x.cpu![k]));
     const out = [
-        'Verify: rolls ' + VERIFY_ROLLS.join(' ') + ' x 12 fixed poses = ' + r.length + ' cases, rays every ' + ui.spacing + ', CPU ' + ui.cpu +
+        'Verify: rolls ' + VERIFY_ROLLS.join(' ') + ' x 12 fixed poses = ' + r.length + ' cases, rays every ' + ui.spacing + ', mask ' +
+            (ui.scale === 2 ? 'half' : 'full') + ' height, CPU ' + ui.cpu +
             (ui.cpu === 'god' ? ', floor ' + ui.floor : ''),
         '',
         'cost, % of the 313-line frame, avg / worst',
@@ -405,7 +409,7 @@ function finishVerify(t: VerifyTask): void {
             ' on top (' + moved.length + ' cases)');
         out.push('  blitter: runs alongside the CPU (fed between rays), not timed separately here');
     } else {
-        out.push('  blitter (clear, ' + avg('edges').toFixed(0) + ' edge lines, full-height fill): ' + avg('cost').toFixed(1) + ' / ' + max('cost').toFixed(1) +
+        out.push('  blitter (clear, ' + avg('edges').toFixed(0) + ' edge lines, fill): ' + avg('cost').toFixed(1) + ' / ' + max('cost').toFixed(1) +
             (r.some((x) => x.late) ? ' (some late)' : ''));
         out.push('  CPU (rays, shade, planes, mask list): god mode, JS - not measured here');
     }
@@ -422,7 +426,7 @@ function finishVerify(t: VerifyTask): void {
     out.push('', 'checks (px that differ)',
         '  blitter vs software model: ' + sum('hwPx') + ' (all cases)',
         '  picture vs model (copper shear, colours): ' + sum('picPx') + ' (all cases)' + (sum('odd') ? ', odd colours ' + sum('odd') : ''),
-        '  model vs per-column truth: ' + avg('truthPx').toFixed(1) + ' / ' + max('truthPx') + ' a frame (of ' + BW * BH + ')',
+        '  model vs per-column truth: ' + avg('truthPx').toFixed(1) + ' / ' + max('truthPx') + ' a frame (of ' + BW * rowsOf(ui.scale) + ')',
         '  on screen vs 3D truth: ' + avg('screenPx').toFixed(1) + ' / ' + max('screenPx') + ' a frame (of ' + SHOW * BH + ', ' +
             (avg('screenPx') / (SHOW * BH) * 100).toFixed(2) + '%)',
         '  pixels toggled twice: ' + sum('clashes'));
@@ -468,7 +472,7 @@ function showStatus(f: Frame): void {
           ' planes ' + av('planes') + ' mask ' + av('mask') + ' copper ' + av('copper') + ' wait ' + av('drain') + ' | ' + asmFps().toFixed(1) + ' fps | asm=twin ' +
           (asm.checked - asm.bad) + '/' + asm.checked
         : 'CPU (god) | blitter ' + pcl(avg).toFixed(1) + '% (max ' + pcl(mx).toFixed(1) + '%)';
-    $('status').textContent = 'roll ' + Math.round(f.roll.deg) + ' deg | ' + cpu + ' | copper ' + f.cop + ' instr | rays ' + f.stats.rays + ' spans ' + f.nspans +
+    $('status').textContent = 'roll ' + Math.round(f.roll.deg) + ' deg, mask ' + (f.scale === 2 ? 'half' : 'full') + ' | ' + cpu + ' | copper ' + f.cop + ' instr | rays ' + f.stats.rays + ' spans ' + f.nspans +
         ' edges ' + f.edges.plans.length + (ui.cpu === 'god' ? ' | late ' + lateFrames : '');
 }
 
@@ -490,6 +494,7 @@ $<HTMLSelectElement>('rays').onchange = (e) => { ui.spacing = Number((e.target a
 $<HTMLSelectElement>('map').onchange = (e) => newMap(Number((e.target as HTMLSelectElement).value));
 $<HTMLSelectElement>('floor').onchange = (e) => { ui.floor = (e.target as HTMLSelectElement).value as Floor; };
 $<HTMLSelectElement>('cpu').onchange = (e) => { ui.cpu = (e.target as HTMLSelectElement).value as Cpu; };
+$<HTMLSelectElement>('mheight').onchange = (e) => { ui.scale = Number((e.target as HTMLSelectElement).value) as Scale; };
 $<HTMLInputElement>('roll').oninput = (e) => { setRoll(Number((e.target as HTMLInputElement).value)); };
 $('verify').onclick = () => startVerify();
 
@@ -528,6 +533,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
         (window as unknown as Record<string, unknown>).mazeRoll = {
             startVerify, setRoll, out: () => $('out').textContent, busy: () => task !== null, setMap: newMap,
             setFloor: (f: Floor) => { ui.floor = f; }, setSpacing: (s: number) => { ui.spacing = s; }, setCpu: (c: Cpu) => { ui.cpu = c; },
+            setScale: (v: Scale) => { ui.scale = v; },
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; }, pose: () => pose,
             asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, badList: [...asm.badList], parts: [...asm.parts], fps: asmFps() }),
             rgba: () => { const g = grab(); return Array.from(new Uint8Array(g.buffer, g.byteOffset, g.byteLength)); },

@@ -236,6 +236,8 @@ V_RMODE     equ     302         ; this run's layout
 V_ROLL      equ     304         ; this run's roll
 V_CR0       equ     306         ; roll + 256 each buffer's copper list was built for (0 = none)
 V_NONE      equ     312         ; outline: the row of a column with nothing open (0 roof, rows floor)
+V_ERND      equ     314         ; .l roll: 90 << 20 plus the rounding for the rows (half height: a row is 2 lines)
+V_ESH       equ     318         ; roll: the rows' shift after the swap: 4 (full height) or 5 (half)
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
 VERSION     equ     7
@@ -337,8 +339,7 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  C_PARTS(a5),V_PARTS(a5)
             move.w  C_RMODE(a5),V_RMODE(a5)
             beq.s   .lay10
-            move.w  #1,V_SCALE(a5)      ; roll: full-height mask, every row, the whole list
-            clr.w   V_BAND(a5)
+            clr.w   V_BAND(a5)          ; roll: every row, the whole list (SCALE 2: half height)
             clr.w   V_PARTS(a5)
             move.w  #RSTRIDE,V_STRIDE(a5)
             move.w  #RW,V_W(a5)
@@ -1315,7 +1316,14 @@ outline:    move.l  V_WBUF(a5),a4
 ; rollrows: roll mode: the roof and floor rows of every span end into CEIL
 ; and FLR; rows = 180. Twin: edgeRowsI.
 rollrows:   move.w  #RROWS,V_ROWS(a5)
-            lea     CEIL,a0
+            move.l  #RROWS/2*1048576+524288,V_ERND(a5)
+            move.w  #4,V_ESH(a5)
+            cmp.w   #2,V_SCALE(a5)
+            bne.s   .f
+            move.w  #RROWS/2,V_ROWS(a5) ; half height: 90 rows, each shown on two lines
+            move.l  #RROWS/2*1048576+1048576,V_ERND(a5)
+            move.w  #5,V_ESH(a5)
+.f:         lea     CEIL,a0
             lea     FLR,a6
             lea     O_SPANS(a4),a3
             move.w  O_COUNT(a4),d7
@@ -1334,21 +1342,23 @@ rollrows:   move.w  #RROWS,V_ROWS(a5)
 
 ; edgerows: d0.w = column, d1.w = 1/z (4.12): the roof row to (a0)+, the
 ; floor row to (a6)+: (90 << 20 + 2^19 + hs -+ hz) >> 20, hs = cs X2 << 5
-; (X2 = 2x + 1 - 400), hz = KC8 1/z. Clobbers d0-d2.
+; (X2 = 2x + 1 - 400), hz = KC8 1/z; half height (... + 2^20 ...) >> 21.
+; Clobbers d0-d3.
 edgerows:   add.w   d0,d0
             sub.w   #RW-1,d0
             muls.w  V_CS(a5),d0
             asl.l   #5,d0
-            add.l   #RROWS/2*1048576+524288,d0
+            add.l   V_ERND(a5),d0
             mulu.w  V_KC8(a5),d1
+            move.w  V_ESH(a5),d3
             move.l  d0,d2
             sub.l   d1,d2
-            swap    d2                  ; >> 16 (floor), then >> 4
-            asr.w   #4,d2
+            swap    d2                  ; >> 16 (floor), then >> 4 (or 5)
+            asr.w   d3,d2
             move.w  d2,(a0)+
             add.l   d1,d0
             swap    d0
-            asr.w   #4,d0
+            asr.w   d3,d0
             move.w  d0,(a6)+
             rts
 
@@ -1397,35 +1407,86 @@ rollset:    move.w  C_ROLL(a5),d0
             rts
 
 ; rollcop: roll mode: the copper list of the buffer drawn, only when its roll
-; changed. Plane pointers for line 0, then per line only what changes: the
-; delay (BPLCON1, both playfields) and the modulos on the lines where the next
-; line starts a word earlier or later. Per line: off = 40 + (tq Y2 + 2^14)
-; >> 15 (Y2 = 2y - 179, one add a line), fetched from word ceil(off / 16) one
-; word early and delayed 16 wp - off pixels. Twin: copperRollI.
+; (or the mask height) changed. Plane pointers for line 0, then per line only
+; what changes: the delay (BPLCON1, both playfields), the line planes' modulo
+; on the lines where the next line starts a word earlier or later, and the
+; mask's modulo (half height: it alternates, repeating each row once).
+; The shear: off(y) = 40 + floor(acc / 32768), acc = tq (2y - 179) + 2^14.
+; It is stepped, not worked out: acc = q 32768 + rem, a line adds 2 tq to rem
+; and, when that crosses 32768 (or 0), steps off by one: the delay by one,
+; and the fetch word when the delay wraps. Twin: copperRollI.
+STEP        macro                       ; d5 rem, d6 2 tq: d2 wp, d3 delay of the next line
+            add.l   d6,d5
+            btst    #15,d5              ; >= 32768, or < 0: off moves
+            beq.s   .s\@
+            tst.l   d6
+            bmi.s   .n\@
+            sub.l   #32768,d5           ; off + 1: one pixel less delay
+            subq.w  #1,d3
+            bpl.s   .s\@
+            moveq   #15,d3              ; ... from the next word
+            addq.w  #1,d2
+            bra.s   .s\@
+.n\@:       add.l   #32768,d5           ; off - 1
+            addq.w  #1,d3
+            cmp.w   #16,d3
+            blo.s   .s\@
+            moveq   #0,d3
+            subq.w  #1,d2
+.s\@:
+            endm
+
+; the next shift change: Q or Q + 1 lines on (Bresenham on the gaps: r counts
+; up by s a line, 32768 = Q s + R). \1 = the register holding its line.
+NEXTEV      macro
+            move.w  d1,d0
+            cmp.w   a3,d5
+            bhs.s   .q\@
+            addq.w  #1,d0
+            add.w   d6,d5
+.q\@:       sub.w   a3,d5
+            add.w   d0,\1
+            endm
+
 rollcop:    move.w  V_DRAW(a5),d0
             add.w   d0,d0
             move.w  V_ROLL(a5),d1
             add.w   #256,d1
-            lea     V_CR0(a5),a0        ; (an index displacement only reaches 127)
+            cmp.w   #2,V_SCALE(a5)
+            bne.s   .k
+            add.w   #1024,d1            ; half height: another list
+.k:         lea     V_CR0(a5),a0        ; (an index displacement only reaches 127)
             cmp.w   0(a0,d0.w),d1
             beq     .out
             move.w  d1,0(a0,d0.w)
             add.w   d0,d0
             move.l  C_COP0(a5,d0.w),a0
-            move.w  V_TQ(a5),d5
+            move.l  a6,-(sp)
+            move.w  V_TQ(a5),d5         ; line 0: acc = tq (1 - 180) + 2^14
             muls.w  #1-RROWS,d5
-            add.l   #16384,d5           ; line 0: tq (1 - 180) + 2^14
+            add.l   #16384,d5
+            move.l  d5,d3
+            add.l   d3,d3
+            swap    d3                  ; q = floor(acc / 32768)
+            add.w   #40,d3              ; off(0)
+            and.l   #$7FFF,d5           ; rem
+            move.w  d5,a6               ; (kept: the full-height pass starts from line 0)
+            moveq   #15,d2
+            add.w   d3,d2
+            lsr.w   #4,d2               ; wp = ceil(off / 16)
+            move.w  d2,d0
+            lsl.w   #4,d0
+            sub.w   d3,d0
+            move.w  d0,d3               ; delay = 16 wp - off
             move.w  V_TQ(a5),d6
             ext.l   d6
             add.l   d6,d6               ; a line: 2 tq
-            bsr     .part
-            move.w  d2,a1               ; wp, delay of line 0
-            move.w  d3,d4
-            add.l   d6,d5
-            bsr     .part               ; d2, d3: line 1
-            moveq   #0,d0
+            move.w  d2,a1               ; line 0
+            move.w  d3,a4
+            STEP                        ; d2, d3: line 1
+            moveq   #0,d0               ; the plane pointers for line 0
             move.w  a1,d0
-            add.l   d0,d0               ; 2 wp
+            add.l   d0,d0
             move.w  #$0E0,d7
             move.l  V_LINEP(a5),d1
             add.l   d0,d1
@@ -1440,60 +1501,174 @@ rollcop:    move.w  V_DRAW(a5),d0
             move.w  d2,d1
             sub.w   a1,d1               ; delta of line 0
             move.w  d1,a3
-            move.w  d1,d0
-            bsr     .mods
+            add.w   d1,d1
+            sub.w   #RFETCH,d1
+            move.w  #$108,(a0)+
+            move.w  d1,(a0)+            ; 2 delta - 42
+            cmp.w   #2,V_SCALE(a5)
+            beq.s   .h0
+            add.w   #RSTRIDE,d1         ; the mask: on to row 1 (half height: row 0 again)
+.h0:        move.w  #$10A,(a0)+
+            move.w  d1,(a0)+
+            move.w  d1,a2
             move.w  #$102,(a0)+
-            move.w  d4,d0
-            bsr     .con1
-            moveq   #1,d7               ; lines 1 .. 179 (d2, d3 = this line)
-.ln:        move.w  d2,a1
-            move.w  d3,a4
-            cmp.w   #RROWS-1,d7
-            beq.s   .lastl
-            add.l   d6,d5
-            bsr     .part               ; d2, d3: the next line
-            bra.s   .dl
-.lastl:     move.w  a1,d2               ; after the last line: no step
-.dl:        move.w  d2,d1
-            sub.w   a1,d1               ; delta
             move.w  a4,d0
-            cmp.w   d4,d0
-            bne.s   .ch
-            cmp.w   a3,d1
-            beq.s   .nx
-.ch:        move.w  d7,d0               ; WAIT for the line
-            add.w   #FIRSTLINE,d0
+            move.w  d0,(a0)
+            lsl.w   #4,d0
+            or.w    d0,(a0)+
+            move.w  a4,d4
+            moveq   #1,d7               ; lines 1 .. 179
+            cmp.w   #2,V_SCALE(a5)
+            beq     .half
+            ; full height: only the lines where the shift moves. They come every Q or
+            ; Q + 1 lines (32768 = Q s + R, s = |2 tq|), so they are stepped from one to
+            ; the next (Bresenham on the gaps), with one divide for the first.
+            move.w  a4,d3               ; the delay of line 0
+            bsr     .evinit
+            move.w  d0,d7               ; the first shift change
+.ev:        cmp.w   #RROWS-1,d7
+            bhi     .end
+            moveq   #0,d2               ; the shift moves at line y: the delay by one,
+            tst.w   d4                  ; and the fetch word when it wraps
+            bmi.s   .dn
+            subq.w  #1,d3
+            bpl.s   .dd
+            moveq   #15,d3
+            moveq   #1,d2
+            bra.s   .dd
+.dn:        addq.w  #1,d3
+            cmp.w   #16,d3
+            blo.s   .dd
+            moveq   #0,d3
+            moveq   #-1,d2
+.dd:        tst.w   d2
+            beq.s   .nw
+            cmp.w   #1,d7
+            beq.s   .nw                 ; (line 0's modulos are in the head)
+            move.w  d7,d0               ; the line before: its next line starts a word on
+            subq.w  #1,d0
+            bsr     .wait
+            move.w  #$108,(a0)+
+            move.w  d2,d0
+            add.w   d0,d0
+            sub.w   #RFETCH,d0
+            move.w  d0,(a0)+
+            move.w  #$10A,(a0)+
+            add.w   #RSTRIDE,d0
+            move.w  d0,(a0)+
+.nw:        move.w  d7,d0               ; the line itself: the delay
+            bsr     .wait
+            move.w  #$102,(a0)+
+            move.w  d3,d0
+            move.w  d0,(a0)
+            lsl.w   #4,d0
+            or.w    d0,(a0)+
+            tst.w   d2
+            beq.s   .ng
+            move.l  #$0108FFD6,(a0)+    ; and the modulos back: -42, 10
+            move.l  #$010A000A,(a0)+
+.ng:        NEXTEV  d7
+            bra     .ev
+            ; half height: every line has its WAIT and the mask's modulo (each row
+            ; shown twice); the delay and the line planes' modulo at the shift changes
+.half:      move.w  a3,d2               ; the head's delta and delay (line 0)
+            move.w  a4,d3
+            bsr     .evinit
+            move.w  d0,a4               ; the next shift change
+.hl:        move.w  d7,d0
+            bsr     .wait
+            cmp.w   a4,d7
+            bne.s   .hn
+            tst.w   d4                  ; the shift moves: the delay
+            bmi.s   .hd
+            subq.w  #1,d3
+            bpl.s   .hc
+            moveq   #15,d3
+            bra.s   .hc
+.hd:        addq.w  #1,d3
+            cmp.w   #16,d3
+            blo.s   .hc
+            moveq   #0,d3
+.hc:        move.w  #$102,(a0)+
+            move.w  d3,d0
+            move.w  d0,(a0)
+            lsl.w   #4,d0
+            or.w    d0,(a0)+
+            NEXTEV  a4
+.hn:        moveq   #0,d0               ; delta: does the next line start a word on?
+            cmp.w   #RROWS-1,d7
+            beq.s   .hz                 ; (not after the last line)
+            move.w  d7,a1
+            addq.w  #1,a1
+            cmpa.w  a4,a1
+            bne.s   .hz                 ; only if the shift moves there ...
+            tst.w   d4
+            bmi.s   .hm
+            tst.w   d3
+            bne.s   .hz
+            moveq   #1,d0               ; ... and wraps its delay
+            bra.s   .hz
+.hm:        cmp.w   #15,d3
+            bne.s   .hz
+            moveq   #-1,d0
+.hz:        cmp.w   d2,d0
+            beq.s   .hs
+            move.w  d0,d2
+            move.w  #$108,(a0)+
+            add.w   d0,d0
+            sub.w   #RFETCH,d0
+            move.w  d0,(a0)+
+.hs:        move.w  #$10A,(a0)+
+            move.w  d2,d0
+            add.w   d0,d0
+            sub.w   #RFETCH,d0          ; even lines: the same row again
+            btst    #0,d7
+            beq.s   .he
+            add.w   #RSTRIDE,d0         ; odd lines: on to the next row
+.he:        move.w  d0,(a0)+
+            addq.w  #1,d7
+            cmp.w   #RROWS,d7
+            blo     .hl
+.end:       move.l  #$FFFFFFFE,(a0)+
+            move.l  (sp)+,a6
+.out:       rts
+.evinit:    moveq   #0,d5               ; the shift changes: d4 +1 / -1, s, Q, R and r for
+            move.w  a6,d5               ; NEXTEV, and d0 = the first one's line ($7FFF: none)
+            moveq   #0,d6
+            move.w  V_TQ(a5),d6
+            bne.s   .ei
+            move.w  #$7FFF,d0           ; no roll: no change
+            rts
+.ei:        moveq   #1,d4               ; off moves by +1
+            tst.w   d6
+            bpl.s   .ep
+            neg.w   d6
+            moveq   #-1,d4              ; ... or by -1: count r = 32767 - rem up instead
+            neg.w   d5
+            add.w   #32767,d5
+.ep:        add.w   d6,d6               ; s = |2 tq|
+            move.l  #32768,d0
+            divu.w  d6,d0
+            move.w  d0,d1               ; Q
+            swap    d0
+            move.w  d0,a3               ; R
+            move.l  #32767,d0
+            sub.l   d5,d0
+            add.l   d6,d0
+            divu.w  d6,d0               ; the first: ceil((32768 - r) / s)
+            move.w  d0,a2
+            swap    d0
+            neg.w   d0
+            add.w   d6,d0
+            subq.w  #1,d0
+            move.w  d0,d5               ; r = s - 1 - remainder
+            move.w  a2,d0
+            rts
+.wait:      add.w   #FIRSTLINE,d0       ; d0 = line: its WAIT
             lsl.w   #8,d0
             or.w    #$07,d0
             move.w  d0,(a0)+
             move.w  #$FFFE,(a0)+
-            move.w  a4,d0
-            cmp.w   d4,d0
-            beq.s   .nd
-            move.w  #$102,(a0)+
-            bsr     .con1
-.nd:        cmp.w   a3,d1
-            beq.s   .nx
-            move.w  d1,d0
-            bsr     .mods
-.nx:        move.w  a4,d4
-            move.w  d1,a3
-            addq.w  #1,d7
-            cmp.w   #RROWS,d7
-            blo.s   .ln
-            move.l  #$FFFFFFFE,(a0)+
-.out:       rts
-.part:      move.l  d5,d3               ; d5 acc -> d2 wp, d3 delay. Clobbers d0.
-            add.l   d3,d3
-            swap    d3                  ; floor(acc / 32768)
-            add.w   #40,d3              ; off
-            moveq   #15,d2
-            add.w   d3,d2
-            lsr.w   #4,d2               ; wp = ceil(off / 16)
-            move.w  d2,d0
-            lsl.w   #4,d0
-            sub.w   d3,d0
-            move.w  d0,d3               ; delay = 16 wp - off
             rts
 .ptr:       move.w  d7,(a0)+            ; d1 -> BPLxPTH/L at register d7; d7 += 4
             swap    d1
@@ -1503,18 +1678,6 @@ rollcop:    move.w  V_DRAW(a5),d0
             swap    d1
             move.w  d1,(a0)+
             addq.w  #2,d7
-            rts
-.mods:      add.w   d0,d0               ; d0 = delta: BPL1MOD 2d - 42, BPL2MOD 2d + 10
-            move.w  #$108,(a0)+
-            sub.w   #RFETCH,d0
-            move.w  d0,(a0)+
-            move.w  #$10A,(a0)+
-            add.w   #RSTRIDE,d0
-            move.w  d0,(a0)+
-            rts
-.con1:      move.w  d0,(a0)             ; d0 = delay: BPLCON1 = d | d << 4
-            lsl.w   #4,d0
-            or.w    d0,(a0)+
             rts
 
 ; band: d1.w = a ceiling row; clamps it to 0..rows into d0 and widens the

@@ -15,7 +15,7 @@ import {
 const ROLLS = [-24, -16, -8, 0, 8, 16, 24];
 const tune = process.argv.includes('tune');
 
-interface Case { r: Roll; spans: ReturnType<typeof buildSpansRoll>; truth: Uint8Array; scr: Uint8Array; cam: ReturnType<typeof camOf> }
+interface Case { m: number; r: Roll; spans: ReturnType<typeof buildSpansRoll>; truth: Uint8Array; scr: Uint8Array; cam: ReturnType<typeof camOf> }
 const cases: Case[] = [];
 for (const m of [0, 1]) {
     setMap(m);
@@ -23,7 +23,7 @@ for (const m of [0, 1]) {
     for (const p of poses) for (const deg of ROLLS) {
         const r = rollOf(deg), cam = camOf(p);
         const spans = buildSpansRoll(cam, 32, newStats(), r);
-        cases.push({ r, spans, cam, truth: truthMaskRoll(truthRoll(cam, r)), scr: screenTruth(cam, r) });
+        cases.push({ m, r, spans, cam, truth: truthMaskRoll(truthRoll(cam, r)), scr: screenTruth(cam, r) });
     }
 }
 
@@ -79,3 +79,20 @@ for (const m of [0, 1]) {
 }
 console.log('integer twin vs per-column truth, px a frame: ' + (ipx / ni).toFixed(1) + ' avg, ' + iworst + ' worst; toggled twice: ' + icl);
 
+
+// half height: the mask holds 90 rows, each shown on two lines
+{
+    let px = 0, worst = 0, cl = 0, scr = 0, scrW = 0;
+    for (const c of cases) {
+        setMap(c.m);                                    // the truth casts rays: on the case's own map
+        const { mask, clashes } = modelMaskRoll(edgesRoll(c.spans, SHIFTS, 2), 90);
+        const d = diffRoll(mask, truthMaskRoll(truthRoll(c.cam, c.r, 2), 90), undefined, 90);
+        px += d; worst = Math.max(worst, d); cl += clashes;
+        const s = onScreen(mask, offsOf(c.r), 2);
+        let e = 0;
+        for (let i = 0; i < s.length; i++) if (s[i] !== c.scr[i]) e++;
+        scr += e; scrW = Math.max(scrW, e);
+    }
+    console.log('half height: model vs truth ' + (px / cases.length).toFixed(1) + ' / ' + worst + ' px a frame (of ' + 400 * 90 + '), toggled twice ' + cl +
+        '; on screen vs 3D truth ' + (scr / cases.length).toFixed(1) + ' / ' + scrW + ' (of ' + SHOW * BH + ')');
+}
