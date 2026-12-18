@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Amigo - test 12: maze roll</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 14px; align-items: center; padding: 6px 10px; background: #222; flex-wrap: wrap; }
+  header b { color: #fff; }
+  button, select { font: inherit; background: #333; color: #ddd; border: 1px solid #555; padding: 3px 8px; cursor: pointer; }
+  label { display: flex; gap: 6px; align-items: center; }
+  #log { color: #999; }
+  #status { color: #fff; }
+  main { flex: 1; display: flex; min-height: 0; }
+  iframe { flex: 1; border: 0; background: #000; min-width: 0; }
+  pre#out { width: 520px; margin: 0; padding: 8px; overflow: auto; background: #181818; color: #cde; font: 12px/1.35 monospace; }
+</style>
+</head>
+<body>
+<header>
+  <b>Maze roll</b>
+  <label title="Roll around the view axis, -24 to 24 degrees. The drawing moves the roof and floor edges; the copper shears each line by whole pixels (the 400 px buffer allows 40 px each way)">roll <input id="roll" type="range" min="-24" max="24" step="1" value="0"></label>
+  <select id="floor" title="Floor and ceiling colour. flat: one colour. bands: test 10's gradient, one colour per line - it stays level while the horizon tilts">
+    <option value="flat" selected>floor: flat</option><option value="bands">floor: bands</option>
+  </select>
+  <select id="rays" title="Distance between the sparse rays, in buffer columns. Where neighbours differ the exact column is found by bisection">
+    <option value="8">rays 8</option><option value="16">rays 16</option><option value="32" selected>rays 32</option>
+  </select>
+  <select id="map" title="corridors: one-cell corridors. open: halls with islands of wall and single pillars">
+    <option value="0" selected>map: corridors</option><option value="1">map: open</option>
+  </select>
+  <button id="verify" title="12 fixed poses at rolls -24, -12, 0, 12, 24: hardware vs model, model vs truth, picture vs a 3D truth, blitter cost in % of the frame">Verify</button>
+  <span id="status" title="Roll, blitter cost in % of the frame (CPU-fed list), copper instructions, work counts, late frames">-</span>
+  <span id="log">loading</span>
+</header>
+<main>
+  <iframe id="emu" title="vAmigaHook"></iframe>
+  <pre id="out"></pre>
+</main>
+<script type="module" src="./12-maze-roll.ts"></script>
+</body>
+</html>

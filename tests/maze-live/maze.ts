@@ -138,9 +138,11 @@ export interface Hit {
 }
 
 /** One grid ray (DDA) through screen column x. */
-export function cast(cam: Cam, x: number, st: Stats): Hit {
+export const cast = (cam: Cam, x: number, st: Stats): Hit => castU(cam, uOf(x), st);
+
+/** One grid ray (DDA) at position u across the view plane (test 12 casts columns of a wider, zoomed buffer). */
+export function castU(cam: Cam, u: number, st: Stats): Hit {
     st.rays++;
-    const u = uOf(x);
     const dx = cam.fx + u * cam.rx, dy = cam.fy + u * cam.ry;
     let mx = Math.floor(cam.px), my = Math.floor(cam.py);
     const ddx = dx === 0 ? 1e30 : Math.abs(1 / dx), ddy = dy === 0 ? 1e30 : Math.abs(1 / dy);
