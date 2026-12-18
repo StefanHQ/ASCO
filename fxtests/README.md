@@ -403,6 +403,7 @@ avg / worst; busy = 68000 hook + blitter list. Single items from a least-squares
 |------|-------------------|---------------|-------------------------|---------------|-------------------------|
 | before | 63.5 / 118.8 | 69.5 / 112.8 | 18 | 1.68% (2,381 cycles) | 0.88% (1,243) + 0.062% (88) |
 | 1. mask line routine | 62.0 / 113.3 | 66.8 / 98.8 | 11 | 1.09% (1,545) | unchanged |
+| 2. ray setup | 61.4 / 125.3 * | 65.8 / 98.9 | 10 | unchanged | 0.83% (1,182) + 0.059% (84) |
 
 **Step 1, the mask's line routine:** everything in registers (was: 13 words of state in memory), and at
 most one divide a line (was 2-3): for a top-cut x-major line the walk's row count at the first kept step
@@ -411,3 +412,12 @@ Mask list 6.9 / 21.9 -> 5.1 / 15.3 (corridors, 16), 8.9 / 20.1 -> 6.3 / 13.7 (op
 runs, 0 different. Not done: a reciprocal table instead of the divide - at these widths (21-bit numerator)
 it needs two 16x16 multiplies on the 68000, no cheaper than one divs; and prebuilt list words - the list's
 layout moves every frame (1 to 3 area blits before the lines), so it would change the output.
+
+**Step 2, the ray setup:** the camera's cell pointer and its position in the cell are worked out once a
+frame instead of once a ray, and the grid walk lost its step counter: every step moves one cell, so the
+steps are the cell distance |dx| + |dy|, worked out once at the hit. One ray 1,243 -> 1,182 cycles, one grid
+step 88 -> 84: only 5%. What is left of a ray is mostly fixed: two muls for its direction, two mulu for
+the DDA's start, two 8-bit shifts, and the key / cell bookkeeping. Rays at 16: corridors 29.3 / 63.8 ->
+28.1 / 60.9, open 32.6 / 60.2 -> 31.2 / 57.8. Bit-exact: 1,179 runs, 0 different.
+\* the blitter column moves a few % between sweeps of the same poses (35.1 here, 25.6 in step 1): the worst
+busy frame follows it.
