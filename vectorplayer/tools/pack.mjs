@@ -4,7 +4,7 @@
 // Why:  memory and disk: a demo streams data at an even rate; heavy frames give up detail instead of the stream
 //       growing. The report says which frames lost detail and by how much (pixels against the full outline).
 // How:  node pack.mjs <video|gif|folder|frames.json> out.vpk [--budget BYTES | --kbs KB_PER_S [--buffer BYTES]]
-//                     [--ladder 1,1.5,2,3,4,6] [--grid 1] [--mid 0|1] [--minarea 11] [--step 1] [--thresh 128]
+//                     [--ladder 1,1.5,2,3,4,6] [--grid 1] [--mid 0|1] [--box 0|1] [--minarea 11] [--step 1] [--thresh 128]
 //       --budget: every frame at most BYTES. --kbs alone: the same cap, from a rate.
 //       --kbs with --buffer: a steady stream. The loader adds KB_PER_S every second into a read-ahead buffer of
 //       BYTES (full at the start); a frame plays only if its data is in the buffer, so heavy frames borrow from
@@ -12,7 +12,8 @@
 //       the buffer was last full) steps down the ladder, until the whole clip fits.
 //       A .json input (mask-lines) is packed as it is, no budget. Writes out.vpk and out.vpk.txt (per-frame report).
 //       --grid G: vertices on a G-pixel grid (stored divided by G, the decoder multiplies back): smaller steps, less
-//       detail. --mid 1: a 2-byte middle step size. Either one writes VPK2 (below); neither keeps VPK1.
+//       detail. --mid 1: a 2-byte middle step size. --box 1: each frame starts with its box. Any of them writes VPK2
+//       (below); none keeps VPK1.
 //
 // VPK1 (big-endian):
 //   'VPK1', word frames, word hold
@@ -25,7 +26,9 @@
 //       $88, $80, word dx, word dy otherwise
 //
 // VPK2: as VPK1, with a longer header and coordinates and steps in grid units:
-//   'VPK2', word frames, word hold, byte grid G, byte flags (bit 0: middle steps)
+//   'VPK2', word frames, word hold, byte grid G, byte flags (bit 0: middle steps, bit 1: boxes)
+//   with boxes each frame starts (after its word bytes) with: byte first word, byte last word (16-pixel
+//     columns of the decoded x), byte first row, byte last row (stored rows, grid units); an empty frame 0, 0, 1, 0
 //   decoded x = stored x * G, row = stored row * G (rows still counted from the region's top)
 //   with middle steps the one-byte step leaves out dx = -8 (bytes $00..$0f), and
 //     $0h, byte b: v = h << 8 | b, dx = (v >> 6) - 32, dy = (v & 63) - 32 (both in -32..31)
@@ -37,7 +40,7 @@ import { fileURLToPath } from 'node:url';
 
 const RY0 = 38, ROWS = 180;
 const args = process.argv.slice(2);
-const opt = { budget: 0, kbs: 0, buffer: 0, ladder: '1,1.5,2,3,4,6', grid: 1, mid: 0, minarea: 11, step: 1, thresh: 128 };
+const opt = { budget: 0, kbs: 0, buffer: 0, ladder: '1,1.5,2,3,4,6', grid: 1, mid: 0, box: 0, minarea: 11, step: 1, thresh: 128 };
 const pos = [];
 for (let i = 0; i < args.length; i++) {
     if (args[i].startsWith('--')) { const k = args[i].slice(2); opt[k] = k === 'ladder' ? args[++i] : Number(args[++i]); } else pos.push(args[i]);
@@ -79,8 +82,8 @@ function rings(lines) {
     return out;
 }
 // vertices on the grid (in grid units, rows from the region's top); repeated vertices go, tiny outlines too
-const G = opt.grid, V2 = G > 1 || opt.mid > 0;
-const XMAX = Math.floor(319 / G), YMAX = Math.ceil(ROWS / G);
+const G = opt.grid, V2 = G > 1 || opt.mid > 0 || opt.box > 0;
+const XMAX = Math.floor(319 / G), YMAX = Math.floor((ROWS - 1) / G);   // inside the 320 x 180 frame
 function quant(rs) {
     const out = [];
     for (const r of rs) {
@@ -95,9 +98,16 @@ function quant(rs) {
     return out;
 }
 const toPlane = (rs) => rs.map((r) => r.map(([x, y]) => [x * G, y * G + RY0]));
+/** a frame's box: first and last 16-pixel column of the decoded x, first and last stored row */
+function boxOf(rs) {
+    let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
+    for (const r of rs) for (const [x, y] of r) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    return x1 < 0 ? [0, 0, 1, 0] : [(x0 * G) >> 4, (x1 * G) >> 4, y0, y1];
+}
 function packFrame(rs) {
     const b = [];
     const w = (x) => b.push((x >> 8) & 255, x & 255);
+    if (opt.box) b.push(...boxOf(rs));
     b.push(rs.length);
     for (const r of rs) {
         if (r.length < 128) b.push(r.length); else w(r.length | 0x8000);
@@ -115,13 +125,15 @@ function packFrame(rs) {
 }
 /** the decoder (the same one the page uses): VPK1 bytes -> frames of rings */
 function unpack(bytes) {
-    const v2 = bytes[3] === 0x32, g = v2 ? bytes[8] : 1, mid = v2 && (bytes[9] & 1);
+    const v2 = bytes[3] === 0x32, g = v2 ? bytes[8] : 1, mid = v2 && (bytes[9] & 1), hasBox = v2 && (bytes[9] & 2);
     let p = v2 ? 10 : 8;
     const rw = () => { const v = (bytes[p] << 8) | bytes[p + 1]; p += 2; return v; };
     const sb = (x) => (x << 24) >> 24, sw = (x) => (x << 16) >> 16;
     const frames = (bytes[4] << 8) | bytes[5], out = [];
     for (let f = 0; f < frames; f++) {
-        const len = rw(), end = p + len, nr = bytes[p++], rs = [];
+        const len = rw(), end = p + len, box = hasBox ? Array.from(bytes.slice(p, p + 4)) : null;
+        if (box) p += 4;
+        const nr = bytes[p++], rs = [];
         for (let r = 0; r < nr; r++) {
             let n = bytes[p++];
             if (n & 0x80) n = ((n & 0x7f) << 8) | bytes[p++];
@@ -138,6 +150,7 @@ function unpack(bytes) {
             rs.push(ring.map(([a, b]) => [a * g, b * g + RY0]));
         }
         if (p !== end) throw new Error('frame ' + f + ': length mismatch');
+        if (box && JSON.stringify(box) !== JSON.stringify(boxOf(rs.map((r) => r.map(([a, b]) => [a / g, (b - RY0) / g]))))) throw new Error('frame ' + f + ': box mismatch');
         out.push(rs);
     }
     return out;
@@ -218,7 +231,7 @@ for (let f = 0; f < nFrames; f++) {
 const words = [0x5650, V2 ? 0x4b32 : 0x4b31, nFrames, hold];
 const bytes = [];
 for (const w of words) bytes.push((w >> 8) & 255, w & 255);
-if (V2) bytes.push(G, opt.mid ? 1 : 0);
+if (V2) bytes.push(G, (opt.mid ? 1 : 0) | (opt.box ? 2 : 0));
 for (const fb of chosen) { bytes.push((fb.length >> 8) & 255, fb.length & 255); bytes.push(...fb); }
 const outBytes = Uint8Array.from(bytes);
 writeFileSync(outFile, outBytes);
@@ -235,7 +248,7 @@ const verts = back.reduce((a, rs) => a + rs.reduce((b, r) => b + r.length, 0), 0
 const pct = (r) => r.area ? r.diff / r.area * 100 : 0;
 const worst = [...report].sort((a, b) => b.diff - a.diff).slice(0, 5);
 const lines = [
-    (V2 ? 'VPK2 grid ' + G + (opt.mid ? ', middle steps ' : ' ') : 'VPK1 ') + outFile + ': ' + nFrames + ' frames @ ' + fps.toFixed(1) + ' fps',
+    (V2 ? 'VPK2 grid ' + G + (opt.mid ? ', middle steps' : '') + (opt.box ? ', boxes ' : ' ') : 'VPK1 ') + outFile + ': ' + nFrames + ' frames @ ' + fps.toFixed(1) + ' fps',
     'size ' + (total / 1024).toFixed(1) + ' KB, ' + (total / 1024 / (nFrames / fps)).toFixed(1) + ' KB/s, ' + (total / verts).toFixed(2) + ' bytes per vertex',
     'frame bytes avg ' + (sizes.reduce((a, b) => a + b, 0) / nFrames).toFixed(0) + ', max ' + Math.max(...sizes) + ', min ' + Math.min(...sizes) +
         (budget ? ' (budget ' + budget + ', over budget: ' + report.filter((r) => r.over).length + ')' : '') +

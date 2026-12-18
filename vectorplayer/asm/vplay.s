@@ -162,6 +162,9 @@ VC_KBASE    equ     312     ; l P  first packed frame
 VC_DECL     equ     316     ; w P  lines the last unpack took
 VC_DECS     equ     320     ; l P  unpack lines, sum of the current pass
 VC_LDECS    equ     324     ; l P  the same for the last full pass
+VC_BOXF     equ     328     ; w P  the packed frames carry their box (VPK2 flags bit 1)
+VC_FUSED    equ     330     ; w P  box + grid 1 + rows 1x1: the prepass reads the packed frames itself (prepassk)
+VC_KBOX     equ     332     ; l P  the box of the packed frame being prepared (aligned copy for geom)
 VC_TIMES    equ     512     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
@@ -294,6 +297,7 @@ header:     move.l  VC_DATA(a5),a0
             beq.s   .bad
             move.w  6(a0),VC_HOLD(a5)
             move.w  VC_CPUMAX(a5),cpumaxp+2 ; self-modifying: the classify compare
+            move.w  VC_CPUMAX(a5),cpumaxk+2
             moveq   #0,d0                   ; Z set: good
             rts
 .bad:       move.w  #$ff,VC_STATE(a5)
@@ -312,7 +316,10 @@ start:      clr.w   VC_PLAYING(a5)
             tst.w   VC_PACKED(a5)
             beq.s   .s0
             lea     DECBUF,a0
-            move.l  VC_KBASE(a5),VC_KPTR(a5)
+            tst.w   VC_FUSED(a5)
+            beq.s   .sk
+            move.l  VC_KBASE(a5),a0         ; read in place
+.sk:        move.l  VC_KBASE(a5),VC_KPTR(a5)
             clr.w   VC_DECD(a5)
             clr.l   VC_DECS(a5)
             clr.l   VC_LDECS(a5)
@@ -382,7 +389,11 @@ single:     clr.w   VC_PLAYING(a5)
             add.l   d0,a0
 .kn:        dbf     d7,.k
             move.l  a0,VC_KPTR(a5)
-            bsr     waitblit
+            tst.w   VC_FUSED(a5)
+            beq.s   .su
+            move.l  a0,a4                   ; read in place
+            bra     .sd
+.su:        bsr     waitblit
             bsr     now
             move.w  d0,-(sp)
             bsr     unpack                  ; timed alone: the blitter is idle
@@ -399,7 +410,7 @@ single:     clr.w   VC_PLAYING(a5)
             add.w   d1,a4
 .rn:        dbf     d0,.r
 .sn:        dbf     d7,.skip
-.sd:        bsr     geom
+.sd:        bsr     geomd
             move.l  #SLOTBASE,VC_RBUF(a5)
             bsr     render_core
             move.l  VC_T+20(a5),d0
@@ -439,6 +450,8 @@ step:       move.l  VC_RENDERED(a5),d0
 
 .go:        tst.w   VC_PACKED(a5)
             beq.s   .gu
+            tst.w   VC_FUSED(a5)
+            bne.s   .gu                     ; the prepass reads the packed frame itself
             tst.w   VC_DECD(a5)
             bne.s   .gu                     ; unpacked already (the arena was full last time)
             bsr     now
@@ -451,7 +464,7 @@ step:       move.l  VC_RENDERED(a5),d0
 .gp:        move.w  d0,VC_DECL(a5)
             move.w  #1,VC_DECD(a5)
 .gu:        move.l  VC_DPTR(a5),a4
-            bsr     geom                    ; the frame's box: its buffer's size
+            bsr     geomd                   ; the frame's box: its buffer's size
             bsr     alloc
             beq     .full0                  ; the arena is full
             bsr     now
@@ -476,7 +489,7 @@ step:       move.l  VC_RENDERED(a5),d0
             move.l  d0,VC_T+4(a5)
             sub.w   VC_VOFF(a5),a3          ; where plane row 0, x 0 would be (low word arithmetic)
             move.l  VC_DPTR(a5),a4
-            bsr     prepass
+            bsr     prep
             bsr     now
             move.l  d0,VC_T+8(a5)
             tst.w   VC_PEND(a5)
@@ -544,8 +557,13 @@ step:       move.l  VC_RENDERED(a5),d0
             move.l  VC_KBASE(a5),VC_KPTR(a5)
             move.l  VC_DATA(a5),a4
             addq.l  #8,a4
+            tst.w   VC_FUSED(a5)
+            beq.s   .same
+            move.l  VC_KBASE(a5),a4         ; packed, read in place: back to the first frame
 .same:      tst.w   VC_PACKED(a5)
             beq.s   .sm
+            tst.w   VC_FUSED(a5)
+            bne.s   .sm                     ; read in place: a4 is the next frame
             lea     DECBUF,a4               ; packed: the next frame is unpacked there
             clr.w   VC_DECD(a5)
 .sm:        move.l  a4,VC_DPTR(a5)
@@ -876,7 +894,7 @@ render_core:
             move.l  a3,BLTDPTH(a6)
             move.w  d0,BLTSIZE(a6)
 .nc:        sub.w   VC_VOFF(a5),a3
-            bsr     prepass                 ; while the blitter clears
+            bsr     prep                    ; while the blitter clears
             bsr     waitblit
             bsr     dots
             bsr     cpuedges
@@ -903,19 +921,43 @@ render_core:
 ; The code is laid out so the common paths fall through or branch short.
 ; In: a3 = buffer - VOFF (plane row 0, x 0). Uses all registers; a5/a6 are restored.
 ; ---------------------------------------------------------------------------
-prepass:    move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last word, first row, last row)
+PREPASS     macro                           ; \1: 0 = VPL2 frames (longs), 1 = packed frames (VPK2 with boxes, grid 1)
+        ifeq    \1
+            move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last word, first row, last row)
+        endc
             movem.l a5-a6,-(sp)
             move.l  VC_RTABP(a5),a2         ; row table for this frame's width
             lea     XTAB,a5
             lea     BLITLIST,a0
             lea     CPULIST,a1
+        ifeq    \1
             lea     DOTLIST,a6
             move.w  (a4)+,d7                ; rings
+        else
+            move.l  #DOTLIST,kdotp          ; packed: a6 = the step table, the dot list pointer in memory
+            lea     NTAB,a6
+            moveq   #0,d7
+            move.b  (a4)+,d7                ; rings
+        endc
             bra     .rnext
 .ring:      move.w  d7,-(sp)
             moveq   #0,d6
+        ifeq    \1
             move.w  (a4)+,d6                ; vertices (2 or more)
             move.l  (a4)+,d0                ; previous vertex = the first
+        else
+            move.b  (a4)+,d6                ; vertices: byte, or word | $8000
+            bpl.s   .kn
+            and.w   #$7f,d6
+            lsl.w   #8,d6
+            move.b  (a4)+,d6
+.kn:        move.b  (a4)+,d0                ; the first: x.w, y.b (any byte address)
+            lsl.w   #8,d0
+            move.b  (a4)+,d0
+            swap    d0
+            clr.w   d0
+            move.b  (a4)+,d0
+        endc
             move.l  d0,-(sp)                ; kept for the closing edge
             subq.w  #2,d6                   ; dbf count of the edges between listed vertices
             bra.s   .edge
@@ -925,8 +967,17 @@ prepass:    move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last 
             move.l  4(a5,d1.w),d1           ; mask : byte offset of x
             add.w   d1,d3
             swap    d1
+        ifeq    \1
             move.w  d3,(a6)+
             move.w  d1,(a6)+
+        else
+            move.l  a6,d4
+            move.l  kdotp,a6
+            move.w  d3,(a6)+
+            move.w  d1,(a6)+
+            move.l  a6,kdotp
+            move.l  d4,a6
+        endc
 .skip:      move.l  d2,d0                   ; this vertex is the next edge's start
             dbf     d6,.edge
             tst.l   d6
@@ -946,7 +997,20 @@ prepass:    move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last 
             swap    d1
             lsl.w   #3,d1                   ; top x * 8: XTAB index
             bra.s   .cls
-.edge:      move.l  (a4)+,d2                ; this vertex
+.edge:
+        ifeq    \1
+            move.l  (a4)+,d2                ; this vertex
+        else
+            moveq   #0,d2                   ; this vertex: the previous + a step
+            move.b  (a4)+,d2
+            cmp.b   #16,d2
+            bcs     .klo
+            cmp.b   #$88,d2
+            beq     .kesc
+.knib:      lsl.w   #2,d2                   ; one byte: dx << 16 + dy from the table
+            move.l  (a6,d2.w),d2
+            add.l   d0,d2
+        endc
 .body:      move.w  d2,d5
             sub.w   d0,d5                   ; dy
             beq.s   .skip                   ; horizontal: adds nothing to a fill
@@ -961,9 +1025,9 @@ prepass:    move.l  (a4)+,VC_FBOX(a5)       ; the frame's box (first word, last 
             move.l  d0,d1
             swap    d1
             lsl.w   #3,d1
-cpumaxp     equ     *                       ; (an equ keeps the local label scope)
+\2          equ     *                       ; (an equ keeps the local label scope)
 .cls:       cmp.w   #$7fff,d5               ; patched: dy <= CPUMAX goes to the CPU
-            bls.s   .cpu
+            bls     .cpu
 
 .blit:      move.l  (a5,d1.w),d7            ; BLTCON0 : word offset of x
             add.w   d7,d3                   ; word offset of the top pixel
@@ -1039,11 +1103,83 @@ cpumaxp     equ     *                       ; (an equ keeps the local label scop
 
 .rdone:     move.w  (sp)+,d7
 .rnext:     dbf     d7,.ring
+        ifeq    \1
             move.l  a6,d0
+        else
+            move.l  kdotp,d0
+        endc
             movem.l (sp)+,a5-a6
             move.l  a0,VC_BEND(a5)
             move.l  a1,VC_CEND(a5)
             move.l  d0,VC_DEND(a5)
+            rts
+        ifne    \1
+.klo:       tst.w   kmid                    ; middle step: v = c << 8 | b
+            beq     .knib
+            lsl.w   #8,d2
+            move.b  (a4)+,d2
+            moveq   #63,d4
+            and.w   d2,d4
+            sub.w   #32,d4
+            ext.l   d4
+            lsr.w   #6,d2
+            sub.w   #32,d2
+            swap    d2
+            clr.w   d2
+            add.l   d4,d2
+            add.l   d0,d2
+            bra     .body
+.kesc:      move.b  (a4)+,d2                ; escape: dx.b, dy.b, or $80 then dx.w, dy.w
+            cmp.b   #$80,d2
+            beq.s   .kw
+            ext.w   d2
+            swap    d2
+            clr.w   d2
+            move.b  (a4)+,d4
+            ext.w   d4
+            ext.l   d4
+            add.l   d4,d2
+            add.l   d0,d2
+            bra     .body
+.kw:        move.b  (a4)+,d2
+            lsl.w   #8,d2
+            move.b  (a4)+,d2
+            swap    d2
+            clr.w   d2
+            move.b  (a4)+,d4
+            lsl.w   #8,d4
+            move.b  (a4)+,d4
+            ext.l   d4
+            add.l   d4,d2
+            add.l   d0,d2
+            bra     .body
+        endc
+            endm
+
+; prepass: VPL2 frames (as written by the page, or unpacked into DECBUF)
+prepass:    PREPASS 0,cpumaxp
+; prepassk: packed frames read in place: the same classify, each vertex decoded from its step
+prepassk:   PREPASS 1,cpumaxk
+            even
+kdotp:      dc.l    DOTLIST                 ; prepassk: the dot list pointer (a6 holds the step table)
+kmid:       dc.w    0                       ; prepassk: middle steps
+
+; prep / geomd: the right one for the stream. a4 = the frame (packed: its length word).
+prep:       tst.w   VC_FUSED(a5)
+            beq     prepass
+            addq.l  #6,a4                   ; packed: past the length and the box
+            bra     prepassk
+geomd:      tst.w   VC_FUSED(a5)
+            beq     geom
+            move.l  a4,-(sp)                ; packed: the box bytes, copied to an even address
+            lea     VC_KBOX(a5),a4
+            move.l  (sp),a0
+            move.b  2(a0),(a4)
+            move.b  3(a0),1(a4)
+            move.b  4(a0),2(a4)
+            move.b  5(a0),3(a4)
+            bsr     geom
+            move.l  (sp)+,a4
             rts
 
 ; ---------------------------------------------------------------------------
@@ -1149,13 +1285,28 @@ vpkhead:    move.l  (a0),d0
             moveq   #1,d0
             and.b   9(a0),d0                ; middle steps
             move.w  d0,VC_MID(a5)
+            move.w  d0,kmid
+            moveq   #2,d0
+            and.b   9(a0),d0                ; boxes
+            lsr.w   #1,d0
+            move.w  d0,VC_BOXF(a5)
             lea     10(a0),a1
             bra.s   .k
 .k1:        move.w  #1,VC_GRID(a5)
             clr.w   VC_MID(a5)
+            clr.w   VC_BOXF(a5)
             lea     8(a0),a1
 .k:         move.l  a1,VC_KBASE(a5)
             move.w  #1,VC_PACKED(a5)
+            clr.w   VC_FUSED(a5)            ; boxes + grid 1 + rows 1x1: read in place
+            tst.w   VC_BOXF(a5)
+            beq.s   .k2
+            cmp.w   #1,VC_GRID(a5)
+            bne.s   .k2
+            cmp.w   #1,VC_ROWS(a5)
+            bne.s   .k2
+            move.w  #1,VC_FUSED(a5)
+.k2:
             lea     GXTAB,a1                ; x: v x grid
             moveq   #0,d0
             move.w  #320-1,d1
@@ -1226,7 +1377,22 @@ unpack:     movem.l d0-d7/a0-a4/a6,-(sp)
             moveq   #-1,d5                  ; max x
             move.w  #180,d6                 ; min row
             moveq   #-1,d7                  ; max row
-            moveq   #0,d0
+            tst.w   VC_BOXF(a5)
+            beq.s   .nb
+            lea     .ptb(pc),a6             ; the frame has its box: tables, no min / max
+            moveq   #0,d4
+            moveq   #0,d5
+            moveq   #0,d6
+            moveq   #0,d7
+            move.b  (a0)+,d4                ; first word
+            move.b  (a0)+,d5                ; last word
+            move.b  (a0)+,d6                ; first row (grid)
+            move.b  (a0)+,d7                ; last row (grid)
+            add.w   d6,d6
+            move.w  (a3,d6.w),d6            ; data rows
+            add.w   d7,d7
+            move.w  (a3,d7.w),d7
+.nb:        moveq   #0,d0
             move.b  (a0)+,d0                ; rings
             move.w  d0,DECBUF+4
             bra     .rn
@@ -1335,14 +1501,26 @@ unpack:     movem.l d0-d7/a0-a4/a6,-(sp)
             ble.s   .t4
             move.w  d2,d7
 .t4:        dbf     d3,.v
+            bra.s   .re
+
+.ptb:       move.l  d1,d2                   ; tables, the box is known
+            swap    d2
+            add.w   d2,d2
+            move.w  (a2,d2.w),(a1)+
+            move.w  d1,d2
+            add.w   d2,d2
+            move.w  (a3,d2.w),(a1)+
+            dbf     d3,.v
 
 .re:        move.w  (sp)+,d0
 .rn:        dbf     d0,.r
-            tst.w   d5
-            bmi.s   .empty
+            tst.w   DECBUF+4
+            beq.s   .empty                  ; no rings
+            tst.w   VC_BOXF(a5)
+            bne.s   .bx                     ; words as stored
             lsr.w   #4,d4
             lsr.w   #4,d5
-            move.b  d4,DECBUF
+.bx:        move.b  d4,DECBUF
             move.b  d5,DECBUF+1
             move.b  d6,DECBUF+2
             move.b  d7,DECBUF+3
