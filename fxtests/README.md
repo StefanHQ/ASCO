@@ -605,3 +605,18 @@ roll (-68..68 of 1024). Per frame, once: the right vector times cos roll (the ra
 tan (`rollset`). Per span end: roof and floor rows, 2 multiplies (`edgerows`). Both outlines go through the
 same `outline` routine into one plane. The copper list is written per buffer when its roll changed
 (`rollcop`, one add a line). Twin: `tests/maze-roll/fixed-roll.ts`. `tools/run12.py asm`: the Verify in asm.
+
+### Erase by redraw instead of the mask clear (measured, parked)
+
+**Headline: no CPU gain.** Blitter **-7% of a frame on average** (god mode: corridors 56.2 -> 49.5, open
+56.4 -> 49.1), worst frames unchanged (63-65%). CPU in asm, roll held: corridors 80.7 / 138.7 -> 79.6 /
+123.6, open 67.9 / 126.1 -> 69.9 / 129.2; fps unchanged (~37-38).
+
+**What:** the lines go into a separate edge plane, kept clean by drawing last frame's lines again (XOR); one
+fill reads the edges and writes every word of the mask, so there is no clear.
+
+**Why it didn't pay:** the clear is one channel and cheap; drawing every line twice doubles the line work,
+and long vertical lines dominate the worst frames. Copying last frame's line groups into the list costs the
+CPU about what the rays gained from the lighter bus.
+
+**Code:** branch `exp/maze-roll-erase` (asm, twin, page; all checks exact: 3490 of 3490 runs, 0 px).
