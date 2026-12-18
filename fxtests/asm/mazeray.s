@@ -1095,247 +1095,243 @@ area:       move.w  #6,(a2)+
 ; as a blit (11 writes) at a2 (advanced; nothing if no pixel is left).
 ; The blitter walks top to bottom, one pixel per row. Before step i it has
 ; taken k(i) = floor((e0 + 4m (i - 1)) / 4M) + 1 minor steps (M = major,
-; m = minor, e0 = 4m - 2M), so a clipped line starts in closed form.
-; Twin: planRowsI + lineBlit. Keeps d7, a1, a3-a6. Clobbers d0-d6.
+; m = minor, e0 = 4m - 2M), so a clipped line starts in closed form - and in
+; the cases the mask makes, with one divide at most:
+;   top cut, y major: the first step is i0 = lo - y1, k0 = k(i0) (a divide;
+;     none for a vertical line, which never steps sideways)
+;   top cut, x major: the first step is the first with k(i) = lo - y1, a
+;     divide; k0 is that row count, no divide
+;   bottom cut: y major hi - 1 - y1; x major a divide (the mask never makes it)
+; Everything lives in registers. Twin: planRowsI + lineBlit.
+; Keeps d7, a1, a3, a5, a6. Clobbers d0-d6, a0, a4.
 ; ---------------------------------------------------------------------------
 line:       cmp.w   d1,d3
-            beq     .none               ; horizontal: no pixel
+            beq     .out0               ; horizontal: no pixel
             cmp.w   d5,d4
-            bge     .none               ; no rows
+            bge     .out0               ; no rows
+            move.l  d7,-(sp)
             cmp.w   d1,d3
             bgt.s   .ord
             exg     d0,d2
             exg     d1,d3
-.ord:       move.w  d0,V_LX1(a5)
-            move.w  d1,V_LY1(a5)
-            move.w  d3,V_LY2(a5)
-            move.w  d4,V_LLO(a5)
-            move.w  d5,V_LHI(a5)
+.ord:       move.w  d0,a0               ; x1
+            move.w  d3,a4               ; y2
             sub.w   d0,d2               ; dx
-            sub.w   d1,d3               ; dy > 0
             moveq   #0,d6
             tst.w   d2
             bpl.s   .r
             neg.w   d2
-            moveq   #1,d6               ; left
-.r:         cmp.w   d3,d2
+            moveq   #1,d6               ; flags bit 0: left
+.r:         sub.w   d1,d3               ; dy > 0
+            cmp.w   d3,d2
             blo.s   .ym
-            bset    #1,d6               ; x major: M = |dx|, m = dy
+            bset    #1,d6               ; bit 1: x major, M = |dx|, m = dy
             exg     d2,d3
-.ym:        move.w  d6,V_LF(a5)
-            move.w  d3,V_LM(a5)
-            move.w  d2,V_Lm(a5)
-            add.w   d2,d2
-            add.w   d2,d2
-            add.w   d3,d3
-            sub.w   d3,d2
-            move.w  d2,V_LE0(a5)        ; e0 = 4m - 2M
-            clr.w   V_LI0(a5)
-            move.w  V_LM(a5),V_LIL(a5)
-            clr.w   V_LK0(a5)
-            move.w  V_LY1(a5),d0
-            cmp.w   V_LLO(a5),d0
-            blt.s   .clip
-            move.w  V_LY2(a5),d0
-            cmp.w   V_LHI(a5),d0
-            blt     .plan               ; all its rows are in: no clipping
-.clip:      btst    #1,d6
-            bne.s   .cx
-            move.w  V_LLO(a5),d0        ; y major: row = y1 + i
-            sub.w   V_LY1(a5),d0
-            bpl.s   .y1
-            moveq   #0,d0
-.y1:        cmp.w   V_LM(a5),d0
-            bgt     .none
-            move.w  d0,V_LI0(a5)
-            add.w   V_LY1(a5),d0
-            cmp.w   V_LHI(a5),d0
-            bge     .none
-            move.w  V_LHI(a5),d0
-            subq.w  #1,d0
-            sub.w   V_LY1(a5),d0
-            cmp.w   V_LM(a5),d0
-            ble.s   .y2
-            move.w  V_LM(a5),d0
-.y2:        move.w  d0,V_LIL(a5)
-            move.w  V_LI0(a5),d0
-            bsr     kof
-            move.w  d0,V_LK0(a5)
-            bra     .plan
-.cx:        move.w  V_LLO(a5),d0        ; x major: row = y1 + k(i)
-            sub.w   V_LY1(a5),d0        ; D: rows to skip
-            ble.s   .x1
-            subq.w  #1,d0
-            move.w  V_LM(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            muls.w  d1,d0
-            move.w  V_LE0(a5),d1
-            ext.l   d1
-            sub.l   d1,d0
-            move.w  V_Lm(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            bsr     cdivs               ; i0 = 1 + ceil((4M (D - 1) - e0) / 4m)
-            addq.w  #1,d0
-            bpl.s   .x2
-.x1:        moveq   #0,d0
-.x2:        cmp.w   V_LM(a5),d0
-            bgt     .none
-            move.w  d0,V_LI0(a5)
-            bsr     kof
-            move.w  d0,V_LK0(a5)
-            add.w   V_LY1(a5),d0
-            cmp.w   V_LHI(a5),d0
-            bge     .none
-            move.w  V_LHI(a5),d0
-            subq.w  #1,d0
-            sub.w   V_LY1(a5),d0        ; h1: k may go up to it
-            cmp.w   V_Lm(a5),d0
-            bge.s   .plan               ; every row left is in
-            move.w  V_LM(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            muls.w  d1,d0
-            move.w  V_LE0(a5),d1
-            ext.l   d1
-            sub.l   d1,d0
-            move.w  V_Lm(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            bsr     cdivs               ; last step = ceil((4M h1 - e0) / 4m)
-            cmp.w   V_LM(a5),d0
-            bgt.s   .plan
-            move.w  d0,V_LIL(a5)
-
-.plan:      move.w  V_LF(a5),d6
-            move.w  V_LI0(a5),d4
-            move.w  V_LK0(a5),d5
-            move.w  V_LX1(a5),d0
-            move.w  V_LY1(a5),d1
+.ym:        moveq   #0,d7               ; d1 y1, d2 m, d3 M; i0
+            cmp.w   d4,d1
+            blt.s   .top
+            moveq   #0,d4               ; k0
+            cmp.w   a4,d5
+            bgt.s   .whole              ; y2 < hi: nothing cut
+            cmp.w   d5,d1
+            bge     .none               ; the whole line is below hi
+            subq.w  #1,d5               ; only the bottom is cut
+            sub.w   d1,d5               ; hi - 1 - y1
             btst    #1,d6
-            bne.s   .px
-            add.w   d4,d1               ; y major: y = y1 + i0, x = x1 +- k0
-            move.w  d5,d2
-            bra.s   .pp
-.px:        add.w   d5,d1               ; x major: y = y1 + k0, x = x1 +- i0
-            move.w  d4,d2
-.pp:        btst    #0,d6
-            beq.s   .pr
-            neg.w   d2
-.pr:        add.w   d2,d0               ; first pixel: (d0, d1)
-            move.w  V_Lm(a5),d2
-            add.w   d2,d2
-            add.w   d2,d2
-            mulu.w  d4,d2
-            move.w  V_LM(a5),d3
-            add.w   d3,d3
-            add.w   d3,d3
-            mulu.w  d5,d3
-            sub.l   d3,d2
-            move.w  V_LE0(a5),d3
-            ext.l   d3
-            add.l   d3,d2               ; error there: e0 + 4m i0 - 4M k0
-            move.w  V_LIL(a5),d3
-            sub.w   d4,d3
-            addq.w  #1,d3               ; steps
+            beq     .emit               ; y major: that is the last step
+            bsr     lastx
+            bra     .emit
+.whole:     move.w  d3,d5               ; last step: M
+            bra     .emit
+
+.top:       btst    #1,d6
+            bne.s   .tx
+            move.w  d4,d7               ; y major: row = y1 + i
+            sub.w   d1,d7               ; i0 = lo - y1
+            cmp.w   d3,d7
+            bgt     .none
+            moveq   #0,d4               ; k0
+            tst.w   d2
+            beq.s   .yk                 ; vertical: no sideways steps
+            move.w  d7,d0
+            subq.w  #1,d0
+            move.w  d2,d4
+            add.w   d4,d4
+            add.w   d4,d4               ; 4m
+            muls.w  d4,d0               ; 4m (i0 - 1)
+            ext.l   d4
+            add.l   d4,d0
+            move.w  d3,d4
+            add.w   d4,d4               ; 2M
+            ext.l   d4
+            sub.l   d4,d0               ; + e0
+            add.w   d4,d4               ; 4M
+            divs.w  d4,d0
+            btst    #31,d0              ; remainder < 0: floor is one less
+            beq.s   .yf
+            subq.w  #1,d0
+.yf:        addq.w  #1,d0
+            move.w  d0,d4               ; k0 = k(i0)
+.yk:        cmp.w   a4,d5
+            bgt.s   .ym2
+            subq.w  #1,d5               ; bottom cut too
+            sub.w   d1,d5
+            bra.s   .emit
+.ym2:       move.w  d3,d5
+            bra.s   .emit
+
+.tx:        move.w  d4,d0               ; x major: row = y1 + k(i)
+            sub.w   d1,d0               ; D = lo - y1: the first kept step has k = D
+            move.w  d0,d4               ; k0 = D
+            subq.w  #1,d0
+            move.w  d3,d7
+            add.w   d7,d7
+            add.w   d7,d7               ; 4M
+            muls.w  d7,d0               ; 4M (D - 1)
+            move.w  d3,d7
+            add.w   d7,d7               ; 2M
+            ext.l   d7
+            add.l   d7,d0
+            move.w  d2,d7
+            add.w   d7,d7
+            add.w   d7,d7               ; 4m
+            ext.l   d7
+            sub.l   d7,d0               ; - e0
+            divs.w  d7,d0               ; ceil, + 1
+            swap    d0
+            tst.w   d0
+            ble.s   .c0
+            swap    d0
+            addq.w  #2,d0
+            bra.s   .c1
+.c0:        swap    d0
+            addq.w  #1,d0
+.c1:        bpl.s   .c2
+            moveq   #0,d0
+.c2:        cmp.w   d3,d0
+            bgt     .none               ; the line ends above lo
+            move.w  d0,d7               ; i0
+            cmp.w   a4,d5
+            bgt.s   .xm2
+            subq.w  #1,d5               ; bottom cut too
+            sub.w   d1,d5
+            bsr     lastx
+            bra.s   .emit
+.xm2:       move.w  d3,d5
+
+.emit:      move.w  a0,d0               ; d7 i0, d4 k0, d5 last step
+            btst    #1,d6
+            bne.s   .ex
+            add.w   d7,d1               ; y major: y = y1 + i0, x = x1 +- k0
+            btst    #0,d6
+            beq.s   .e1
+            sub.w   d4,d0
+            bra.s   .ee
+.e1:        add.w   d4,d0
+            bra.s   .ee
+.ex:        add.w   d4,d1               ; x major: y = y1 + k0, x = x1 +- i0
+            btst    #0,d6
+            beq.s   .e2
+            sub.w   d7,d0
+            bra.s   .ee
+.e2:        add.w   d7,d0
+.ee:        sub.w   d7,d5
+            addq.w  #1,d5               ; steps
+            addq.w  #1,d7
+            mulu.w  d2,d7               ; m (i0 + 1)
+            mulu.w  d3,d4               ; M k0
+            sub.l   d4,d7
+            add.l   d7,d7
+            add.l   d7,d7
+            move.w  d3,d4
+            add.w   d4,d4
+            ext.l   d4
+            sub.l   d4,d7               ; error there: 4m (i0 + 1) - 4M k0 - 2M
             add.w   #16,d0              ; + the padding word
             move.w  d0,d4
             and.w   #15,d4
             ror.w   #4,d4
             or.w    #$0B4A,d4           ; BLTCON0: A, C, D; D = A xor C
-            moveq   #3,d5               ; BLTCON1: LINE + SING
-            btst    #1,d6
-            beq.s   .c1y
-            or.w    #$10,d5             ; x major: SUD
-            btst    #0,d6
-            beq.s   .c1s
-            or.w    #$04,d5             ; ... left: AUL
-            bra.s   .c1s
-.c1y:       btst    #0,d6
-            beq.s   .c1s
-            or.w    #$08,d5             ; y major, left: SUL
-.c1s:       tst.w   d2
-            bpl.s   .c1p
-            or.w    #$40,d5             ; error < 0: SIGN
-.c1p:       lsr.w   #4,d0
+            lea     con1tab(pc),a4
+            move.b  0(a4,d6.w),d6       ; BLTCON1: LINE, SING, octant
+            tst.w   d7
+            bpl.s   .s
+            or.w    #$40,d6             ; error < 0: SIGN
+.s:         lsr.w   #4,d0
             add.w   d0,d0
             mulu.w  #STRIDE,d1
             add.w   d0,d1
-            add.l   a1,d1               ; address of the first pixel's word
+            add.l   a1,d1               ; the first pixel's word
             move.w  #11,(a2)+
             move.w  #$040,(a2)+
             move.w  d4,(a2)+
             move.w  #$042,(a2)+
-            move.w  d5,(a2)+
+            move.w  d6,(a2)+
             move.l  #$00500000,(a2)+
             move.w  #$052,(a2)+
-            move.w  d2,(a2)+
-            move.w  V_Lm(a5),d0
-            add.w   d0,d0
-            add.w   d0,d0
+            move.w  d7,(a2)+
+            add.w   d2,d2
+            add.w   d2,d2               ; 4m
             move.w  #$062,(a2)+
-            move.w  d0,(a2)+            ; BMOD = 4m
-            move.w  V_LM(a5),d4
-            add.w   d4,d4
-            add.w   d4,d4
-            sub.w   d4,d0
+            move.w  d2,(a2)+
+            add.w   d3,d3
+            add.w   d3,d3
+            sub.w   d3,d2               ; 4m - 4M
             move.w  #$064,(a2)+
-            move.w  d0,(a2)+            ; AMOD = 4m - 4M
-            swap    d1
+            move.w  d2,(a2)+
+            move.l  d1,d0
+            swap    d0
             move.w  #$048,(a2)+
-            move.w  d1,(a2)+
-            move.w  #$054,d4
-            swap    d1
+            move.w  d0,(a2)+
             move.w  #$04A,(a2)+
             move.w  d1,(a2)+
-            swap    d1
-            move.w  d4,(a2)+
-            move.w  d1,(a2)+
-            swap    d1
+            move.w  #$054,(a2)+
+            move.w  d0,(a2)+
             move.w  #$056,(a2)+
             move.w  d1,(a2)+
             move.w  #$058,(a2)+
-            lsl.w   #6,d3
-            addq.w  #2,d3
-            move.w  d3,(a2)+            ; BLTSIZE: steps x 2 words
+            lsl.w   #6,d5
+            addq.w  #2,d5
+            move.w  d5,(a2)+            ; BLTSIZE: steps x 2 words
             addq.w  #1,V_NEDGES(a5)
-.none:      rts
+.none:      move.l  (sp)+,d7
+.out0:      rts
 
-; kof: k(i), in d0.w = i. Out d0.w. Clobbers d1.
-kof:        subq.w  #1,d0
-            move.w  V_Lm(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            muls.w  d1,d0
-            move.w  V_LE0(a5),d1
-            ext.l   d1
-            add.l   d1,d0
-            move.w  V_LM(a5),d1
-            add.w   d1,d1
-            add.w   d1,d1
-            bsr.s   fdivs
-            addq.w  #1,d0
-            rts
+; BLTCON1 per octant (flags: bit 0 left, bit 1 x major): LINE + SING, then
+; y major right / left (SUL), x major right (SUD) / left (SUD + AUL)
+con1tab:    dc.b    $03,$0B,$13,$17
 
-; fdivs: d0.w = floor(d0.l / d1.w), d1 > 0. divs rounds towards zero.
-fdivs:      divs.w  d1,d0
-            btst    #31,d0              ; remainder < 0: rounded up, take one off
-            beq.s   .ok
-            subq.w  #1,d0
-.ok:        rts
-
-; cdivs: d0.w = ceil(d0.l / d1.w), d1 > 0.
-cdivs:      divs.w  d1,d0
+; lastx: the last step of an x-major line cut at the bottom.
+;   in d5 = h1 = hi - 1 - y1 (< m), d2 m, d3 M. Out d5. Clobbers d0.
+;   last = min(M, ceil((4M h1 - e0) / 4m))
+lastx:      move.w  d3,d0
+            add.w   d0,d0
+            add.w   d0,d0
+            muls.w  d5,d0               ; 4M h1
+            move.w  d3,d5
+            add.w   d5,d5
+            ext.l   d5
+            add.l   d5,d0               ; + 2M
+            move.w  d2,d5
+            add.w   d5,d5
+            add.w   d5,d5
+            ext.l   d5
+            sub.l   d5,d0               ; - 4m
+            divs.w  d5,d0
             swap    d0
-            tst.w   d0                  ; remainder > 0: rounded down, add one
-            ble.s   .le
+            tst.w   d0
+            ble.s   .c
             swap    d0
             addq.w  #1,d0
-            rts
-.le:        swap    d0
+            bra.s   .d
+.c:         swap    d0
+.d:         cmp.w   d3,d0
+            ble.s   .e
+            move.w  d3,d0
+.e:         move.w  d0,d5
             rts
 
+            cnop    0,2
 emptylist:  dc.w    0
 
             cnop    0,2

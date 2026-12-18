@@ -393,3 +393,21 @@ stage 2 (JS owned the blit list then).
 
 **Tools:** `tools/checkedges.ts` (no emulator):
 `npx esbuild fxtests/tools/checkedges.ts --bundle --platform=node --format=esm --outfile=/tmp/checkedges.mjs && node /tmp/checkedges.mjs [lines] [poses]`
+
+## Maze live: optimisation pass
+
+Same 180 random poses before and after each step (`tools/asm10.py 30`, seed fixed), % of a PAL frame,
+avg / worst; busy = 68000 hook + blitter list. Single items from a least-squares fit over all poses.
+
+| step | busy, corridors 16 | busy, open 16 | frames > 100% (all 180) | one edge line | one ray + per grid step |
+|------|-------------------|---------------|-------------------------|---------------|-------------------------|
+| before | 63.5 / 118.8 | 69.5 / 112.8 | 18 | 1.68% (2,381 cycles) | 0.88% (1,243) + 0.062% (88) |
+| 1. mask line routine | 62.0 / 113.3 | 66.8 / 98.8 | 11 | 1.09% (1,545) | unchanged |
+
+**Step 1, the mask's line routine:** everything in registers (was: 13 words of state in memory), and at
+most one divide a line (was 2-3): for a top-cut x-major line the walk's row count at the first kept step
+is the cut itself, so only the step needs a divide; a vertical line never steps sideways, so it needs none.
+Mask list 6.9 / 21.9 -> 5.1 / 15.3 (corridors, 16), 8.9 / 20.1 -> 6.3 / 13.7 (open, 16). Bit-exact: 1,126
+runs, 0 different. Not done: a reciprocal table instead of the divide - at these widths (21-bit numerator)
+it needs two 16x16 multiplies on the 68000, no cheaper than one divs; and prebuilt list words - the list's
+layout moves every frame (1 to 3 area blits before the lines), so it would change the output.

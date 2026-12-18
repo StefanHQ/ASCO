@@ -48,7 +48,8 @@ with sync_playwright() as p:
                 for tries in range(20):         # a frame whose run was skipped (started late) has an empty blit list
                     r = pg.evaluate("""(() => { const i = window.mazeLive.asmInfo(), st = window.mazeLive.status();
                         const lines = (st.end - st.start + 313) % 313;
-                        return Object.assign({}, i.last.parts, { blit: lines / 313 * 100 }); })()""")
+                        return Object.assign({}, i.last.parts, { blit: lines / 313 * 100, nrays: i.last.stats.rays,
+                            nsteps: i.last.stats.steps, nedges: i.last.edges, nspans: i.last.spans }); })()""")
                     if r['blit'] > 1: break
                     time.sleep(0.02)
                 r['busy'] = r['hook'] + r['blit']   # the hook, then the blitter list it feeds: one after the other
@@ -66,3 +67,27 @@ print('map        sp | ' + ' | '.join('%11s' % k for k in keys) + ' | busy > 100
 for (m, sp), cs in costs.items():
     cells = ['%4.1f / %4.1f' % (sum(c[k] for c in cs) / len(cs), max(c[k] for c in cs)) for k in keys]
     print('%-10s %2d | ' % (['corridors', 'open'][m], sp) + ' | '.join('%11s' % x for x in cells) + ' | %d of %d' % (sum(1 for c in cs if c['busy'] > 100), len(cs)))
+
+# --- single items: least-squares fits over every pose measured above -----------------------------------
+def lsq(rows, ys):
+    """Solves the normal equations (A'A) x = A'y for a few columns; pure Python, no numpy needed."""
+    n = len(rows[0])
+    ata = [[sum(r[i] * r[j] for r in rows) for j in range(n)] for i in range(n)]
+    aty = [sum(r[i] * y for r, y in zip(rows, ys)) for i in range(n)]
+    for c in range(n):                              # Gauss-Jordan
+        p = max(range(c, n), key=lambda k: abs(ata[k][c]))
+        ata[c], ata[p], aty[c], aty[p] = ata[p], ata[c], aty[p], aty[c]
+        for k in range(n):
+            if k != c and ata[c][c]:
+                f = ata[k][c] / ata[c][c]
+                ata[k] = [a - f * b for a, b in zip(ata[k], ata[c])]
+                aty[k] -= f * aty[c]
+    return [aty[i] / ata[i][i] for i in range(n)]
+
+allc = [c for cs in costs.values() for c in cs]
+CYC = 2 * 313 * 227 / 100                           # CPU cycles in 1% of a PAL frame
+m0, m1 = lsq([[1, c['nedges']] for c in allc], [c['mask'] for c in allc])
+r0, r1, r2 = lsq([[1, c['nrays'], c['nsteps']] for c in allc], [c['rays'] for c in allc])
+print('\nsingle items (fit over all %d poses), %% of a frame (CPU cycles):' % len(allc))
+print('  mask list: %.2f%% (%d) a frame + %.3f%% (%d) per edge line' % (m0, m0 * CYC, m1, m1 * CYC))
+print('  rays:      %.2f%% (%d) a frame + %.3f%% (%d) per ray + %.4f%% (%d) per grid step' % (r0, r0 * CYC, r1, r1 * CYC, r2, r2 * CYC))
