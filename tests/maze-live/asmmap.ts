@@ -46,7 +46,8 @@ export const OUT = {
     T_COP: 64,                              // .l stamp after the copper list (roll mode; else right after T_EDGES)
     EROLL: 68,                              // the roll this run drew (roll mode)
     ERMODE: 70,                             // 0 = test 10's layout, 1 = roll (test 12)
-    COUNT: 0x48, SPANS: 0x4A,               // span count, then 6 words a span (fixed.ts SpanRec): up to 400
+    NOLD: 72,                               // roll mode: last frame's lines drawn again first (erase by redraw)
+    COUNT: 0x4C, SPANS: 0x4E,               // span count, then 6 words a span (fixed.ts SpanRec): up to 400
     NRUNS: 0x1400, RUNS: 0x1402,            // run count, then 3 words a run: x0, x1, level
 } as const;
 
@@ -83,6 +84,7 @@ export const RC = {
     PFRAMES: 104,   // out .w frames in the loaded path
     RMODE: 106,     // in  .w 0 = test 10's layout, 1 = roll (test 12: 400 columns, full-height mask, the copper shear)
     ROLL: 108,      // in  .w roll mode: the roll, -68..68 (1024 a turn)
+    EDGE: 110,      // in  .l roll mode: the edge plane (180 rows of 52 bytes); JS clears it before starting
 } as const;
 export const CTL_BYTES = 512;           // JS clears this much at start (128 up is the stage's own)
 export const RAY_MAGIC = 0x4D5A5259;    // 'MZRY'

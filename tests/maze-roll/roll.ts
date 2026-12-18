@@ -171,6 +171,30 @@ export function maskBlitsRoll(e: REdges, plane: number): Blit[] {
     return blits;
 }
 
+/** The mask without a clear: the lines go into a separate edge plane, which is kept clean by drawing last
+ *  frame's lines again first (XOR: the same blit toggles the same pixels back); then one fill reads the
+ *  edges (A) and writes every word of the mask (D). Blit lists run in order, so one edge plane serves all
+ *  buffers. Setup, old lines, new lines, fill. */
+export function maskBlitsRollErase(e: REdges, old: RowPlan[], edge: number, plane: number): Blit[] {
+    const blits: Blit[] = [[
+        [REG.BLTAFWM, 0xFFFF], [REG.BLTALWM, 0xFFFF],
+        [R.ADAT, 0x8000], [R.BDAT, 0xFFFF],
+        [R.CMOD, STRIDE], [R.DMOD, STRIDE],
+    ]];
+    for (const p of old) blits.push(lineBlit(p, edge));
+    for (const p of e.plans) blits.push(lineBlit(p, edge));
+    const off = (BH - 1) * STRIDE + (WORDS - 1) * 2, a = edge + off, d = plane + off;
+    blits.push([
+        [REG.BLTCON0, 0x09F0], [REG.BLTCON1, 0x0012],
+        [REG.BLTAFWM, 0xFFFF], [REG.BLTALWM, 0xFFFF],
+        [R.APTH, a >>> 16], [R.APTL, a & 0xFFFF],
+        [R.DPTH, d >>> 16], [R.DPTL, d & 0xFFFF],
+        [R.AMOD, 0], [R.DMOD, 0],
+        [REG.BLTSIZE, (BH << 6) | WORDS],
+    ]);
+    return blits;
+}
+
 // --- software model and truths -------------------------------------------------------------------------
 export const GW = BW + PAD;                     // grid width: column x is index x + PAD
 export type Grid = Uint8Array;                  // GW x BH, 0 or 1

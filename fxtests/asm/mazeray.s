@@ -119,8 +119,9 @@ O_PFRAME    equ     62          ; path mode: the path frame this run played
 O_TCOP      equ     64          ; .l stamp after the copper list (roll mode; else right after O_TEDGES)
 O_EROLL     equ     68          ; the roll this run drew
 O_ERMODE    equ     70          ; 0 = test 10's layout, 1 = roll
-O_COUNT     equ     $48
-O_SPANS     equ     $4A
+O_NOLD      equ     72          ; roll mode: last frame's lines drawn again first (erase)
+O_COUNT     equ     $4C
+O_SPANS     equ     $4E
 O_NRUNS     equ     $1400
 O_RUNS      equ     $1402
 
@@ -156,6 +157,7 @@ C_UNPCC     equ     100         ; .l out: colour clocks the last load took
 C_PFRAMES   equ     104         ; out: frames in the path
 C_RMODE     equ     106         ; 0 = test 10's layout, 1 = roll (test 12)
 C_ROLL      equ     108         ; roll mode: the roll, -68..68 (1024 a turn)
+C_EDGE      equ     110         ; .l roll mode: the edge plane (180 rows of 52 bytes, JS clears it once)
 ; private (128 up)
 C_RAYS      equ     128
 C_STEPS     equ     130
@@ -236,6 +238,10 @@ V_RMODE     equ     302         ; this run's layout
 V_ROLL      equ     304         ; this run's roll
 V_CR0       equ     306         ; roll + 256 each buffer's copper list was built for (0 = none)
 V_NONE      equ     312         ; outline: the row of a column with nothing open (0 roof, rows floor)
+V_OLDP      equ     314         ; .l roll: the last list's line groups (drawn again to erase them)
+V_OLDN      equ     318         ; roll: how many
+V_NEWP      equ     320         ; .l roll: this list's line groups
+V_NOLD      equ     324         ; roll: line groups copied into this list
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
 VERSION     equ     7
@@ -622,6 +628,7 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  V_RMODE(a5),O_ERMODE(a0)
             move.w  V_DRAW(a5),O_EDRAW(a0)
             move.w  V_NEDGES(a5),O_NEDGES(a0)
+            move.w  V_NOLD(a5),O_NOLD(a0)
             move.w  V_LO(a5),O_LO(a0)
             move.w  V_HI(a5),O_HI(a0)
             move.w  V_SCALE(a5),O_ESCALE(a0)
@@ -1197,9 +1204,11 @@ masklist:   move.l  V_WBUF(a5),a4
             move.w  V_HI(a5),d1
             sub.w   d0,d1
             ble     .end                ; no band: no edges, no fill
+            tst.w   V_RMODE(a5)
+            bne.s   .noclr              ; roll: no clear (the fill writes every word)
             moveq   #0,d2
             bsr     area
-            cmp.w   #1,V_PARTS(a5)
+.noclr:     cmp.w   #1,V_PARTS(a5)
             beq     .end
             move.w  #6,(a2)+            ; line setup
             move.l  #$0044FFFF,(a2)+
@@ -1210,8 +1219,11 @@ masklist:   move.l  V_WBUF(a5),a4
             move.w  V_STRIDE(a5),(a2)+
             move.w  #$066,(a2)+
             move.w  V_STRIDE(a5),(a2)+
+            tst.w   V_RMODE(a5)
+            beq.s   .noer
+            bsr     erase               ; roll: last frame's lines again, then ours, into the edge plane
 
-            lea     CEIL,a6             ; the edges: the roof's outline
+.noer:      lea     CEIL,a6             ; the edges: the roof's outline
             clr.w   V_NONE(a5)
             bsr     outline
             tst.w   V_RMODE(a5)
@@ -1229,11 +1241,13 @@ masklist:   move.l  V_WBUF(a5),a4
             move.w  V_HI(a5),d0
             subq.w  #1,d0
             mulu.w  V_STRIDE(a5),d0
-            add.l   a1,d0
             moveq   #0,d1
             move.w  V_STRIDE(a5),d1
             subq.l  #2,d1
-            add.l   d1,d0               ; the band's last word
+            add.l   d1,d0               ; the band's last word, from the plane's start
+            move.l  d0,d1
+            add.l   a1,d0               ; A: the lines (the mask itself; roll: the edge plane)
+            add.l   V_MASKP(a5),d1      ; D: the mask
             move.w  #$050,(a2)+
             swap    d0
             move.w  d0,(a2)+
@@ -1241,11 +1255,11 @@ masklist:   move.l  V_WBUF(a5),a4
             swap    d0
             move.w  d0,(a2)+
             move.w  #$054,(a2)+
-            swap    d0
-            move.w  d0,(a2)+
+            swap    d1
+            move.w  d1,(a2)+
             move.w  #$056,(a2)+
-            swap    d0
-            move.w  d0,(a2)+
+            swap    d1
+            move.w  d1,(a2)+
             move.l  #$00640000,(a2)+
             move.l  #$00660000,(a2)+
             move.w  #$058,(a2)+
@@ -1257,6 +1271,29 @@ masklist:   move.l  V_WBUF(a5),a4
             or.w    d1,d0
             move.w  d0,(a2)+
 .end:       clr.w   (a2)+
+            tst.w   V_RMODE(a5)
+            beq.s   .r
+            move.l  V_NEWP(a5),V_OLDP(a5)   ; roll: the next list erases these
+            move.w  V_NEDGES(a5),V_OLDN(a5)
+.r:         rts
+
+; erase: roll mode: copies the last list's line groups into this one (the same
+; XOR blits clear the same pixels), then points the lines that follow at the
+; edge plane. Each group: a count and 11 register / value pairs, 23 words.
+; Twin: maskBlitsRollErase. Clobbers d0, d7, a0; sets a1.
+erase:      move.l  V_OLDP(a5),a0
+            move.w  V_OLDN(a5),d7
+            move.w  d7,V_NOLD(a5)
+            subq.w  #1,d7
+            bmi.s   .none
+.g:         FEED
+            moveq   #10,d0
+.w:         move.l  (a0)+,(a2)+         ; 11 longs
+            dbf     d0,.w
+            move.w  (a0)+,(a2)+         ; and a word
+            dbf     d7,.g
+.none:      move.l  a2,V_NEWP(a5)
+            move.l  C_EDGE(a5),a1
             rts
 
 ; outline: the edge lines of one open region (a6 = its rows, 2 words a span:

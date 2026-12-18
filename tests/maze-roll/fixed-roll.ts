@@ -12,7 +12,7 @@
 import { faceUnbrokenI, cellIndex, planRowsI, ANG, ONE, RECIP_MIN, RECIP_N, type QPose, type Tables, type IHit, type SpanRec, type RunRec } from '../maze-live/fixed';
 import { FOCAL, type Stats } from '../maze-live/maze';
 import { cpuBlitList, Copper, REG } from '../../amigo/src/amigo';
-import { BW, BH, STRIDE, FETCH, MARGIN, SHIFTS, maskBlitsRoll, type REdges } from './roll';
+import { BW, BH, STRIDE, FETCH, MARGIN, SHIFTS, maskBlitsRoll, maskBlitsRollErase, type REdges } from './roll';
 import type { RowPlan } from '../maze-live/mask90';
 
 export const ROLL_MAX = 68;                     // 23.9 degrees: tan * 89.5 stays inside the 40 px margin
@@ -154,6 +154,12 @@ export function withPts(e: REdges): REdges {
 
 export const maskListRollI = (spans: SpanRec[], K: RollK, plane: number): number[] =>
     cpuBlitList(maskBlitsRoll(edgesRollI(spans, K), plane));
+
+/** The asm's list (erase by redraw): setup, `old` lines again, this frame's lines, the fill. */
+export const maskListRollEraseI = (spans: SpanRec[], K: RollK, plane: number, edge: number, old: RowPlan[]): number[] =>
+    cpuBlitList(maskBlitsRollErase(edgesRollI(spans, K), old, edge, plane));
+/** One line group as list words: count, then 11 register / value pairs. */
+export const LINE_GROUP_WORDS = 23;
 
 /** The two line planes: rows of 52 bytes (a zero pad word, then 25 words), LINE_STRIDE apart. */
 export function linePlanesRollI(runs: RunRec[], patterns: number[][]): Uint8Array {

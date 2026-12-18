@@ -20,14 +20,15 @@ import { HALF, K, setMap, startPose, drawDist, camOf, walk, shadeRuns, testPoses
 import { paletteOf, classRed, colourAt, floorColours, patternTable, type Shade } from './maze-live/dither';
 import { makeTables, mapBytes, quantise, poseOf, makeThresholds, patternData, shadeRunsI, packSpans, packRuns, SPAN_WORDS, type QPose } from './maze-live/fixed';
 import { RAY, RC, OUT, CTL_BYTES, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
+import type { RowPlan } from './maze-live/mask90';
 import {
-    rollOf, buildSpansRoll, edgesRoll, maskBlitsRoll, modelMaskRoll, truthRoll, truthMaskRoll, diffRoll, readMaskRoll,
+    rollOf, buildSpansRoll, edgesRoll, maskBlitsRollErase, modelMaskRoll, truthRoll, truthMaskRoll, diffRoll, readMaskRoll,
     screenTruth, onScreen, offsOf, fetchOf, BW, BH, SHOW, PAD, STRIDE, FETCH, GW, MAX_DEG,
     type Roll, type REdges, type Grid,
 } from './maze-roll/roll';
 import {
-    makeU4, rollK, rollSteps, buildSpansRollI, linePlanesRollI, maskListRollI, copperRollI, edgesRollI, withPts, offI,
-    LINE_STRIDE, type RollK,
+    makeU4, rollK, rollSteps, buildSpansRollI, linePlanesRollI, maskListRollEraseI, copperRollI, edgesRollI, withPts, offI,
+    LINE_STRIDE, LINE_GROUP_WORDS, type RollK,
 } from './maze-roll/fixed-roll';
 
 const { MAP, ST, REG, LINES_PER_FRAME } = Amigo;
@@ -39,6 +40,8 @@ const CPU_LIST = 0x0B0000;
 const LINE_BASE = 0x011000, MASK_BASE = 0x012000;
 const linePlane = (b: number, p: number): number => LINE_BASE + b * 0x100 + p * LINE_STRIDE;   // one 52-byte row a plane
 const maskPlane = (b: number): number => MASK_BASE + b * 0x2800;                                // 180 rows of 52 bytes
+const EDGE = 0x01A000;                                      // the edge plane: lines only, erased by drawing them again
+const CHIP_END = EDGE + 0x2800;
 const FIRST_LINE = 0x2C;
 const PF2 = REG.COLOR00 + 2 * 9;                            // the mask's colour: floor and ceiling
 const V_SHOWN = 164;                                        // mazeray.s private: the buffer on show + 1
@@ -68,6 +71,7 @@ interface Frame {
     same: boolean;              // asm: the run equals the twin
 }
 let last: Frame | null = null;
+let godOld: RowPlan[] = [];                                 // god mode: the lines last frame drew into the edge plane
 
 /** God mode's copper list of one buffer (the asm writes its own: rollcop, twin copperRollI). */
 function copperList(b: number, r: Roll): number[] {
@@ -115,7 +119,8 @@ function renderGod(E: VAmigaHook, p: Pose, spacing: number): Frame {
     const runs = shadeRuns(cam, spans, SH);
     const edges = edgesRoll(spans);
     linePlanes(runs).forEach((bytes, i) => E.writeBytes(linePlane(S.draw, i), bytes));
-    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlitsRoll(edges, maskPlane(S.draw))));
+    E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlitsRollErase(edges, godOld, EDGE, maskPlane(S.draw))));
+    godOld = edges.plans;
     Amigo.setCpuBlits(E, true, CPU_LIST);
     const cop = copperList(S.draw, roll);
     E.writeWords(COP[S.draw], cop);
@@ -135,6 +140,7 @@ const asm = {
     on: false, lastFrame: -1, checked: 0, bad: 0, badList: [] as string[], parts: [] as Parts12[], shows: [] as [number, number][],
     quiet: 0,                   // runs not to check (their inputs changed under them)
     mapData: mapBytes(),
+    prevFrame: -1, prevPlans: [] as RowPlan[],  // the run before: its lines are the ones the next list erases
 };
 let asmLast: Frame | null = null;
 const be16 = (c: Uint8Array, a: number): number => (c[a] << 8) | c[a + 1];
@@ -168,8 +174,8 @@ function asmStart(E: VAmigaHook): boolean {
     asm.mapData = mapBytes();
     E.writeBytes(RAY.MAP, asm.mapData);
     E.chip().fill(0, RAY.CTL, RAY.CTL + CTL_BYTES);
-    E.chip().fill(0, LINE_BASE, maskPlane(3));
-    Object.assign(asm, { lastFrame: -1, checked: 0, bad: 0, badList: [], parts: [], shows: [], quiet: 2 });
+    E.chip().fill(0, LINE_BASE, CHIP_END);
+    Object.assign(asm, { lastFrame: -1, checked: 0, bad: 0, badList: [], parts: [], shows: [], quiet: 2, prevFrame: -1, prevPlans: [] });
     for (let b = 0; b < 3; b++) {
         E.write32(RAY.CTL + RC.COP0 + 4 * b, COP[b]);
         E.write32(RAY.CTL + RC.LINE0 + 4 * b, linePlane(b, 0));
@@ -178,6 +184,7 @@ function asmStart(E: VAmigaHook): boolean {
     E.write16(RAY.CTL + RC.PLANES, 2);
     E.write16(RAY.CTL + RC.SCALE, 1);
     E.write16(RAY.CTL + RC.RMODE, 1);
+    E.write32(RAY.CTL + RC.EDGE, EDGE);
     E.write16(RAY.CTL + RC.ON, 1);
     asmPose(E, pose, ui.spacing);
     E.pokeReg(PF2, pal[colIdx(0)]);                         // flat: the asm's lists write no colour
@@ -190,6 +197,8 @@ function asmStop(E: VAmigaHook): void {
     E.write32(MAP.STATUS + ST.HOOK, 0);
     E.write16(RAY.CTL + RC.ON, 0);
     asm.on = false;
+    E.chip().fill(0, EDGE, CHIP_END);                       // god mode starts on a clean edge plane
+    godOld = [];
 }
 /** The input for the next run: what the joystick would give the 68000. */
 function asmPose(E: VAmigaHook, p: Pose, spacing: number): void {
@@ -254,7 +263,16 @@ function asmRead(E: VAmigaHook): Frame | null {
     chk('runs', runWords, packRuns(truns));
     chk('line planes', [...c.slice(linePlane(draw, 0), linePlane(draw, 0) + STRIDE), ...c.slice(linePlane(draw, 1), linePlane(draw, 1) + STRIDE)],
         [...planes.slice(0, STRIDE), ...planes.slice(LINE_STRIDE, LINE_STRIDE + STRIDE)]);
-    chk('blit list', list, maskListRollI(spans, Kr, maskPlane(draw)));
+    // the list: setup, last run's lines again (erase), this run's lines, the fill
+    const nold = be16(c, o + OUT.NOLD), head = 13, cut = head + nold * LINE_GROUP_WORDS;
+    const plans = edgesRollI(spans, Kr).plans;
+    chk('blit list', [...list.slice(0, head), ...list.slice(cut)], maskListRollEraseI(spans, Kr, maskPlane(draw), EDGE, []));
+    if (asm.prevFrame === frame - 1) {
+        chk('erase count', [nold], [asm.prevPlans.length]);
+        chk('erase lines', list.slice(head, cut),
+            Amigo.cpuBlitList(maskBlitsRollErase({ plans: [], roof: 0, floor: 0 }, asm.prevPlans, EDGE, maskPlane(draw))).slice(head, cut));
+    }
+    asm.prevFrame = frame; asm.prevPlans = plans;
     chk('copper list', cop, copperRollI(linePlane(draw, 0), maskPlane(draw), Kr));
     if (asm.quiet > 0) asm.quiet--;
     else {
@@ -288,7 +306,7 @@ function setColours(E: VAmigaHook): void {
 }
 
 function setup(E: VAmigaHook): void {
-    E.chip().fill(0, LINE_BASE, maskPlane(3));
+    E.chip().fill(0, LINE_BASE, CHIP_END);
     E.pokeReg(REG.DMACON, 0x7FFF);
     E.pokeReg(REG.BPLCON0, 0x3600);                         // 3 planes, dual playfield
     E.pokeReg(REG.BPLCON1, 0x0000);
@@ -405,7 +423,7 @@ function finishVerify(t: VerifyTask): void {
             ' on top (' + moved.length + ' cases)');
         out.push('  blitter: runs alongside the CPU (fed between rays), not timed separately here');
     } else {
-        out.push('  blitter (clear, ' + avg('edges').toFixed(0) + ' edge lines, full-height fill): ' + avg('cost').toFixed(1) + ' / ' + max('cost').toFixed(1) +
+        out.push('  blitter (last frame\'s lines again, ' + avg('edges').toFixed(0) + ' edge lines, full-height fill): ' + avg('cost').toFixed(1) + ' / ' + max('cost').toFixed(1) +
             (r.some((x) => x.late) ? ' (some late)' : ''));
         out.push('  CPU (rays, shade, planes, mask list): god mode, JS - not measured here');
     }
