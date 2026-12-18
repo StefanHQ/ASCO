@@ -36,6 +36,7 @@ export default defineConfig({
                 vectorAsm: resolve(__dirname, 'tests/11-vector-asm.html'),
                 mazeLine: resolve(__dirname, 'tests/09-maze-line.html'),
                 mazeLive: resolve(__dirname, 'tests/10-maze-live.html'),
+                mazeRoll: resolve(__dirname, 'tests/12-maze-roll.html'),
                 index: resolve(__dirname, 'tests/index.html'),
             },
         },

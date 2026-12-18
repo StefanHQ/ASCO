@@ -549,3 +549,33 @@ step is more than the ~1% estimate: 1/z at both ends of each span is two multipl
 - `tools/path10.py`: the numbers above, headless (live on the same walk vs path, every packer, the 68000's
   unpacked bytes against the bake). Needs as for test 9.
 
+
+## Maze roll (test 12)
+
+**Headline (god mode, rays every 32, 2 maps x 12 poses x rolls -24..24, % of a frame):** blitter **56 avg /
+65 worst** (test 10 unrolled: ~22), copper ~120 instructions (~0.4% CPU, estimated). Blitter vs model 0 px,
+picture vs model 0 px (the copper shear checked on the chipset), on screen vs a 3D truth 0.2% of pixels
+(edge rounding).
+
+**What:** test 10's maze rolled around the view axis, up to +-24 degrees. Page `tests/12-maze-roll.html`
+(roll slider). JS does the CPU work; display, copper and blitter are real.
+
+**How:** the roll is split in two (`tests/maze-roll/roll.ts`):
+- the drawing: a 400-column buffer, rays with an x zoom (cos), walls still vertical columns (the line
+  planes stay one row, repeated), only the roof and floor edge points move: `cos (sin X - K/z)` and
+  `cos (sin X + K/z)`, two multiplies per wall edge for both.
+- the copper: a horizontal shear, one whole pixel per line. BPLCON1 for the pixels (both playfields),
+  the modulos for whole words, DDFSTRT one word early. The 400 px buffer allows 40 px each way.
+- the floor is not the roof mirrored any more (the horizon is tilted in the buffer): one full-height mask
+  holds both outlines, one fill. The floor's sloped lines use the same shifts as the roof's
+  (`checkroll.ts tune`).
+
+**Cost by roll (blitter, avg):** 0 deg 51%, 12 deg 57%, 24 deg 58%: the full-height, 400-wide clear and
+fill are most of it. The per-line floor gradient (`floor: bands`) can't follow a tilted horizon; `flat` is
+one colour.
+
+**Files:** `tests/12-maze-roll.ts`, `tests/maze-roll/roll.ts` (geometry, mask blits, model, truths),
+`maze-live/maze.ts` (`castU`: a ray at a view-plane position).
+- `tools/checkroll.ts`: model vs per-column truth and screen vs 3D truth, no emulator (`tune`: search the
+  line shifts). `npx esbuild fxtests/tools/checkroll.ts --bundle --platform=node --format=esm --outfile=/tmp/checkroll.mjs && node /tmp/checkroll.mjs`
+- `tools/run12.py`: headless Verify on both maps, pictures at 1:1 (`shots`: pictures only).
