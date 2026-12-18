@@ -482,3 +482,19 @@ Picture vs model and blitter vs model 0 px at every spacing, both maps.
 
 **Default:** rays every 32 (was 16): bisection has 0 wrong columns against the truth at every spacing on 600
 random poses (`checkcorners.ts` on `exp/maze-corners-far`), and every pose in the sweep above keeps 50 fps.
+
+## Maze live: storing frames along a preset path (measured, not built)
+
+**Headline: the span lists of a path pack about 90%: ~2 KB per second of path -> ~0.2 KB per second (about
+12 KB a minute), for an estimated ~1% of a frame to unpack** (estimate from the instruction count: recomputing
+1/z at both ends of ~3 spans a frame; unpacking ~7 bytes a frame is next to nothing). Rays are two thirds of
+the frame's work, so storing only the span lists leaves ~9-14% of a frame on average for playback.
+
+How the -90% builds up (`tools/pathpack.ts` + `tools/pathpack.py`, a 30 s walk per map, rays every 32):
+- per span only the start column (9 bits) and the wall (7 bits): -82% unpacked. The end column is the next
+  span's start; 1/z is recomputed from the wall.
+- then LZ4: -90% (fast to unpack). A deflate-class packer (Shrinkler and the like): -93 / -94%, slower.
+- RLE does nothing (+5%): the data has no runs. LZ4 on the full 12-byte records alone: -46 / -54%.
+
+Per-frame sizes on random views (`tools/spansizes.ts`, rays every 32), avg / worst: span list 29-44 / 156
+bytes, shade runs 39-59 / 168, mask blit list 236-367 / 928.
