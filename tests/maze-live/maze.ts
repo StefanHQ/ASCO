@@ -177,6 +177,7 @@ export interface Span {
     x0: number; x1: number;                 // columns, inclusive
     key: number; side: 0 | 1; plane: number;
     ya: number; yb: number;                 // the top edge (rows above the horizon, real) at the centre of x0 and of x1
+    iz0: number; iz1: number;               // 1 / z at x0 and x1: everything after the ray stage works from these
 }
 
 /** A run of columns that share one shade level. Fog varies along a wall, so one span becomes several
@@ -229,9 +230,10 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
     for (let i = 0; i + 1 < xs.length; i++) refine(xs[i], hits[i], xs[i + 1], hits[i + 1]);
     return starts.map((s, i) => {
         const x0 = s.x, x1 = (i + 1 < starts.length ? starts[i + 1].x : W) - 1;
+        const iz0 = invZ(cam, s.hit.side, s.hit.plane, x0), iz1 = invZ(cam, s.hit.side, s.hit.plane, x1);
         return {
             x0, x1, key: s.hit.key, side: s.hit.side, plane: s.hit.plane,
-            ya: topEdge(cam, s.hit.side, s.hit.plane, x0), yb: topEdge(cam, s.hit.side, s.hit.plane, x1),
+            ya: HALF - K * iz0, yb: HALF - K * iz1, iz0, iz1,
         };
     });
 }
@@ -241,7 +243,7 @@ export function buildSpans(cam: Cam, spacing: number, st: Stats): Span[] {
 export function shadeRuns(cam: Cam, spans: Span[], sh: Shade): Run[] {
     const out: Run[] = [];
     for (const s of spans) {
-        const u0 = invZ(cam, s.side, s.plane, s.x0), u1 = invZ(cam, s.side, s.plane, s.x1);
+        const u0 = s.iz0, u1 = s.iz1;
         const du = s.x1 === s.x0 ? 0 : (u1 - u0) / (s.x1 - s.x0);
         let u = u0, start = s.x0, lvl = -1;
         for (let x = s.x0; x <= s.x1; x++, u += du) {

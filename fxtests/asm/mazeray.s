@@ -1,0 +1,505 @@
+; ---------------------------------------------------------------------------
+; mazeray: the maze's ray stage on the 68000 (ASCO fxtests, test 10, stage 1)
+;
+; Casts sparse grid rays, bisects where neighbours hit different (or broken)
+; wall planes, and writes the span list the rest of the frame is built from.
+; Bit-exact twin: tests/maze-live/fixed.ts (castI, faceUnbrokenI, invzI,
+; buildSpansI). Layout: tests/maze-live/asmmap.ts (same numbers as below).
+;
+; Run as the host's per-frame hook (ST_HOOK): the host calls it inside its
+; vertical blank and times it (ST_HSTART / ST_HEND). JS writes the pose into
+; the control block each frame (it stands in for the joystick) and reads the
+; span list back. The output is double buffered: a run writes one buffer and
+; only then points READY at it, so a reader always gets a whole list - also
+; when a run is longer than the time to the next frame.
+;
+; The grid walk needs no reciprocal: instead of comparing distX / |dx| with
+; distY / |dy| it compares A = distX * |dy| with B = distY * |dx| and adds
+; |dy| * 256 or |dx| * 256 per step. Per ray: 2 muls (direction), 2 mulu
+; (start), then a compare and an add per grid step. Per span end: 1 muls,
+; 1 mulu and a reciprocal-table read for 1/z.
+;
+; Assembled with vasm 2.0f (Amiga-framework's pinned mirror):
+;   vasmm68k_mot -quiet -Fbin -m68000 -o fxtests/prebuilt/mazeray.bin fxtests/asm/mazeray.s
+; ---------------------------------------------------------------------------
+
+            org     $060000
+
+CUSTOM      equ     $dff000
+VPOSR       equ     $004
+
+CTL         equ     $064000
+OUT0        equ     $064100
+OUT1        equ     $065100
+PROF        equ     $066100
+SIN         equ     $067100
+UTAB        equ     $067B00
+RECIP       equ     $067E00
+MAP         equ     $069E00
+KEY         equ     $06A100
+CELL        equ     $06A380
+STARTS      equ     $06A500
+XS          equ     $06A780
+
+; output buffer header (tests/maze-live/asmmap.ts OUT)
+O_EPX       equ     0
+O_EPY       equ     2
+O_EANG      equ     4
+O_ESPACING  equ     6
+O_RAYS      equ     8
+O_STEPS     equ     10
+O_CELLS     equ     12
+O_COUNT     equ     14
+O_SPANS     equ     16
+
+; control block (public part: tests/maze-live/asmmap.ts RC)
+C_MAGIC     equ     0
+C_VERSION   equ     4
+C_ON        equ     6
+C_PX        equ     8
+C_PY        equ     10
+C_ANG       equ     12
+C_SPACING   equ     14
+C_PROF      equ     16
+C_FRAME     equ     18
+C_READY     equ     22
+; private: counters while a run is going, copied into its buffer at the end
+C_RAYS      equ     24
+C_STEPS     equ     26
+C_CELLS     equ     28
+V_SPACING   equ     30
+V_PX        equ     40          ; latched pose, 8.8
+V_PY        equ     42
+V_COS       equ     44          ; 2.14
+V_SIN       equ     46
+V_NSIN      equ     48          ; -sin
+V_NSTART    equ     50          ; span starts written
+V_NXS       equ     52          ; sparse columns
+V_ANG       equ     62
+V_PROFP     equ     54          ; .l profile write pointer, 0 = off
+V_WBUF      equ     58          ; .l the buffer this run writes
+
+MAGIC       equ     $4D5A5259   ; 'MZRY'
+VERSION     equ     2
+W           equ     320
+RECIP_MIN   equ     64          ; 0.25 cell in 8.8
+RECIP_MAX   equ     4095
+
+; ---------------------------------------------------------------------------
+; Entry: once a frame, from the host's vertical blank. Saves what it uses.
+; ---------------------------------------------------------------------------
+rayhook:    movem.l d0-d7/a0-a6,-(sp)
+            lea     CTL,a5
+            move.l  #MAGIC,C_MAGIC(a5)
+            move.w  #VERSION,C_VERSION(a5)
+            tst.w   C_ON(a5)
+            beq     .out
+            move.w  C_SPACING(a5),d1
+            beq     .out                ; no spacing: nothing sensible to do
+
+            ; latch the pose and what follows from it
+            move.w  C_PX(a5),V_PX(a5)
+            move.w  C_PY(a5),V_PY(a5)
+            move.w  d1,V_SPACING(a5)
+            move.w  C_ANG(a5),d0
+            move.w  d0,V_ANG(a5)
+            and.w   #1023,d0
+            add.w   d0,d0
+            lea     SIN,a0
+            move.w  0(a0,d0.w),d2       ; sin
+            move.w  d2,V_SIN(a5)
+            neg.w   d2
+            move.w  d2,V_NSIN(a5)
+            lea     512(a0),a0          ; cos = SIN[a + 256] (an index displacement only reaches 127)
+            move.w  0(a0,d0.w),V_COS(a5)
+            ; write the buffer READY does not point at
+            lea     OUT0,a0
+            tst.w   C_READY(a5)
+            bne.s   .wb
+            lea     OUT1,a0
+.wb:        move.l  a0,V_WBUF(a5)
+            clr.w   C_RAYS(a5)
+            clr.w   C_STEPS(a5)
+            clr.w   C_CELLS(a5)
+
+            ; profile: on when JS asks
+            clr.l   V_PROFP(a5)
+            lea     PROF,a0
+            clr.w   (a0)+
+            tst.w   C_PROF(a5)
+            beq.s   .noprof
+            move.l  a0,V_PROFP(a5)
+.noprof:
+            ; the sparse columns: 0, s, 2s, ... and always 319
+            lea     XS,a0
+            moveq   #0,d0
+            moveq   #0,d2
+.xs:        move.w  d0,(a0)+
+            addq.w  #1,d2
+            add.w   d1,d0
+            cmp.w   #W,d0
+            blo.s   .xs
+            sub.w   d1,d0
+            cmp.w   #W-1,d0
+            beq.s   .xsdone
+            move.w  #W-1,(a0)+
+            addq.w  #1,d2
+.xsdone:    move.w  d2,V_NXS(a5)
+
+            ; cast them all
+            lea     XS,a4
+            move.w  V_NXS(a5),d7
+            subq.w  #1,d7
+.castall:   move.w  (a4)+,d0
+            bsr     castp
+            dbf     d7,.castall
+
+            ; bisect between neighbours; column 0 starts the first span
+            move.w  #1,V_NSTART(a5)
+            clr.w   STARTS
+            lea     XS,a4
+            move.w  V_NXS(a5),d7
+            subq.w  #2,d7
+            bmi.s   .nopairs
+.pairs:     move.w  (a4),d0
+            move.w  2(a4),d1
+            addq.l  #2,a4
+            bsr     refine
+            dbf     d7,.pairs
+.nopairs:
+            ; the span list
+            move.l  V_WBUF(a5),a4
+            move.w  V_NSTART(a5),d7
+            move.w  d7,O_COUNT(a4)
+            lea     O_SPANS(a4),a4
+            moveq   #0,d6
+.sp:        lea     STARTS,a3
+            move.w  d6,d0
+            add.w   d0,d0
+            move.w  0(a3,d0.w),d5       ; x0
+            move.w  d5,(a4)
+            move.w  d6,d1
+            addq.w  #1,d1
+            cmp.w   d7,d1
+            bhs.s   .last
+            move.w  2(a3,d0.w),d4
+            subq.w  #1,d4               ; x1 = next start - 1
+            bra.s   .x1
+.last:      move.w  #W-1,d4
+.x1:        move.w  d4,2(a4)
+            lea     KEY,a1
+            move.w  d5,d0
+            add.w   d0,d0
+            move.w  0(a1,d0.w),d3       ; key of the ray at x0
+            move.w  d3,d0
+            lsr.w   #7,d0               ; side
+            move.w  d0,d1
+            lsl.w   #8,d1
+            move.w  d3,d2
+            and.w   #1,d2               ; step bit
+            or.w    d2,d1
+            move.w  d1,4(a4)            ; side << 8 | step bit
+            move.w  d3,d2
+            lsr.w   #1,d2
+            and.w   #63,d2              ; plane
+            move.w  d2,6(a4)
+            move.w  d0,d1               ; side
+            move.w  d5,d0               ; x0
+            bsr     invz
+            move.w  d0,8(a4)            ; 1/z at x0
+            move.w  4(a4),d1
+            lsr.w   #8,d1
+            move.w  6(a4),d2
+            move.w  2(a4),d0            ; x1
+            bsr     invz
+            move.w  d0,10(a4)           ; 1/z at x1
+            lea     12(a4),a4
+            addq.w  #1,d6
+            cmp.w   d7,d6
+            blo     .sp
+
+            ; the header, then hand the buffer over
+            move.l  V_WBUF(a5),a0
+            move.w  V_PX(a5),O_EPX(a0)
+            move.w  V_PY(a5),O_EPY(a0)
+            move.w  V_ANG(a5),O_EANG(a0)
+            move.w  V_SPACING(a5),O_ESPACING(a0)
+            move.w  C_RAYS(a5),O_RAYS(a0)
+            move.w  C_STEPS(a5),O_STEPS(a0)
+            move.w  C_CELLS(a5),O_CELLS(a0)
+            moveq   #0,d0
+            cmpa.l  #OUT0,a0
+            beq.s   .r0
+            moveq   #1,d0
+.r0:        move.w  d0,C_READY(a5)
+            addq.l  #1,C_FRAME(a5)
+.out:       movem.l (sp)+,d0-d7/a0-a6
+            rts
+
+; ---------------------------------------------------------------------------
+; castp: cast, and when profiling, time it into PROF.
+;   in d0.w = column. Keeps d7, a4-a6. Clobbers d0-d6, a0-a3.
+; ---------------------------------------------------------------------------
+castp:      tst.l   V_PROFP(a5)
+            beq     cast                ; no profile: cast returns to our caller
+            move.l  CUSTOM+VPOSR,-(sp)  ; start, VPOSR:VHPOSR
+            move.w  d0,-(sp)
+            bsr     cast                ; d2 = grid steps
+            move.l  CUSTOM+VPOSR,d3     ; end
+            move.l  V_PROFP(a5),a1
+            move.w  (sp)+,(a1)+         ; column
+            move.w  d2,(a1)+            ; steps
+            move.l  (sp)+,(a1)+         ; start
+            move.l  d3,(a1)+            ; end
+            move.l  a1,V_PROFP(a5)
+            addq.w  #1,PROF
+            rts
+
+; ---------------------------------------------------------------------------
+; cast: one grid ray through column d0.w. Writes KEY[col], CELL[col].
+;   Out: d2.w = grid steps. Keeps d7, a4-a6. Clobbers d0-d6, a0-a3.
+; ---------------------------------------------------------------------------
+cast:       move.w  d0,-(sp)
+            add.w   d0,d0
+            lea     UTAB,a1
+            move.w  0(a1,d0.w),d1       ; u
+            move.w  d1,d2
+            muls.w  V_NSIN(a5),d1       ; u * -sin
+            asl.l   #2,d1               ; (x << 2) >> 16 = x >> 14, rounded down
+            swap    d1
+            add.w   V_COS(a5),d1        ; dx = cos + u * -sin
+            muls.w  V_COS(a5),d2        ; u * cos
+            asl.l   #2,d2
+            swap    d2
+            add.w   V_SIN(a5),d2        ; dy = sin + u * cos
+
+            ; map pointer: MAP + (my + 1) * 32 + mx + 1
+            move.w  V_PY(a5),d4
+            move.w  d4,d0
+            lsr.w   #8,d0
+            addq.w  #1,d0
+            lsl.w   #5,d0
+            move.w  V_PX(a5),d3
+            move.w  d3,d5
+            lsr.w   #8,d5
+            addq.w  #1,d5
+            add.w   d5,d0
+            lea     MAP,a0
+            adda.w  d0,a0
+            and.w   #255,d3             ; fx
+            and.w   #255,d4             ; fy
+
+            ; x: d5 = |dx|, d3 = distance to the next x line, a2 = map step
+            move.w  d1,d5
+            bpl.s   .xp
+            neg.w   d5
+            move.w  #-1,a2
+            bra.s   .xd
+.xp:        neg.w   d3
+            add.w   #256,d3
+            move.w  #1,a2
+.xd:        ; y: d6 = |dy|, d4 = distance to the next y line, a3 = map step
+            move.w  d2,d6
+            bpl.s   .yp
+            neg.w   d6
+            move.w  #-32,a3
+            bra.s   .yd
+.yp:        neg.w   d4
+            add.w   #256,d4
+            move.w  #32,a3
+.yd:        mulu.w  d6,d3               ; A = distX * |dy|
+            mulu.w  d5,d4               ; B = distY * |dx|
+            ext.l   d5
+            lsl.l   #8,d5               ; B step = |dx| * 256
+            ext.l   d6
+            lsl.l   #8,d6               ; A step = |dy| * 256
+            moveq   #0,d2
+.loop:      addq.w  #1,d2
+            cmp.l   d4,d3
+            bhs.s   .sy                 ; A >= B: cross the y line first
+            add.l   d6,d3
+            adda.l  a2,a0
+            tst.b   (a0)
+            beq.s   .loop
+            moveq   #0,d1               ; side 0: an x = const plane
+            bra.s   .hit
+.sy:        add.l   d5,d4
+            adda.l  a3,a0
+            tst.b   (a0)
+            beq.s   .loop
+            moveq   #1,d1               ; side 1: a y = const plane
+
+.hit:       add.w   d2,C_STEPS(a5)
+            addq.w  #1,C_RAYS(a5)
+            move.l  a0,d0
+            sub.l   #MAP,d0
+            move.w  d0,d3
+            and.w   #31,d3
+            subq.w  #1,d3               ; mx
+            lsr.w   #5,d0
+            subq.w  #1,d0               ; my
+            tst.w   d1
+            bne.s   .h1
+            move.w  d0,d4               ; cell = my
+            move.w  d3,d0               ; plane = mx ...
+            move.w  a2,d6
+            bra.s   .pl
+.h1:        move.w  d3,d4               ; cell = mx, plane = my ...
+            move.w  a3,d6
+.pl:        moveq   #1,d5               ; step bit
+            tst.w   d6
+            bpl.s   .key
+            addq.w  #1,d0               ; ... + 1 when stepping backwards
+            moveq   #0,d5
+.key:       lsl.w   #6,d1               ; key = ((side * 64 + plane) * 2) + step bit
+            add.w   d0,d1
+            add.w   d1,d1
+            add.w   d5,d1
+            move.w  (sp)+,d0            ; column
+            move.w  d0,d3
+            add.w   d3,d3
+            lea     KEY,a1
+            move.w  d1,0(a1,d3.w)
+            lea     CELL,a1
+            move.b  d4,0(a1,d0.w)
+            rts
+
+; ---------------------------------------------------------------------------
+; refine: d0.w = xa, d1.w = xb, both cast. Splits between them until every
+; span is one unbroken plane. Recursive. Keeps d7, a4-a6.
+; ---------------------------------------------------------------------------
+refine:     lea     KEY,a1
+            move.w  d0,d2
+            add.w   d2,d2
+            move.w  d1,d3
+            add.w   d3,d3
+            move.w  0(a1,d2.w),d4       ; key at xa
+            cmp.w   0(a1,d3.w),d4
+            bne.s   .split
+            lea     CELL,a1
+            moveq   #0,d5
+            move.b  0(a1,d0.w),d5
+            moveq   #0,d6
+            move.b  0(a1,d1.w),d6
+            movem.w d0-d1,-(sp)
+            bsr     unbroken
+            movem.w (sp)+,d0-d1
+            tst.w   d4
+            bne.s   .ret                ; one unbroken plane between them
+.split:     move.w  d1,d2
+            sub.w   d0,d2
+            cmp.w   #1,d2
+            bne.s   .mid
+            lea     STARTS,a1           ; neighbours: a span starts at xb
+            move.w  V_NSTART(a5),d2
+            add.w   d2,d2
+            move.w  d1,0(a1,d2.w)
+            addq.w  #1,V_NSTART(a5)
+.ret:       rts
+.mid:       move.w  d0,d2
+            add.w   d1,d2
+            lsr.w   #1,d2               ; xm
+            movem.w d0-d2,-(sp)
+            move.w  d2,d0
+            bsr     castp
+            movem.w (sp),d0-d2
+            move.w  d2,d1
+            bsr     refine              ; xa .. xm
+            movem.w (sp)+,d0-d2
+            move.w  d2,d0
+            bra     refine              ; xm .. xb
+
+; ---------------------------------------------------------------------------
+; unbroken: d4.w = key, d5.w, d6.w = the two cells. Is the face whole between
+; them? Every cell in between must be wall, with open space on the viewer's
+; side. Out: d4.w = 1 yes, 0 no. Clobbers d0-d2, d5, d6, a0, a2.
+; ---------------------------------------------------------------------------
+unbroken:   cmp.w   d6,d5
+            bls.s   .o
+            exg     d5,d6
+.o:         addq.w  #1,d5               ; lo = min + 1
+            sub.w   d5,d6               ; count = max - lo
+            ble.s   .yes
+            move.w  d4,d0
+            lsr.w   #1,d0
+            and.w   #63,d0              ; plane
+            moveq   #-1,d1              ; step +1: w = plane, v = w - 1
+            btst    #0,d4
+            bne.s   .s1
+            subq.w  #1,d0               ; step -1: w = plane - 1, v = w + 1
+            moveq   #1,d1
+.s1:        lea     MAP,a0
+            btst    #7,d4
+            bne.s   .side1
+            move.w  d5,d2               ; side 0: cells (w, c), c = lo ..
+            addq.w  #1,d2
+            lsl.w   #5,d2
+            add.w   d0,d2
+            addq.w  #1,d2
+            adda.w  d2,a0
+            move.w  #32,a2
+            bra.s   .walk
+.side1:     move.w  d0,d2               ; side 1: cells (c, w), c = lo ..
+            addq.w  #1,d2
+            lsl.w   #5,d2
+            add.w   d5,d2
+            addq.w  #1,d2
+            adda.w  d2,a0
+            move.w  #1,a2
+            lsl.w   #5,d1               ; front cell is a row away
+.walk:      subq.w  #1,d6
+.c:         addq.w  #1,C_CELLS(a5)
+            tst.b   (a0)
+            beq.s   .no                 ; a gap in the wall
+            tst.b   0(a0,d1.w)
+            bne.s   .no                 ; hidden behind a nearer wall
+            adda.l  a2,a0
+            dbf     d6,.c
+.yes:       moveq   #1,d4
+            rts
+.no:        moveq   #0,d4
+            rts
+
+; ---------------------------------------------------------------------------
+; invz: 1/z (4.12) of a plane at a column.
+;   in d0.w = column, d1.w = side, d2.w = plane. Out d0.w. Clobbers d0-d4, a1.
+; ---------------------------------------------------------------------------
+invz:       add.w   d0,d0
+            lea     UTAB,a1
+            move.w  0(a1,d0.w),d3       ; u
+            tst.w   d1
+            bne.s   .y
+            muls.w  V_NSIN(a5),d3
+            asl.l   #2,d3
+            swap    d3
+            add.w   V_COS(a5),d3        ; dx
+            move.w  V_PX(a5),d4
+            bra.s   .d
+.y:         muls.w  V_COS(a5),d3
+            asl.l   #2,d3
+            swap    d3
+            add.w   V_SIN(a5),d3        ; dy
+            move.w  V_PY(a5),d4
+.d:         tst.w   d3
+            bpl.s   .dp
+            neg.w   d3
+.dp:        lsl.w   #8,d2
+            sub.w   d4,d2               ; plane * 256 - pos
+            bpl.s   .np
+            neg.w   d2
+.np:        cmp.w   #RECIP_MIN,d2
+            bhs.s   .n1
+            move.w  #RECIP_MIN,d2
+.n1:        cmp.w   #RECIP_MAX,d2
+            bls.s   .n2
+            move.w  #RECIP_MAX,d2
+.n2:        add.w   d2,d2
+            lea     RECIP,a1
+            mulu.w  0(a1,d2.w),d3       ; |d| * 1/distance
+            lsl.l   #2,d3
+            swap    d3                  ; >> 14
+            move.w  d3,d0
+            rts
+
+            cnop    0,2
+rayend:

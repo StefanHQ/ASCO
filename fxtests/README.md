@@ -257,3 +257,59 @@ existing movement. Arrows are unchanged.
 hardware vs model 0 px, picture vs model 0 px, 0 wrong level columns, 0 unclear pixels - so the
 extrapolated `emuRed(2)` holds up: the emulator shows 0, 28, 59, 90 against the predicted 0, 27, 59, 92,
 inside the classifier's slack of 6.
+
+## Maze live: the ray stage in 68000 asm (stages 0 + 1)
+
+**What:** the ray stage (pose → sparse rays → bisection → span list) runs on the emulated 68000, as the host's
+per-frame hook. JS writes the pose, reads back the span list and does the rest as before (line planes, mask
+blits). Dropdown **CPU: god / asm** on test 10.
+
+**Why:** the first real CPU number for the effect. God mode does this work in JS for free.
+
+**Stage 0, the integer twin** (`tests/maze-live/fixed.ts`): the same algorithm in integers only, so asm can
+match it bit for bit.
+- Pose: x, y in 8.8 cells, yaw 0..1023. Sin/cos 2.14 from one 1280-word table. Column offsets from a 320-word table.
+- DDA without reciprocals: compare `distX·|dy|` with `distY·|dx|` (same order as the float `tx < ty`).
+- 1/z at both span ends from a 4096-word reciprocal table, 4.12 format. No divides anywhere.
+- Map as bytes with a one-cell solid frame (32 wide, 18 rows), so a ray can never leave it.
+- Check against float (`tools/checkfixed.ts`, 300 poses, both maps, spacing 8/16/32): span lists differ in
+  5 / 300 (corridors) and 3 / 300 (open), all a one-column shift of a boundary, same planes. Wrong level
+  columns 0.28 (corridors) / 0.84 (open) a frame on average, worst 6: a shade boundary moves a column because
+  1/z is 4.12. Mask and top edges equal to float within 0.06 rows.
+
+**Stage 1, the asm** (`asm/mazeray.s` → `prebuilt/mazeray.bin`, 1098 bytes, chip RAM at $60000; layout in
+`tests/maze-live/asmmap.ts`):
+- Control block: JS writes the pose and the ray spacing; the hook latches them at its start.
+- Two output buffers: the hook writes the one the last finished list is not in, then flips `READY` and counts
+  `FRAME`. JS always reads a whole list, even when a run overruns the frame.
+- Optional per-ray timing (`PROF`): column, grid steps, beam position at start and end.
+- Build: `vasmm68k_mot -quiet -Fbin -m68000 -o fxtests/prebuilt/mazeray.bin fxtests/asm/mazeray.s`
+  (vasm 2.0f from the Amiga-framework kit's pinned sources; CI does not assemble, commit the .bin).
+
+**Checked:** every list the 68000 writes is compared with the twin, word for word plus the work counts.
+- `tools/asm10.py`: 360 random poses, both maps, spacing 8/16/32: **1,905 frames, 0 different**.
+- In-page Verify in asm mode, both maps: 0 of 24 different at every spacing; hardware vs model and picture
+  vs model 0 px, except one overrun (below).
+
+**Measured, ray stage only, % of a PAL frame** (hook start to end, host timer):
+
+| map | spacing | random poses avg | median | worst | Verify poses avg / worst |
+|-----|---------|------------------|--------|-------|--------------------------|
+| corridors | 8 | 47.1 | 44.7 | 80.3 | 58.2 / 76.9 |
+| corridors | 16 | 27.4 | 25.8 | 54.0 | 42.1 / 65.4 |
+| corridors | 32 | 19.8 | 17.7 | 63.3 | 35.2 / 60.9 |
+| open | 8 | 54.4 | 51.5 | 85.5 | 59.5 / 81.9 |
+| open | 16 | 39.2 | 33.6 | 80.9 | 43.5 / 75.2 |
+| open | 32 | 27.9 | 24.1 | 67.4 | 36.8 / 71.3 |
+
+**One ray** (`tools/prof10.py`, 551 rays): **0.63% of a frame to set up (~900 CPU cycles) + 0.038% per grid
+step (~53 cycles)**. A 1-step ray costs 0.67%, a 24-step ray 1.54%. So the setup and the bookkeeping around
+the rays dominate, not the grid walk: on a typical corridor frame, ray setup ~23%, grid steps ~9%, the rest
+(bisection, plane tests, 1/z, spans) ~17%.
+
+**Overrun:** on the open map at spacing 8 one Verify pose needs ~82% for rays + ~27% blitter = more than a
+frame. The blit list starts after the hook, so it ran late and that frame's picture differs from the model
+(11,297 px). Real behaviour, not a bug: it is what an A500 would show.
+
+**Tools:** `tools/checkfixed.ts` (stage 0, no emulator), `tools/asm10.py` (bit-exact sweep + cost per
+spacing), `tools/prof10.py` (per-ray fit and per-frame split). Needs as for test 9.
