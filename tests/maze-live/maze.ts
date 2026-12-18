@@ -88,6 +88,7 @@ export function setMap(i: number): Pose {
     return { ...MAPS[i].start };
 }
 export const startPose = (): Pose => ({ ...MAPS[current].start });
+export const mapIndex = (): number => current;
 
 /** Draw distance in cells: at and past it everything is the darkest colour, which with the 2-plane
  *  palette is black, so walls fade out before the far side of the map instead of standing there lit. */

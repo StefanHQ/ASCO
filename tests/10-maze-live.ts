@@ -19,7 +19,7 @@ import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
 import {
     W, HALF, K, MAPS, setMap, startPose, drawDist, camOf, walk, buildSpans, shadeRuns, levelColumns,
-    wallColours, truth, composite, testPoses, newStats, type Pose, type Span, type Run, type Stats,
+    wallColours, truth, composite, testPoses, newStats, type Pose, type Span, type Run, type Stats, mapIndex,
 } from './maze-live/maze';
 import {
     paletteOf, classRed, greysOf, colourAt, floorColours, patternTable, levelsOf,
@@ -36,6 +36,9 @@ import {
     makeThresholds, patternData, shadeRunsI, linePlanesI, packRuns, unpackRuns, maskListI,
 } from './maze-live/fixed';
 import { RAY, RC, OUT, CTL_BYTES, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
+import { bakeWalk, pack as packPath, type Bake, type Packer } from './maze-live/path';
+type Cpu = 'god' | 'asm' | 'path';
+const isAsm = (): boolean => ui.cpu !== 'god';     // asm and path: the 68000 does the frame
 
 const { MAP, ST, REG, LINES_PER_FRAME } = Amigo;
 const RAY_URL = new URL('../fxtests/prebuilt/mazeray.bin', import.meta.url).href;
@@ -60,7 +63,8 @@ const ui = {
     spacing: 32, parts: 'full' as Parts, period: 8 as Period, clean: false, offset: 0, planes: 2 as Planes,
     scale: 1 as 1 | 2,      // 2: the mask buffer holds half the rows, the copper shows each twice
     band: false,            // only clear, draw and fill the rows between the highest and lowest ceiling
-    cpu: 'god' as 'god' | 'asm',    // who casts the rays: JS (float) or the 68000 (integer, mazeray.s)
+    cpu: 'god' as Cpu,              // who does the CPU work: JS (float), the 68000 (integer, mazeray.s), or the 68000 on a baked path
+    pack: 'lz4' as Packer,          // asm path: how the baked path is packed
     prof: false,            // asm: time every ray into the profile (adds a little cost per ray)
 };
 const shadeOf = (): Shade => ({ period: ui.period, clean: ui.clean, planes: ui.planes });
@@ -211,6 +215,7 @@ function asmStart(E: VAmigaHook): boolean {
         E.write32(RAY.CTL + RC.MASK0 + 4 * b, maskPlane(b));
     }
     E.write16(RAY.CTL + RC.ON, 1);
+    pathKey = '';
     asmPose(E, pose, ui.spacing);
     Amigo.setCpuBlits(E, true, CPU_LIST);               // the host blits whatever list the stage points it at
     E.write32(MAP.STATUS + ST.HOOK, RAY.CODE);
@@ -242,6 +247,7 @@ function asmPose(E: VAmigaHook, p: Pose, spacing: number): void {
     E.write16(RAY.CTL + RC.SCALE, ui.scale);
     E.write16(RAY.CTL + RC.BAND, ui.band ? 1 : 0);
     E.write16(RAY.CTL + RC.PARTS, ui.parts === 'clear' ? 1 : ui.parts === 'lines' ? 2 : 0);
+    E.write16(RAY.CTL + RC.MODE, ui.cpu === 'path' ? 1 : 0);
 }
 /** The stage's last finished run, if there is a new one, checked against the integer twin. */
 function asmRead(E: VAmigaHook): AsmOut | null {
@@ -261,6 +267,7 @@ function asmRead(E: VAmigaHook): AsmOut | null {
     const runWords: number[] = [nr];
     for (let i = 0; i < nr * 3; i++) runWords.push(be16(c, o + OUT.RUNS + 2 * i));
     const draw = be16(c, o + OUT.EDRAW);
+    const mode = be16(c, o + OUT.EMODE), pframe = be16(c, o + OUT.PFRAME);
     const mcfg: MaskCfg = { scale: be16(c, o + OUT.ESCALE) === 2 ? 2 : 1, band: be16(c, o + OUT.EBAND) === 1 };
     const partsKey: Parts = (['full', 'clear', 'lines'] as Parts[])[be16(c, o + OUT.EPARTS)] ?? 'full';
     // drawn in place: the line planes and the blit list of buffer `draw` (the stage draws the other one next)
@@ -296,7 +303,11 @@ function asmRead(E: VAmigaHook): AsmOut | null {
     let i = firstDiff(words, twin);
     if (i === -2) why = 'span count ' + n + ' vs twin ' + twin[0];
     else if (i >= 0) why = 'span word ' + i + ': ' + words[i] + ' vs twin ' + twin[i];
-    if (!why && (ts.rays !== stats.rays || ts.steps !== stats.steps || ts.cells !== stats.cells))
+    if (mode === 1) {                                   // path: no rays cast; the pose must be the baked one
+        const bq = path.bake?.poses[pframe];
+        if (!why && (!bq || bq.px !== q.px || bq.py !== q.py || bq.a !== q.a)) why = 'path frame ' + pframe + ' pose ' + JSON.stringify(q) + ' vs baked ' + JSON.stringify(bq);
+        if (!why && (stats.rays || stats.steps)) why = 'path frame cast rays';
+    } else if (!why && (ts.rays !== stats.rays || ts.steps !== stats.steps || ts.cells !== stats.cells))
         why = 'stats ' + [stats.rays, stats.steps, stats.cells] + ' vs twin ' + [ts.rays, ts.steps, ts.cells];
     if (!why) {
         const tRuns = shadeRunsI(q, tSpans, TABLES, inp.th);
@@ -318,6 +329,14 @@ function asmRead(E: VAmigaHook): AsmOut | null {
     }
     asm.checked++;
     if (asm.next) { asm.cur = asm.next; asm.next = null; }
+    const loading = mode === 1 && path.loaded && path.skip > 0 && path.skip--;  // (its time is UNPCC, once)
+    const acc = mode === 1 && path.loaded && !loading ? path : mode === 0 && pathLive.on ? pathLive : null;
+    if (acc) {                                          // every part, over the whole walk
+        acc.n++;
+        for (const k of ['rays', 'shade', 'planes', 'mask', 'drain', 'hook'] as (keyof Parts10)[]) {
+            acc.sum[k] += parts[k]; acc.max[k] = Math.max(acc.max[k], parts[k]);
+        }
+    }
     if (why) {
         asm.bad++;
         const line = JSON.stringify(q) + ' sp ' + spacing + ' hook ' + parts.hook.toFixed(1) + '%: ' + why;
@@ -327,6 +346,66 @@ function asmRead(E: VAmigaHook): AsmOut | null {
     return { q, spacing, planes, words, runs: unpackRuns(runWords), draw, mask: mcfg, nedges: be16(c, o + OUT.NEDGES), stats, parts, same: !why, why };
 }
 let asmLast: AsmOut | null = null;
+// --- asm path: a baked walk the 68000 plays back (maze-live/path.ts) -----------------------------------------
+const PATH_FRAMES = 1500;                               // 30 s at 50 fps
+const PDATA = 0x030000, PDATA_MAX = 0x8000;             // the packed path
+const PBUF = 0x038000, PBUF_MAX = 0x7000;               // where the 68000 unpacks it (up to $3F000)
+const zeroParts = (): Parts10 => ({ rays: 0, shade: 0, planes: 0, mask: 0, drain: 0, hook: 0 });
+const path = {
+    bake: null as Bake | null, packed: 0, gen: 0, loaded: false, unpackOk: null as boolean | null, unpackPc: 0,
+    n: 0, sum: zeroParts(), max: zeroParts(), packer: 'none' as Packer,
+    skip: 0,                                            // records left to leave out: the run that loaded the path holds the load
+};
+let pathKey = '';                                       // what the loaded path was baked from: a change rebakes it
+/** Live asm on the same walk, for comparison: JS feeds the baked poses one a frame, the 68000 casts them. */
+const pathLive = { on: false, i: 0, n: 0, sum: zeroParts(), max: zeroParts(), poses: [] as QPose[] };
+/** Bakes the walk for the current map and spacing, packs it, hands it to the 68000 (it unpacks it once). */
+function pathSetup(E: VAmigaHook): void {
+    const key = mapIndex() + '/' + ui.spacing + '/' + ui.pack;
+    if (key === pathKey) return;
+    pathKey = key;
+    const bakeKey = mapIndex() + '/' + ui.spacing;      // a packer change keeps the bake
+    const bake = path.bake && lastBakeKey === bakeKey ? path.bake : bakeWalk(mapIndex(), PATH_FRAMES, ui.spacing, TABLES);
+    lastBakeKey = bakeKey;
+    const z = packPath(ui.pack, bake.bytes);
+    if (bake.bytes.length > PBUF_MAX || z.length > PDATA_MAX) { log('path too big: ' + bake.bytes.length + ' / ' + z.length + ' bytes'); ui.cpu = 'asm'; return; }
+    E.writeBytes(PDATA, z);
+    Object.assign(path, { bake, packed: z.length, loaded: false, unpackOk: null, unpackPc: 0, n: 0, sum: zeroParts(), max: zeroParts(), packer: ui.pack });
+    path.gen = (path.gen + 1) & 0x7FFF;
+    E.write32(RAY.CTL + RC.PDATA, PDATA);
+    E.write32(RAY.CTL + RC.PLEN, z.length);
+    E.write32(RAY.CTL + RC.PBUF, PBUF);
+    E.write16(RAY.CTL + RC.PACKER, ui.pack === 'lz4' ? 1 : ui.pack === 'lzg' ? 2 : 0);
+    E.write16(RAY.CTL + RC.PATHGEN, path.gen);
+    asmLast = null;
+}
+let lastBakeKey = '';
+/** Path mode: bake when needed; once the 68000 has unpacked it, check every byte and read the time it took. */
+function pathCheck(E: VAmigaHook): void {
+    if (ui.cpu !== 'path') return;
+    pathSetup(E);
+    if (path.loaded || !path.bake) return;
+    if ((E.read16(RAY.CTL + RC.PLOADED) & 0x7FFF) !== path.gen) return;
+    path.loaded = true;
+    path.skip = 2;
+    const c = E.chip(), b = path.bake.bytes;
+    path.unpackOk = b.every((v, k) => c[PBUF + k] === v);
+    path.unpackPc = ccPc(E.read32(RAY.CTL + RC.UNPCC) >>> 0);
+    if (!path.unpackOk) log('path unpacked by the 68000 differs from the baked bytes');
+}
+function pathInfo(E: VAmigaHook): Record<string, unknown> {
+    const b = path.bake, secs = PATH_FRAMES / 50, n = path.n || 1;
+    const avg = Object.fromEntries(Object.entries(path.sum).map(([k, v]) => [k, v / n]));
+    return {
+        on: ui.cpu === 'path', packer: path.packer, loaded: path.loaded, unpackOk: path.unpackOk, unpackPc: path.unpackPc,
+        frames: b?.poses.length ?? 0, spans: b ? b.spans / b.poses.length : 0,
+        rawPerSec: b ? b.rawBytes / secs : 0, unpackedPerSec: b ? b.bytes.length / secs : 0, packedPerSec: path.packed / secs,
+        played: path.n, avg, max: { ...path.max }, fps: asmFps(), pframes: E.read16(RAY.CTL + RC.PFRAMES),
+        live: { on: pathLive.on, played: pathLive.n, avg: Object.fromEntries(Object.entries(pathLive.sum).map(([k, v]) => [k, v / (pathLive.n || 1)])),
+            max: { ...pathLive.max } },
+    };
+}
+
 /** New pictures per second over the last samples (50 vertical blanks a second). */
 function asmFps(n = 25): number {
     const a = asm.shows, k = Math.min(n, a.length - 1);
@@ -340,11 +419,11 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
     let cam = camOf(p);
     let spans: Span[];
     let out: AsmOut | null = null;
-    if (ui.cpu === 'asm' && asm.on) {
+    if (isAsm() && asm.on) {
         out = asmRead(E) ?? asmLast;
         asmPose(E, p, spacing);                         // the input for the stage's next run
     }
-    if (ui.cpu === 'asm' && asm.on) {
+    if (isAsm() && asm.on) {
         // the 68000 drew it all and shows it itself: this frame is only its record, with the float model's
         // edges (equal to the twin's: fxtests/tools/checkedges.ts) for the picture checks
         if (out) asmLast = out;
@@ -425,7 +504,7 @@ const countDiff = (a: Uint8Array, b: Uint8Array): number => { let n = 0; for (le
 
 // --- Verify -------------------------------------------------------------------------------------------
 // frames per pose: the picture lags the data by 2; in asm mode the span list adds one more
-const hold = (): number => (ui.cpu === 'asm' ? 6 : 4);   // asm: up to 2 frames from pose to picture (blits overlap the next frame)
+const hold = (): number => (isAsm() ? 6 : 4);   // asm: up to 2 frames from pose to picture (blits overlap the next frame)
 interface Row {
     spacing: number; cost: number; late: boolean; rays: number; steps: number; cells: number; spans: number; runs: number; edges: number;
     cols: number; maskPx: number; compPx: number; hwPx: number; picPx: number; clashes: number; odd: number;
@@ -468,8 +547,8 @@ function finishVerify(t: VerifyTask): void {
         'mask ' + maskRows(maskOf()) + ' rows (scale ' + ui.scale + '), band fill ' + (ui.band ? 'on' : 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.',
-        ui.cpu === 'asm' ? 'CPU: asm - the whole frame on the 68000, cost from beam stamps per part' : 'CPU: god - JS does the CPU work, no CPU cost measured', ''];
-    if (ui.cpu === 'asm') {
+        isAsm() ? 'CPU: ' + ui.cpu + ' - the whole frame on the 68000, cost from beam stamps per part' : 'CPU: god - JS does the CPU work, no CPU cost measured', ''];
+    if (isAsm()) {
         out.push('CPU on the 68000, % of the 313-line frame, avg / worst (the blits run alongside; wait = waiting for last frame\'s blits)',
             'rays |        rays |       shade |      planes |        mask | wait blits |  whole hook | different from the twin');
         for (const sp of t.spacings) {
@@ -497,7 +576,7 @@ function finishVerify(t: VerifyTask): void {
     out.push('', 'rays | wrong level columns | mask px vs truth | picture px vs truth | hw-model | pic-model | clashes | unclear',
         '     |     avg / worst     |    avg / worst    |     avg / worst     |  worst   |   worst   |  worst  |  worst');
     out.push(...rows2);
-    if (ui.cpu === 'asm')
+    if (isAsm())
         out.push('', 'all runs checked while verifying and before: ' + asm.checked + ', different: ' + asm.bad + (asm.firstBad ? ' (first: ' + asm.firstBad + ')' : '') +
             '; runs with no buffer free: ' + asm.skips + '; new pictures: ' + asmFps(60).toFixed(1) + ' fps');
     $('out').textContent = out.join('\n');
@@ -508,9 +587,10 @@ function frame(E: VAmigaHook, pic: () => Uint8Array): void {
     S.frame++;
     const st = Amigo.status(E);                             // the previous frame's list
     if (pending) { rebuild(E); pending = false; }
-    if (ui.cpu === 'asm' && !asm.on) { if (!asmStart(E)) ui.cpu = 'god'; }
+    if (isAsm() && !asm.on) { if (!asmStart(E)) ui.cpu = 'god'; }
     else if (ui.cpu === 'god' && asm.on) asmStop(E);
-    if (mapDirty && asm.on) { asmInputs(E); mapDirty = false; asmLast = null; }
+    if (mapDirty && asm.on) { asmInputs(E); mapDirty = false; asmLast = null; pathKey = ''; }
+    if (asm.on) pathCheck(E);
     if (S.frame > 2) { recent.push(lineCost(st)); if (recent.length > 25) recent.shift(); if (late(st)) lateFrames++; }
     let spacing = ui.spacing;
     if (task) {
@@ -522,6 +602,8 @@ function frame(E: VAmigaHook, pic: () => Uint8Array): void {
             if (++task.pi >= task.poses.length) { task.pi = 0; task.si++; }
             if (task.si >= task.spacings.length) { finishVerify(task); task = null; }
         }
+    } else if (pathLive.on && ui.cpu === 'asm' && pathLive.poses.length) {
+        pose = poseOf(pathLive.poses[pathLive.i++ % pathLive.poses.length]);
     } else {
         const turn = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
         const fwd = (keys.has('ArrowUp') ? 1 : 0) - (keys.has('ArrowDown') ? 1 : 0);
@@ -538,8 +620,12 @@ function showStatus(f: Frame): void {
     const mx = recent.length ? Math.max(...recent) : 0;
     const ap = asm.parts, an = ap.length || 1;
     const av = (k: keyof Parts10): string => (ap.reduce((a, x) => a + x[k], 0) / an).toFixed(1);
+    const pinfo = ui.cpu === 'path' && path.bake
+        ? 'path ' + path.packer + ' ' + Math.round(path.packed / (PATH_FRAMES / 50)) + ' B/s (' + Math.round((path.packed / path.bake.rawBytes - 1) * 100) +
+          '%), unpack ' + path.unpackPc.toFixed(0) + '% once' + (path.unpackOk === false ? ' BAD' : '') + ' | '
+        : '';
     const cpu = asm.on && ap.length
-        ? 'CPU (asm) ' + av('hook') + '% (max ' + Math.max(...ap.map((x) => x.hook)).toFixed(1) + '%): rays ' + av('rays') + ' shade ' + av('shade') +
+        ? pinfo + 'CPU (' + ui.cpu + ') ' + av('hook') + '% (max ' + Math.max(...ap.map((x) => x.hook)).toFixed(1) + '%): rays ' + av('rays') + ' shade ' + av('shade') +
           ' planes ' + av('planes') + ' mask ' + av('mask') + ' wait ' + av('drain') + ' | ' + asmFps().toFixed(1) + ' fps | asm=twin ' +
           (asm.checked - asm.bad) + '/' + asm.checked + ' | '
         : 'CPU (god) | ';
@@ -558,7 +644,8 @@ $<HTMLSelectElement>('levels').onchange = (e) => { ui.clean = (e.target as HTMLS
 $<HTMLSelectElement>('offset').onchange = (e) => { ui.offset = Number((e.target as HTMLSelectElement).value); pending = true; };
 $<HTMLSelectElement>('planes').onchange = (e) => { ui.planes = Number((e.target as HTMLSelectElement).value) as Planes; pending = true; };
 $<HTMLSelectElement>('map').onchange = (e) => { pose = setMap(Number((e.target as HTMLSelectElement).value)); mapDirty = true; };
-$<HTMLSelectElement>('cpu').onchange = (e) => { ui.cpu = (e.target as HTMLSelectElement).value as 'god' | 'asm'; };
+$<HTMLSelectElement>('cpu').onchange = (e) => { ui.cpu = (e.target as HTMLSelectElement).value as Cpu; };
+$<HTMLSelectElement>('pack').onchange = (e) => { ui.pack = (e.target as HTMLSelectElement).value as Packer; };
 $<HTMLSelectElement>('scale').onchange = (e) => { ui.scale = Number((e.target as HTMLSelectElement).value) as 1 | 2; pending = true; };
 $<HTMLSelectElement>('band').onchange = (e) => { ui.band = (e.target as HTMLSelectElement).value === '1'; pending = true; };
 $('verify').onclick = () => startVerify();
@@ -601,7 +688,13 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
                 (ui as unknown as Record<string, unknown>)[k] = v; pending = true;
             },
             setMap: (i: number) => { pose = setMap(i); mapDirty = true; }, out: () => $('out').textContent, status: () => Amigo.status(E),
-            setCpu: (c: 'god' | 'asm') => { ui.cpu = c; }, setProf: (on: boolean) => { ui.prof = on; },
+            setCpu: (c: Cpu) => { ui.cpu = c; }, setProf: (on: boolean) => { ui.prof = on; }, setPack: (p: Packer) => { ui.pack = p; },
+            pathInfo: () => pathInfo(E),
+            peek: (a: number, n: number) => Array.from(E.chip().slice(a, a + n)),
+            setLivePath: (on: boolean) => {                 // live asm on the built-in walk (current map and spacing)
+                Object.assign(pathLive, { on, i: 0, n: 0, sum: zeroParts(), max: zeroParts(),
+                    poses: on ? bakeWalk(mapIndex(), PATH_FRAMES, ui.spacing, TABLES).poses : [] });
+            },
             asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, firstBad: asm.firstBad, badList: [...asm.badList], parts: [...asm.parts], skips: asm.skips,
                 fps: asmFps(), hooks: E.read32(RAY.CTL + RC.HOOKS) >>> 0, shows: E.read32(RAY.CTL + RC.SHOWS) >>> 0,
                 last: asmLast ? { q: asmLast.q, spacing: asmLast.spacing, stats: asmLast.stats, same: asmLast.same, parts: asmLast.parts, runs: asmLast.runs.length,
