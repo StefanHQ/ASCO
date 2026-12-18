@@ -153,8 +153,7 @@ export function maskBlitsRoll(e: REdges, plane: number): Blit[] {
         [R.DPTH, plane >>> 16], [R.DPTL, plane & 0xFFFF], [R.DMOD, 0],
         [REG.BLTSIZE, (BH << 6) | WORDS],
     ]];
-    if (!e.plans.length) return blits;
-    blits.push([
+    blits.push([                                            // (with no lines too, as the asm and test 10 do)
         [REG.BLTAFWM, 0xFFFF], [REG.BLTALWM, 0xFFFF],
         [R.ADAT, 0x8000], [R.BDAT, 0xFFFF],
         [R.CMOD, STRIDE], [R.DMOD, STRIDE],
@@ -262,11 +261,14 @@ export function screenTruth(cam: Cam, r: Roll): Uint8Array {
     return out;
 }
 
-/** A buffer mask as the screen shows it through the copper's shear. */
-export function onScreen(g: Grid, r: Roll): Uint8Array {
+/** The shear of every line (float roll: god mode). */
+export const offsOf = (r: Roll): Int16Array => Int16Array.from({ length: BH }, (_, y) => offOf(y, r));
+
+/** A buffer mask as the screen shows it through the copper's shear (offs: per line, offsOf or the asm's). */
+export function onScreen(g: Grid, offs: ArrayLike<number>): Uint8Array {
     const out = new Uint8Array(SHOW * BH);
     for (let y = 0; y < BH; y++) {
-        const o = offOf(y, r);
+        const o = offs[y];
         for (let x = 0; x < SHOW; x++) out[y * SHOW + x] = g[y * GW + x + o + PAD];
     }
     return out;

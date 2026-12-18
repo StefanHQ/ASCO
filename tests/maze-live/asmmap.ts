@@ -2,7 +2,7 @@
  * Chip RAM layout of the 68000 maze stage (fxtests/asm/mazeray.s). The asm has the same numbers as
  * equates; MAGIC and VERSION are checked by the page, so a stale binary is caught rather than misread.
  * Everything sits below $80000 (the 512 KB of a stock A500's chip RAM). Buffers are sized for the worst
- * case, not the usual one: spans and runs tile the 320 columns, so neither can pass 320.
+ * case, not the usual one: spans and runs tile the columns (320, or 400 in roll mode), so neither can pass that.
  */
 export const RAY = {
     CODE:   0x060000,   // mazeray.bin (run as the host's per-frame hook)
@@ -14,13 +14,15 @@ export const RAY = {
     UTAB:   0x025A00,   // 320 words, 2.14: u of each column
     RECIP:  0x026000,   // 4096 words, 4.12: 1 / distance, indexed by the 8.8 distance
     MAP:    0x028000,   // 18 rows of 32 bytes: the 16 x 16 map inside a one-cell frame of wall
-    KEY:    0x028400,   // 320 words: key of the ray cast at each column (scratch)
-    CELL:   0x028680,   // 320 bytes: cell of the ray cast at each column (scratch)
-    STARTS: 0x028800,   // 320 words: span start columns (scratch)
-    XS:     0x028B00,   // 42 words: the sparse columns (scratch)
+    U4:     0x028400,   // roll mode: 400 words, 2.14: u of each buffer column (tests/maze-roll/fixed-roll.ts)
     PAT:    0x029000,   // 128 levels x 4 words: each level's dither pattern, one word per playfield-1 plane
+    STARTS: 0x029400,   // 400 words: span start columns (scratch)
+    KEY:    0x029800,   // 400 words: key of the ray cast at each column (scratch)
+    CELL:   0x029C00,   // 400 bytes: cell of the ray cast at each column (scratch)
+    XS:     0x029E00,   // 51 words: the sparse columns (scratch)
     TH:     0x02A000,   // 65 rows x 128 words: 1/z thresholds of each shade level, per wall angle (fixed.ts)
-    CEIL:   0x02E200,   // 320 x 2 words: ceiling rows of each span's ends (scratch)
+    CEIL:   0x02E200,   // 400 x 2 words: ceiling (roof) rows of each span's ends (scratch)
+    FLR:    0x02E900,   // roll mode: 400 x 2 words: floor rows of each span's ends (scratch)
     BL0:    0x048000,   // blit list of buffer 0: 32 KB (worst case 641 lines x 46 bytes + the rest)
     BL1:    0x050000,   // blit list of buffer 1
     BL2:    0x058000,   // blit list of buffer 2
@@ -41,8 +43,11 @@ export const OUT = {
     T_DRAIN: 56,                            // .l stamp after waiting for last frame's blits to finish
     EMODE: 60,                              // 0 = live (rays cast), 1 = path (spans from the baked path)
     PFRAME: 62,                             // path mode: the path frame this run played
-    COUNT: 0x40, SPANS: 0x42,               // span count, then 6 words a span (fixed.ts SpanRec)
-    NRUNS: 0x1000, RUNS: 0x1002,            // run count, then 3 words a run: x0, x1, level
+    T_COP: 64,                              // .l stamp after the copper list (roll mode; else right after T_EDGES)
+    EROLL: 68,                              // the roll this run drew (roll mode)
+    ERMODE: 70,                             // 0 = test 10's layout, 1 = roll (test 12)
+    COUNT: 0x48, SPANS: 0x4A,               // span count, then 6 words a span (fixed.ts SpanRec): up to 400
+    NRUNS: 0x1400, RUNS: 0x1402,            // run count, then 3 words a run: x0, x1, level
 } as const;
 
 /** Control block offsets. In: written by JS. Out: written by the asm. */
@@ -76,7 +81,9 @@ export const RC = {
     PBUF: 96,       // in  .l where the 68000 unpacks it
     UNPCC: 100,     // out .l colour clocks the last load took (it can span frames)
     PFRAMES: 104,   // out .w frames in the loaded path
+    RMODE: 106,     // in  .w 0 = test 10's layout, 1 = roll (test 12: 400 columns, full-height mask, the copper shear)
+    ROLL: 108,      // in  .w roll mode: the roll, -68..68 (1024 a turn)
 } as const;
 export const CTL_BYTES = 512;           // JS clears this much at start (128 up is the stage's own)
 export const RAY_MAGIC = 0x4D5A5259;    // 'MZRY'
-export const RAY_VERSION = 6;
+export const RAY_VERSION = 7;
