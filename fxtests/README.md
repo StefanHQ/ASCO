@@ -404,6 +404,7 @@ avg / worst; busy = 68000 hook + blitter list. Single items from a least-squares
 | before | 63.5 / 118.8 | 69.5 / 112.8 | 18 | 1.68% (2,381 cycles) | 0.88% (1,243) + 0.062% (88) |
 | 1. mask line routine | 62.0 / 113.3 | 66.8 / 98.8 | 11 | 1.09% (1,545) | unchanged |
 | 2. ray setup | 61.4 / 125.3 * | 65.8 / 98.9 | 10 | unchanged | 0.83% (1,182) + 0.059% (84) |
+| 5. CPU + blitter in parallel | 40.1 / 93.4 ** | 44.9 / 95.8 ** | 8 | unchanged | unchanged |
 
 **Step 1, the mask's line routine:** everything in registers (was: 13 words of state in memory), and at
 most one divide a line (was 2-3): for a top-cut x-major line the walk's row count at the first kept step
@@ -449,3 +450,35 @@ columns, 0 changed columns nearer than the cutoff) - and saves almost nothing: 0
 (open) grid steps a frame and 0.1 edge lines, about 0.1% of a frame, against two more mulu a ray (about 4%).
 The draw distance (10.7 cells) is past nearly everything these 16 x 16 maps show. Worth a new look on
 bigger maps: the code (castI's `far` flag) and `tools/checkfar.ts` are on the branch `exp/maze-corners-far`.
+
+## Maze live: CPU and blitter in parallel (optimisation step 5), rays every 32 by default
+
+**Cost first, % of a PAL frame** (`tools/asm10.py 30`, the same 180 poses, avg / worst). Busy is now the
+frame's CPU work: rays, shade, line planes, mask list, and waiting for last frame's blits. The blits run
+alongside. fps = new pictures a second (50 = every frame), the lowest pose's in the worst column.
+
+| map | rays every | busy | rays | shade | line planes | mask list | wait for blits | fps |
+|-----|-----------|------|------|-------|-------------|-----------|----------------|-----|
+| corridors | 8 | 56.7 / 116.3 | 46.4 / 78.2 | 2.3 / 9.1 | 2.8 / 8.9 | 4.9 / 20.7 | 0.3 / 0.4 | 49.0 / 36.7 |
+| corridors | 16 | 40.1 / 93.4 | 29.3 / 65.5 | 2.4 / 7.6 | 2.9 / 6.9 | 5.2 / 16.1 | 0.3 / 0.4 | 49.8 / 42.9 |
+| corridors | 32 | 25.3 / 60.1 | 17.3 / 37.3 | 1.7 / 5.8 | 2.4 / 6.3 | 3.7 / 10.9 | 0.3 / 0.3 | 50.0 / 50.0 |
+| open | 8 | 72.9 / 116.4 | 56.6 / 86.4 | 3.6 / 7.3 | 3.9 / 6.9 | 8.5 / 18.5 | 0.3 / 0.4 | 47.5 / 35.3 |
+| open | 16 | 44.9 / 95.8 | 32.5 / 71.3 | 2.6 / 5.6 | 3.0 / 6.2 | 6.4 / 14.0 | 0.3 / 0.6 | 50.0 / 50.0 |
+| open | 32 | 37.1 / 96.8 | 24.2 / 67.3 | 2.9 / 6.5 | 3.5 / 6.2 | 6.3 / 16.5 | 0.3 / 0.4 | 50.0 / 50.0 |
+
+\*\* before step 5, busy also held the blitter list (about 22% avg), which the CPU waited for after its own
+work. Now the CPU waits 0.3% for it.
+
+**How:** three buffers - one shown, one whose blit list runs, one the CPU draws. The host blits nothing; the
+68000 feeds the blitter itself, one blit at a time, whenever it finds it idle (a check between rays, spans,
+runs and edges: about 26 cycles when there is nothing to do). A frame that ends early feeds its own new list
+in its spare time (up to line 300), so on light frames the picture is still shown one frame after its pose;
+on heavy ones last frame's blits run while this frame is cast (two frames from pose to picture). A run that
+starts late (the display has begun) still hands its finished picture over: the copper takes it at the next
+vertical blank (no COPJMP1), and until then neither of those two buffers is drawn into.
+
+**Checked:** 4,583 runs in the sweep + 1,688 in the in-page Verify (both maps): 0 different from the twin.
+Picture vs model and blitter vs model 0 px at every spacing, both maps.
+
+**Default:** rays every 32 (was 16): bisection has 0 wrong columns against the truth at every spacing on 600
+random poses (`checkcorners.ts` on `exp/maze-corners-far`), and every pose in the sweep above keeps 50 fps.
