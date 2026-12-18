@@ -486,7 +486,8 @@ random poses (`checkcorners.ts` on `exp/maze-corners-far`), and every pose in th
 ## Maze live: storing frames along a preset path (measured, not built)
 
 **Headline: the span lists of a path pack about 90%: ~2 KB per second of path -> ~0.2 KB per second (about
-12 KB a minute), for an estimated ~1% of a frame to unpack** (estimate from the instruction count: recomputing
+12 KB a minute), for an estimated ~1% of a frame to unpack** (measured once built: 3.6-3.9%, see path
+playback below; estimate from the instruction count: recomputing
 1/z at both ends of ~3 spans a frame; unpacking ~7 bytes a frame is next to nothing). Rays are two thirds of
 the frame's work, so storing only the span lists leaves ~9-14% of a frame on average for playback.
 
@@ -498,3 +499,53 @@ How the -90% builds up (`tools/pathpack.ts` + `tools/pathpack.py`, a 30 s walk p
 
 Per-frame sizes on random views (`tools/spansizes.ts`, rays every 32), avg / worst: span list 29-44 / 156
 bytes, shade runs 39-59 / 168, mask blit list 236-367 / 928.
+
+## Maze live: path playback in asm (built)
+
+**Headline (30 s walk, rays every 32, % of a frame, avg / worst):**
+
+| map | CPU live | CPU path | path data | unpack once (LZ4) |
+|---|---|---|---|---|
+| corridors | 36.3 / 68.4 | **15.7 / 29.6** (-57%) | 1898 -> **261 B/s** with LZ4 (-86%) | 4.8 frames (~0.1 s) |
+| open | 42.8 / 107.7 | **18.4 / 43.2** (-57% / -60%) | 2126 -> **246 B/s** with LZ4 (-88%) | 4.9 frames (~0.1 s) |
+
+50 fps on every frame of the walk in path mode; live mode drops frames where it goes over 100%.
+Every run checked against the integer twin: 9394 runs, 0 different.
+
+**What:** a toggle, not a fork: `CPU: asm path` on the page. The 68000 plays a baked walk instead of casting
+rays. `CPU: asm` (live) is unchanged: same code path, control run against main gave the same averages
+(within 0.3%, `tools/asm10.py`).
+
+**How:**
+- The page bakes the walk (1500 frames) for the current map and ray spacing: per frame the pose steps (3 signed
+  bytes) and the span list, 2 bytes a span (start column, side, step, wall). The end column is the next span's
+  start; 1/z at both ends is worked out again on the 68000 (`invz`, the live code's own routine).
+- The 68000 unpacks the whole path once when JS hands it a new one (`PATHGEN`), at load: packed at `$30000`
+  (up to 32 KB), unpacked to `$38000` (up to 28 KB). Then per frame: the pose, the spans, and on from there as
+  live (shade, line planes, mask list, blits).
+- Three packers (`pack` dropdown): **none**, **LZ4** (the standard block format), **LZG** (a bit-LZ in the style
+  of ZX0, my own format: not ZX0-compatible).
+
+**Per packer (bytes per second of path; full span records 1898 / 2126 B/s):**
+
+| packer | corridors | open | unpack once (% of a frame) |
+|---|---|---|---|
+| none | 500 (-74%) | 538 (-75%) | 678 / 729: only a test copy, a real build plays the bytes in place |
+| LZ4 | 261 (-86%) | 246 (-88%) | 484 / 489 |
+| LZG | 194 (-90%) | 185 (-91%) | 865 / 753 |
+
+LZ4 is the pick: twice as fast to unpack as LZG for 25% more data (about 15 KB a minute against 11).
+
+**Where the path frame's CPU goes (corridors, avg / worst):** spans from the path 3.6 / 6.5 (rays live: 23.9 /
+45.6), shade 2.6 / 5.7, line planes 3.0 / 6.5, mask list 6.2 / 12.6, waiting for blits 0.3 / 0.6. The span
+step is more than the ~1% estimate: 1/z at both ends of each span is two multiplies and a table read.
+
+**Files:**
+- `tests/maze-live/path.ts`: the walk, bake, LZ4 and LZG packers (and unpackers, for the checks).
+- `asm/mazeray.s` v6: `pathpose`, `pathload`, `unlz4`, `unlzg`, the path span step. `tests/maze-live/asmmap.ts`:
+  the new control fields (`MODE`, `PATHGEN`, `PACKER`, `PDATA`, `PLEN`, `PBUF`, `UNPCC`, `PFRAMES`).
+- `tools/checkpath.ts`: bake both maps, round-trip every packer, plus 300 random inputs per packer.
+  `npx esbuild fxtests/tools/checkpath.ts --bundle --platform=node --format=esm --outfile=/tmp/checkpath.mjs && node /tmp/checkpath.mjs`
+- `tools/path10.py`: the numbers above, headless (live on the same walk vs path, every packer, the 68000's
+  unpacked bytes against the bake). Needs as for test 9.
+

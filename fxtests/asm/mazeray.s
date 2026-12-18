@@ -15,6 +15,10 @@
 ; (FEED), so last frame's blits run while this frame is cast. A list that is
 ; not done when the CPU is waits for it then (drain); a frame with time left
 ; at the end starts on the new list right away.
+; Path mode (CTL MODE = 1): the pose and the span list come from a path baked
+; by the page (tests/maze-live/path.ts), unpacked once at load (none, LZ4 or
+; LZG); per frame the spans are only expanded and their 1/z recomputed. The
+; rays are not cast. Everything after the span list is the same as live.
 ; Bit-exact twin: tests/maze-live/fixed.ts (buildSpansI, shadeRunsI,
 ; linePlanesI, maskListI). Layout: tests/maze-live/asmmap.ts.
 ;
@@ -94,6 +98,8 @@ O_EPARTS    equ     44
 O_TEDGES    equ     48
 O_LIST      equ     52
 O_TDRAIN    equ     56          ; .l stamp after waiting for last frame's blits
+O_EMODE     equ     60          ; 0 = live, 1 = path
+O_PFRAME    equ     62          ; path mode: the path frame this run played
 O_COUNT     equ     $40
 O_SPANS     equ     $42
 O_NRUNS     equ     $1000
@@ -120,6 +126,15 @@ C_COP0      equ     40          ; .l copper list of buffer 0, 1, 2
 C_LINE0     equ     52          ; .l line planes of buffer 0, 1, 2 (planes 64 bytes apart)
 C_MASK0     equ     64          ; .l mask plane of buffer 0, 1, 2
 C_HOOKS     equ     76          ; .l times the hook ran
+C_MODE      equ     80          ; 0 = live (rays), 1 = path
+C_PATHGEN   equ     82          ; bumped by JS: (re)load the path
+C_PACKER    equ     84          ; 0 = none, 1 = LZ4, 2 = LZG
+C_PLOADED   equ     86          ; out: PATHGEN of the path loaded
+C_PDATA     equ     88          ; .l the packed path
+C_PLEN      equ     92          ; .l its length in bytes
+C_PBUF      equ     96          ; .l where it is unpacked
+C_UNPCC     equ     100         ; .l out: colour clocks the last load took
+C_PFRAMES   equ     104         ; out: frames in the path
 ; private (128 up)
 C_RAYS      equ     128
 C_STEPS     equ     130
@@ -175,9 +190,20 @@ V_PEND      equ     242         ; buffer whose blit list is being fed + 1
 V_FEEDP     equ     244         ; .l next group of that list, 0 = all fed
 V_LATE      equ     248         ; this run started after the display began
 V_DEFER     equ     250         ; READYB goes on show at the next vertical blank (set late)
+V_PPTR      equ     252         ; .l path: this frame's record
+V_PFRAME    equ     256         ; path: frame index
+V_PNF       equ     258         ; path: frames
+V_PSX       equ     260         ; path: start pose
+V_PSY       equ     262
+V_PSA       equ     264
+V_PSPC      equ     266         ; path: ray spacing it was baked at
+V_PSTART    equ     268         ; .l path: first frame record
+V_TLAST     equ     272         ; .l load timing: last beam position (colour clocks)
+V_TCNT      equ     276         ; load timing: ticks to the next stamp
+V_MODE      equ     278         ; this run's mode
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
-VERSION     equ     5
+VERSION     equ     6
 
 ; between work units: give the blitter its next blit if it is idle
 FEED        macro
@@ -277,12 +303,17 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  C_SPACING(a5),d1
 
             ; latch the pose and what follows from it
-            move.w  C_PX(a5),V_PX(a5)
+            move.w  C_MODE(a5),V_MODE(a5)
+            beq.s   .live
+            bsr     pathpose            ; path: the pose (and spacing) of its next frame
+            move.w  V_ANG(a5),d0
+            bra.s   .ang
+.live:      move.w  C_PX(a5),V_PX(a5)
             move.w  C_PY(a5),V_PY(a5)
             move.w  d1,V_SPACING(a5)
             move.w  C_ANG(a5),d0
             move.w  d0,V_ANG(a5)
-            and.w   #1023,d0
+.ang:       and.w   #1023,d0
             add.w   d0,d0
             lea     SIN,a0
             move.w  0(a0,d0.w),d2       ; sin
@@ -333,6 +364,8 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             clr.w   C_RAYS(a5)
             clr.w   C_STEPS(a5)
             clr.w   C_CELLS(a5)
+            tst.w   V_MODE(a5)
+            bne     .path               ; path mode: no rays
 
             ; profile: on when JS asks
             clr.l   V_PROFP(a5)
@@ -430,7 +463,64 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             addq.w  #1,d6
             cmp.w   d7,d6
             blo     .sp
-            bsr     stamp
+            bra     .spdone
+
+            ; path mode: this frame's spans from the path; only 1/z is worked out
+.path:      move.l  V_WBUF(a5),a4
+            move.w  V_PFRAME(a5),O_PFRAME(a4)
+            move.l  V_PPTR(a5),a0
+            addq.l  #3,a0               ; (the pose steps: taken at the latch)
+            moveq   #0,d7
+            move.b  (a0)+,d7            ; spans
+            move.w  d7,O_COUNT(a4)
+            lea     O_SPANS(a4),a4
+            subq.w  #1,d7
+.pe:        FEED
+            move.w  (a0)+,d3            ; x0 << 7 | side << 6 | step << 5 | plane
+            move.w  d3,d5
+            lsr.w   #7,d5
+            move.w  d5,(a4)             ; x0
+            tst.w   d7
+            beq.s   .plast
+            move.w  (a0),d4
+            lsr.w   #7,d4
+            subq.w  #1,d4               ; x1 = next x0 - 1
+            bra.s   .px1
+.plast:     move.w  #W-1,d4
+.px1:       move.w  d4,2(a4)
+            move.w  d3,d1
+            lsr.w   #6,d1
+            and.w   #1,d1               ; side
+            move.w  d1,d0
+            lsl.w   #8,d0
+            move.w  d3,d2
+            lsr.w   #5,d2
+            and.w   #1,d2
+            or.w    d2,d0
+            move.w  d0,4(a4)            ; side << 8 | step bit
+            move.w  d3,d2
+            and.w   #31,d2
+            move.w  d2,6(a4)            ; plane
+            move.w  d5,d0
+            bsr     invz
+            move.w  d0,8(a4)            ; 1/z at x0
+            move.w  4(a4),d1
+            lsr.w   #8,d1
+            move.w  6(a4),d2
+            move.w  2(a4),d0
+            bsr     invz
+            move.w  d0,10(a4)           ; 1/z at x1
+            lea     12(a4),a4
+            dbf     d7,.pe
+            move.l  a0,V_PPTR(a5)       ; the next frame; at the end, the first again
+            addq.w  #1,V_PFRAME(a5)
+            move.w  V_PFRAME(a5),d0
+            cmp.w   V_PNF(a5),d0
+            blo.s   .spdone
+            clr.w   V_PFRAME(a5)
+            move.l  V_PSTART(a5),V_PPTR(a5)
+
+.spdone:    bsr     stamp
             move.l  V_WBUF(a5),a4
             move.l  d0,O_TSPANS(a4)
 
@@ -459,6 +549,7 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
 
             ; the record, then hand it over; the host blits right after us
             move.w  V_PLANES(a5),O_EPLANES(a0)
+            move.w  V_MODE(a5),O_EMODE(a0)
             move.w  V_DRAW(a5),O_EDRAW(a0)
             move.w  V_NEDGES(a5),O_NEDGES(a0)
             move.w  V_LO(a5),O_LO(a0)
@@ -1484,6 +1575,213 @@ spare:      tst.l   V_FEEDP(a5)
             bsr     feed
             bra.s   spare
 .out:       rts
+
+; ---------------------------------------------------------------------------
+; pathpose: the pose of the path's next frame into V_PX, V_PY, V_ANG (and its
+; spacing), loading the path first if JS gave a new one. Frame 0 starts from
+; the path's start pose; every frame adds its three signed steps.
+; ---------------------------------------------------------------------------
+pathpose:   move.w  C_PATHGEN(a5),d0
+            cmp.w   C_PLOADED(a5),d0
+            beq.s   .ok
+            bsr     pathload
+.ok:        move.l  V_PPTR(a5),a0
+            tst.w   V_PFRAME(a5)
+            bne.s   .step
+            move.w  V_PSX(a5),V_PX(a5)
+            move.w  V_PSY(a5),V_PY(a5)
+            move.w  V_PSA(a5),V_ANG(a5)
+.step:      move.b  (a0)+,d0
+            ext.w   d0
+            add.w   d0,V_PX(a5)
+            move.b  (a0)+,d0
+            ext.w   d0
+            add.w   d0,V_PY(a5)
+            move.b  (a0)+,d0
+            ext.w   d0
+            add.w   V_ANG(a5),d0
+            and.w   #1023,d0
+            move.w  d0,V_ANG(a5)
+            move.w  V_PSPC(a5),V_SPACING(a5)
+            rts
+
+; ---------------------------------------------------------------------------
+; pathload: unpack the path (C_PDATA, C_PLEN bytes) into C_PBUF and read its
+; header. The time it takes (it can span frames) is added up in short steps
+; into C_UNPCC, colour clocks.
+; ---------------------------------------------------------------------------
+pathload:   movem.l d0-d7/a0-a4,-(sp)
+            clr.l   C_UNPCC(a5)
+            bsr     stamppos
+            move.l  d0,V_TLAST(a5)
+            move.w  #64,V_TCNT(a5)
+            move.l  C_PDATA(a5),a0
+            move.l  C_PBUF(a5),a1
+            move.l  C_PLEN(a5),d0
+            move.w  C_PACKER(a5),d1
+            beq.s   .none
+            cmp.w   #1,d1
+            beq.s   .lz4
+            bsr     unlzg
+            bra.s   .hdr
+.lz4:       bsr     unlz4
+            bra.s   .hdr
+.none:      subq.l  #1,d0               ; no packer: a copy
+            bmi.s   .hdr
+.cp:        move.b  (a0)+,(a1)+
+            subq.w  #1,V_TCNT(a5)
+            bne.s   .cn
+            bsr     tick
+.cn:        subq.l  #1,d0
+            bpl.s   .cp
+.hdr:       bsr     tick
+            move.l  C_PBUF(a5),a0
+            move.w  (a0)+,V_PNF(a5)
+            move.w  (a0)+,V_PSPC(a5)
+            move.w  (a0)+,V_PSX(a5)
+            move.w  (a0)+,V_PSY(a5)
+            move.w  (a0)+,V_PSA(a5)
+            move.l  a0,V_PSTART(a5)
+            move.l  a0,V_PPTR(a5)
+            clr.w   V_PFRAME(a5)
+            move.w  V_PNF(a5),C_PFRAMES(a5)
+            move.w  C_PATHGEN(a5),C_PLOADED(a5)
+            movem.l (sp)+,d0-d7/a0-a4
+            rts
+
+; tick: every 64 calls, add the colour clocks since the last stamp to C_UNPCC.
+; Steps are far shorter than a frame, so a wrap is one frame. Keeps all.
+tick:       move.w  #64,V_TCNT(a5)
+            movem.l d0-d1,-(sp)
+            bsr     stamppos
+            move.l  d0,d1
+            sub.l   V_TLAST(a5),d0
+            bpl.s   .p
+            add.l   #313*227,d0
+.p:         add.l   d0,C_UNPCC(a5)
+            move.l  d1,V_TLAST(a5)
+            movem.l (sp)+,d0-d1
+            rts
+
+; stamppos: the beam position in colour clocks from the frame's start. Out d0.l. Clobbers d1.
+stamppos:   bsr     stamp
+            moveq   #0,d1
+            move.b  d0,d1               ; h
+            lsr.l   #8,d0
+            and.w   #$1FF,d0            ; line
+            mulu.w  #227,d0
+            add.l   d1,d0
+            rts
+
+; ---------------------------------------------------------------------------
+; unlz4: the standard LZ4 block format. a0 = packed, d0.l = its length,
+; a1 = out. A token: literal count (high nibble) and match length - 4 (low),
+; 15 = more in following bytes (255 = more still); literals; then, unless the
+; input ends, a 16-bit little-endian offset back into the output.
+; ---------------------------------------------------------------------------
+unlz4:      move.l  a0,a2
+            adda.l  d0,a2               ; the end of the input
+.tok:       subq.w  #1,V_TCNT(a5)
+            bne.s   .nt
+            bsr     tick
+.nt:        moveq   #0,d1
+            move.b  (a0)+,d1
+            move.w  d1,d2
+            lsr.w   #4,d1               ; literals
+            and.w   #15,d2              ; match length - 4
+            cmp.w   #15,d1
+            bne.s   .lit
+.lx:        moveq   #0,d3
+            move.b  (a0)+,d3
+            add.w   d3,d1
+            cmp.b   #255,d3
+            beq.s   .lx
+.lit:       subq.w  #1,d1
+            bmi.s   .nolit
+.lc:        move.b  (a0)+,(a1)+
+            dbf     d1,.lc
+.nolit:     cmpa.l  a2,a0
+            bhs.s   .done
+            moveq   #0,d3
+            move.b  (a0)+,d3
+            moveq   #0,d4
+            move.b  (a0)+,d4
+            lsl.w   #8,d4
+            or.w    d4,d3               ; offset
+            cmp.w   #15,d2
+            bne.s   .m
+.mx:        moveq   #0,d4
+            move.b  (a0)+,d4
+            add.w   d4,d2
+            cmp.b   #255,d4
+            beq.s   .mx
+.m:         addq.w  #3,d2               ; length - 1
+            move.l  a1,a3
+            suba.l  d3,a3
+.mc:        move.b  (a3)+,(a1)+
+            dbf     d2,.mc
+            bra.s   .tok
+.done:      rts
+
+; ---------------------------------------------------------------------------
+; unlzg: our bit-packed LZ (tests/maze-live/path.ts lzgPack). a0 = packed,
+; a1 = out. Bits come most significant first from bit bytes in the stream
+; (d6: the bit buffer with a marker bit, the classic add/addx refill).
+;   first block a literal: Elias(n), n bytes; after a literal: flag 0 = match
+;   from the last offset, Elias(n); flag 1 = new offset: Elias(hi + 1) (256 =
+;   the end), lo byte, Elias(n - 1); after a match: flag 0 = literal, 1 = new
+;   offset. Elias(v): pairs of (0, bit) after the leading 1, ended by a 1.
+; ---------------------------------------------------------------------------
+GETBIT      macro
+            add.b   d6,d6
+            bne.s   .g\@
+            move.b  (a0)+,d6
+            addx.b  d6,d6
+.g\@:
+            endm
+
+unlzg:      moveq   #-128,d6            ; empty: only the marker bit
+            moveq   #0,d5               ; last offset
+.lit:       subq.w  #1,V_TCNT(a5)
+            bne.s   .nt
+            bsr     tick
+.nt:        bsr.s   .elias
+            subq.w  #1,d0
+.lc:        move.b  (a0)+,(a1)+
+            dbf     d0,.lc
+            GETBIT                      ; after a literal
+            bcs.s   .new
+            bsr.s   .elias              ; 0: the last offset
+            bsr.s   .copy
+.amatch:    GETBIT                      ; after a match
+            bcc.s   .lit
+.new:       bsr.s   .elias              ; 1: a new offset
+            cmp.w   #256,d0
+            beq.s   .end
+            subq.w  #1,d0
+            lsl.w   #8,d0
+            move.b  (a0)+,d0
+            moveq   #0,d5
+            move.w  d0,d5
+            addq.l  #1,d5               ; offset
+            bsr.s   .elias
+            addq.w  #1,d0               ; length
+            bsr.s   .copy
+            bra.s   .amatch
+.end:       rts
+.copy:      move.l  a1,a3               ; d0 bytes from d5 back
+            suba.l  d5,a3
+            subq.w  #1,d0
+.cc:        move.b  (a3)+,(a1)+
+            dbf     d0,.cc
+            rts
+.elias:     moveq   #1,d0
+.el:        GETBIT
+            bcs.s   .ed
+            GETBIT
+            addx.w  d0,d0
+            bra.s   .el
+.ed:        rts
 
 emptylist:  dc.w    0
 

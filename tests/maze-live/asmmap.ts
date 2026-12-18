@@ -39,6 +39,8 @@ export const OUT = {
     T_EDGES: 48,                            // .l stamp after the blit list
     LIST: 52,                               // .l the blit list's address
     T_DRAIN: 56,                            // .l stamp after waiting for last frame's blits to finish
+    EMODE: 60,                              // 0 = live (rays cast), 1 = path (spans from the baked path)
+    PFRAME: 62,                             // path mode: the path frame this run played
     COUNT: 0x40, SPANS: 0x42,               // span count, then 6 words a span (fixed.ts SpanRec)
     NRUNS: 0x1000, RUNS: 0x1002,            // run count, then 3 words a run: x0, x1, level
 } as const;
@@ -65,7 +67,16 @@ export const RC = {
     LINE0: 52,      // in  .l line planes of buffer 0 (planes 64 bytes apart); then 1, 2
     MASK0: 64,      // in  .l mask plane of buffer 0; then 1, 2
     HOOKS: 76,      // out .l times the hook ran (vertical blanks)
+    MODE: 80,       // in  .w 0 = live (rays), 1 = path (tests/maze-live/path.ts)
+    PATHGEN: 82,    // in  .w bumped by JS: (re)load the path
+    PACKER: 84,     // in  .w 0 = none, 1 = LZ4, 2 = LZG
+    PLOADED: 86,    // out .w PATHGEN of the path loaded
+    PDATA: 88,      // in  .l the packed path
+    PLEN: 92,       // in  .l its length in bytes
+    PBUF: 96,       // in  .l where the 68000 unpacks it
+    UNPCC: 100,     // out .l colour clocks the last load took (it can span frames)
+    PFRAMES: 104,   // out .w frames in the loaded path
 } as const;
-export const CTL_BYTES = 256;           // JS clears this much at start (128 up is the stage's own)
+export const CTL_BYTES = 512;           // JS clears this much at start (128 up is the stage's own)
 export const RAY_MAGIC = 0x4D5A5259;    // 'MZRY'
-export const RAY_VERSION = 5;
+export const RAY_VERSION = 6;
