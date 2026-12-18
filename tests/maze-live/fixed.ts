@@ -69,7 +69,23 @@ export const poseOf = (q: QPose): Pose => ({ x: q.px / 256, y: q.py / 256, yaw: 
 export interface IHit { key: number; side: 0 | 1; plane: number; step: 1 | -1; cell: number }
 
 /** One integer ray through column x. */
-export function castI(q: QPose, x: number, T: Tables, map: Uint8Array, st: Stats): IHit {
+/*
+ * Experiment (optimisation step 4, not used by the asm; castI's `far` flag, off): the draw distance. Past it
+ * everything is black (walls, floor and ceiling fade out at the same z), so a ray could stop there and report
+ * the one far plane. Neighbouring far rays agree, so there is no bisection, no span
+ * and no edge line among walls nobody can see. Exact per axis: an x crossing is past the draw distance when
+ * its distance along x reaches XT = ceil(FAR8 |dx| / 16384) (z = distX * 64 / |dx| cells), so a ray knows
+ * up front how many x and y crossings it may take; the grid walk just counts them down.
+ */
+export const FAR_KEY = 0xFF;                            // side 1, plane 63, step +: no map is that wide
+export const FAR8 = Math.round(drawDist() * 256);       // the draw distance, 8.8 cells
+export const IZ_FAR = Math.round(IZ_ONE * 256 / FAR8);  // its 1/z, 4.12
+const crossings = (dist0: number, ad: number): number => {
+    const t = (FAR8 * ad + 16383) >> 14;               // the first distance (8.8) past the draw distance
+    return t <= dist0 ? 0 : (t - dist0 + 255) >> 8;     // crossings nearer than that
+};
+
+export function castI(q: QPose, x: number, T: Tables, map: Uint8Array, st: Stats, far = false): IHit {
     st.rays++;
     const c = T.sin[q.a + ANG / 4], s = T.sin[q.a], u = T.u[x];
     const dx = c + ((u * -s) >> 14), dy = s + ((u * c) >> 14);
@@ -77,13 +93,21 @@ export function castI(q: QPose, x: number, T: Tables, map: Uint8Array, st: Stats
     const fx = q.px & 255, fy = q.py & 255;
     const adx = Math.abs(dx), ady = Math.abs(dy);
     const sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
-    let A = (dx < 0 ? fx : 256 - fx) * ady;
-    let B = (dy < 0 ? fy : 256 - fy) * adx;
+    const distX = dx < 0 ? fx : 256 - fx, distY = dy < 0 ? fy : 256 - fy;
+    let A = distX * ady;
+    let B = distY * adx;
     const incA = ady << 8, incB = adx << 8;
+    let kx = far ? crossings(distX, adx) : 1e9, ky = far ? crossings(distY, ady) : 1e9;
     let side: 0 | 1 = 0;
     for (;;) {
+        if (A < B) {
+            if (kx-- === 0) return { key: FAR_KEY, side: 1, plane: 63, step: 1, cell: 0 };
+            A += incA; mx += sx; side = 0;
+        } else {
+            if (ky-- === 0) return { key: FAR_KEY, side: 1, plane: 63, step: 1, cell: 0 };
+            B += incB; my += sy; side = 1;
+        }
         st.steps++;
-        if (A < B) { A += incA; mx += sx; side = 0; } else { B += incB; my += sy; side = 1; }
         if (map[cellIndex(mx, my)]) break;
     }
     const plane = side === 0 ? (sx > 0 ? mx : mx + 1) : (sy > 0 ? my : my + 1);
@@ -93,6 +117,7 @@ export function castI(q: QPose, x: number, T: Tables, map: Uint8Array, st: Stats
 
 /** Same rule as faceUnbroken in maze.ts, on the byte map. */
 export function faceUnbrokenI(h: IHit, cell: number, map: Uint8Array, st: Stats): boolean {
+    if (h.key === FAR_KEY) return true;                 // the far plane is everywhere
     const lo = Math.min(h.cell, cell) + 1, hi = Math.max(h.cell, cell);
     const w = h.step > 0 ? h.plane : h.plane - 1, v = w - h.step;
     for (let c = lo; c < hi; c++) {
@@ -104,6 +129,7 @@ export function faceUnbrokenI(h: IHit, cell: number, map: Uint8Array, st: Stats)
 
 /** 1/z of a plane at column x, 4.12. */
 export function invzI(q: QPose, x: number, side: 0 | 1, plane: number, T: Tables): number {
+    if (side === 1 && plane === 63) return IZ_FAR;
     const c = T.sin[q.a + ANG / 4], s = T.sin[q.a], u = T.u[x];
     const d = side === 0 ? c + ((u * -s) >> 14) : s + ((u * c) >> 14);
     let n = Math.abs((plane << 8) - (side === 0 ? q.px : q.py));
@@ -185,9 +211,9 @@ export function cornerColumn(q: QPose, xa: number, ha: IHit, xb: number, hb: IHi
  *  what the asm does. The corner rule is an experiment (optimisation step 3, fxtests/README.md), off by default:
  *  true = corners without rays, 'verified' = each corner checked by a ray either side, 'shared' = only corners
  *  both faces end at. fxtests/tools/checkcorners.ts compares them. */
-export function buildSpansI(q: QPose, spacing: number, T: Tables, map: Uint8Array, st: Stats, corners: boolean | 'verified' | 'shared' = false, cst?: { corners: number }): SpanRec[] {
+export function buildSpansI(q: QPose, spacing: number, T: Tables, map: Uint8Array, st: Stats, corners: boolean | 'verified' | 'shared' = false, cst?: { corners: number }, far = false): SpanRec[] {
     const hit: (IHit | undefined)[] = new Array(W);
-    const castAt = (x: number): IHit => (hit[x] = castI(q, x, T, map, st));
+    const castAt = (x: number): IHit => (hit[x] = castI(q, x, T, map, st, far));
     const xs: number[] = [];
     for (let x = 0; x < W; x += spacing) xs.push(x);
     if (xs[xs.length - 1] !== W - 1) xs.push(W - 1);

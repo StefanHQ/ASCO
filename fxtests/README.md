@@ -439,3 +439,12 @@ columns wrong at rays every 32) and lands a column off where the projection and 
 differently. The safe variant saves 1.8-3.9 rays (1.5-3.2% of a frame) before the walks and projections are
 paid for. Not in the asm; the rule stays in `fixed.ts` behind a flag (off) for the record.
 Also seen: bisection has 0 wrong columns at every spacing on these 600 poses, rays every 32 included.
+
+**Step 4, rays stop at the draw distance: does not pay, parked.** Past the draw distance everything is
+black, so a ray could stop there and report one far plane (no bisection, spans or edges among walls nobody
+sees). Exact per axis: one mulu a ray gives how many x and y crossings are nearer than the cutoff, the grid
+walk counts them down. `tools/checkfar.ts` (300 random poses per map): it changes nothing visible (0 wrong
+columns, 0 changed columns nearer than the cutoff) - and saves almost nothing: 0.3 (corridors) to 1.6
+(open) grid steps a frame and 0.1 edge lines, about 0.1% of a frame, against two more mulu a ray (about 4%).
+The draw distance (10.7 cells) is past nearly everything these 16 x 16 maps show. In `fixed.ts` behind
+castI's `far` flag (off). Worth a new look on bigger maps.
