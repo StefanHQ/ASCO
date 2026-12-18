@@ -22,6 +22,8 @@
  */
 import { W, HALF, K, FOCAL, AMBIENT, MAP_TEXT, MAP_W, MAP_H, drawDist, type Pose, type Span, type Run, type Stats } from './maze';
 import { fogNorm, maxLevel, snap, type Shade } from './dither';
+import { SHIFT, maskRows, maskBlits, type RowPlan, type Edges, type MaskCfg, type Parts } from './mask90';
+import { cpuBlitList } from '../../amigo/src/amigo';
 
 export const ANG = 1024;
 export const ONE = 16384;                         // 2.14
@@ -285,3 +287,83 @@ export function unpackRuns(words: ArrayLike<number>): Run[] {
     for (let i = 0; i < words[0]; i++) out.push({ x0: words[1 + 3 * i], x1: words[2 + 3 * i], level: words[3 + 3 * i] });
     return out;
 }
+
+// --- stage 3: the mask's edge lines and the blit list -------------------------------------------------
+/*
+ * The same edges as edgePlans in mask90.ts, from the integer span list. The ceiling row of a span end is
+ * round((HALF - K * iz / 4096) / scale): exactly the float value, since iz / 4096 is exact in binary.
+ * The line itself is the blitter's Bresenham walk, top to bottom, keeping only the rows in [lo, hi). The
+ * float version steps through the clipped part; here the walk's state at any step is closed form, so a
+ * clipped line costs a divide or two instead of a loop:
+ *   e0 = 4 minor - 2 major, and before step i the walk has taken k(i) = floor((e0 + 4 minor (i - 1)) / (4 major)) + 1
+ *   minor steps, with error e0 + 4 minor i - 4 major k(i).
+ */
+export const ceilI = (iz: number, scale: 1 | 2): number =>
+    Math.floor((HALF * IZ_ONE - K * iz + (IZ_ONE / 2) * scale) / (IZ_ONE * scale));
+
+const fdiv = (a: number, b: number): number => Math.floor(a / b);
+const cdiv = (a: number, b: number): number => Math.ceil(a / b);
+
+/** planRows in closed form: the same plan (no pixel list), or null. */
+export function planRowsI(ax: number, ay: number, bx: number, by: number, lo: number, hi: number): RowPlan | null {
+    if (ay === by || lo >= hi) return null;
+    let x1 = ax, y1 = ay, x2 = bx, y2 = by;
+    if (y1 > y2) { [x1, y1, x2, y2] = [x2, y2, x1, y1]; }
+    const dx = x2 - x1, dy = y2 - y1, adx = Math.abs(dx);
+    const xMajor = adx >= dy, left = dx < 0, sx = left ? -1 : 1;
+    const M = xMajor ? adx : dy, m = xMajor ? dy : adx;
+    const e0 = 4 * m - 2 * M;
+    const k = (i: number): number => fdiv(e0 + 4 * m * (i - 1), 4 * M) + 1;
+    let i0 = 0, iL = M, k0 = 0;
+    if (y1 < lo || y2 >= hi) {
+        if (!xMajor) {
+            i0 = Math.max(0, lo - y1);
+            if (i0 > M || y1 + i0 >= hi) return null;
+            iL = Math.min(M, hi - 1 - y1);
+            k0 = k(i0);
+        } else {
+            const D = lo - y1;
+            if (D > 0) i0 = Math.max(0, 1 + cdiv(4 * M * (D - 1) - e0, 4 * m));
+            if (i0 > M) return null;
+            k0 = k(i0);
+            if (y1 + k0 >= hi) return null;
+            const h1 = hi - 1 - y1;
+            if (h1 < m) iL = Math.min(M, cdiv(4 * M * h1 - e0, 4 * m));
+        }
+    }
+    const xs = xMajor ? x1 + sx * i0 : x1 + sx * k0;
+    const ys = xMajor ? y1 + k0 : y1 + i0;
+    return { x1: xs, y1: ys, xMajor, left, major: M, minor: m, err0: e0 + 4 * m * i0 - 4 * M * k0, pts: [], steps: iL - i0 + 1 };
+}
+
+/** edgePlans from the integer span list. */
+export function edgePlansI(spans: SpanRec[], cfg: MaskCfg): Edges {
+    const rows = maskRows(cfg);
+    const clamp = (y: number): number => Math.min(rows, Math.max(0, y));
+    const cs = spans.map((s) => [ceilI(s.iz0, cfg.scale), ceilI(s.iz1, cfg.scale)]);
+    let lo = 0, hi = rows;
+    if (cfg.band) {
+        lo = rows; hi = 0;
+        for (const [c0, c1] of cs) { const a = clamp(c0), b = clamp(c1); lo = Math.min(lo, a, b); hi = Math.max(hi, a, b); }
+        if (hi <= lo) { lo = Math.min(lo, rows); hi = lo; }
+    }
+    const out: RowPlan[] = [];
+    const add = (p: RowPlan | null): void => { if (p) out.push(p); };
+    let prev = 0;
+    spans.forEach((s, i) => {
+        const [c0, c1] = cs[i];
+        const a = clamp(c0);
+        if (a !== prev) add(planRowsI(s.x0 - 1, prev, s.x0 - 1, a, Math.max(lo, Math.min(a, prev)), Math.min(hi, Math.max(a, prev))));
+        if (c1 !== c0) {
+            const sh = c1 > c0 ? SHIFT.rise : SHIFT.fall;
+            add(planRowsI(s.x0 + sh.sx, c0 + sh.sy, s.x1 + sh.sx, c1 + sh.sy, Math.max(lo, Math.min(c0, c1)), Math.min(hi, Math.max(c0, c1))));
+        }
+        prev = clamp(c1);
+    });
+    if (prev !== 0) add(planRowsI(W - 1, prev, W - 1, 0, lo, Math.min(hi, prev)));
+    return { plans: out, lo, hi };
+}
+
+/** The blit list words of one frame's mask, as the host reads them. */
+export const maskListI = (spans: SpanRec[], plane: number, cfg: MaskCfg, parts: Parts): number[] =>
+    cpuBlitList(maskBlits(edgePlansI(spans, cfg), plane, cfg, parts));

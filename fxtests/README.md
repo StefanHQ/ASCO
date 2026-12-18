@@ -348,6 +348,48 @@ its first and last words and moved into the words between.
 sweep + 1,465 in the in-page Verify, **0 different**. Wrong level columns vs the float truth: corridors 0.75
 a frame (unchanged), open 0.54 (worst 9; was 0.21 / 1): the wall angle is now in 64ths.
 
-**Known:** on frames that go past the frame, the picture compare fails (up to 35,242 px). Not the asm: JS
-writes the single blit list every frame, so a late list is overwritten while the host still runs it. Stage
-3 gives the 68000 two blit lists of its own.
+**Known (fixed in stage 3):** on frames that go past the frame, the picture compare fails (up to 35,242 px).
+Not the asm: JS writes the single blit list every frame, so a late list is overwritten while the host still
+runs it. Stage 3 gives the 68000 two blit lists of its own.
+
+## Maze live: the whole frame in asm (stage 3)
+
+**Cost first, % of a PAL frame** (`tools/asm10.py`, 30 random poses per row, avg / worst). Busy = the 68000
+hook, then the blitter list it feeds, one after the other: the whole frame's work. JS does nothing per frame
+any more but write the pose and the settings.
+
+| map | rays every | busy | 68000 | rays | shade | line planes | mask list | blitter | busy > 100% |
+|-----|-----------|------|-------|------|-------|-------------|-----------|---------|-------------|
+| corridors | 8 | 77.7 / 127.2 | 58.4 / 126.9 | 46.9 / 80.6 | 2.2 / 8.6 | 2.7 / 8.1 | 6.5 / 29.8 | 19.3 / 35.5 | 4 of 30 |
+| corridors | 16 | 63.5 / 118.8 | 41.4 / 99.4 | 29.3 / 63.8 | 2.4 / 7.5 | 2.8 / 6.7 | 6.9 / 21.9 | 22.1 / 30.7 | 1 of 30 |
+| corridors | 32 | 47.8 / 84.0 | 25.8 / 64.5 | 17.2 / 37.7 | 1.7 / 5.7 | 2.3 / 5.9 | 4.6 / 15.6 | 22.1 / 24.6 | 0 of 30 |
+| open | 8 | 91.6 / 125.7 | 76.0 / 125.7 | 56.8 / 88.9 | 3.5 / 6.9 | 3.7 / 6.3 | 12.1 / 26.8 | 15.6 / 21.7 | 9 of 30 |
+| open | 16 | 69.5 / 121.6 | 47.0 / 89.6 | 32.6 / 59.9 | 2.6 / 5.6 | 2.9 / 5.8 | 8.9 / 20.0 | 22.5 / 31.9 | 1 of 30 |
+| open | 32 | 61.3 / 113.5 | 38.8 / 91.2 | 23.9 / 54.2 | 2.8 / 6.4 | 3.3 / 6.0 | 8.8 / 24.5 | 22.6 / 25.9 | 1 of 30 |
+
+A frame over 100% is dropped: the next run starts late and is skipped (1,144 runs in the sweep, 225 skipped).
+
+**The mask list is the surprise: 1.4% of a frame plus about 1.8% per edge line** (measured per pose: 0 edges
+1.4%, 6 edges 11-12%, 16 edges 29.6%), so about 2,600 CPU cycles a line. The line routine is closed form
+(no stepping through the clipped part) but it keeps its state in memory and does 2-3 divides a line.
+
+**What:** after the line planes, the 68000 builds the mask's blit list for its own buffer (two lists, one per
+buffer) and points the host at it; the host runs it right after the hook. Double buffering is the 68000's
+too: a run first shows the buffer the last run drew (copper list + COPJMP1, still in the vertical blank; that
+buffer is complete, since its blits ran right after the last run), then draws the other one. A run that
+starts late (line 40 or later: the display has begun) is skipped and gives the host an empty list, so it never
+draws into the buffer on show.
+
+**Edges without stepping:** the blitter walks a line top to bottom, one pixel per row. Before step i it has
+taken k(i) = floor((e0 + 4m (i - 1)) / 4M) + 1 minor steps (M major, m minor, e0 = 4m - 2M), so where a
+clipped line starts, its error term there and its last kept step are a divide each. `tools/checkedges.ts`
+checks the integer edges (`planRowsI`, `edgePlansI` in `fixed.ts`) against the float ones: 2,000,000
+random lines (278,034 clipped) and 7,200 whole blit lists, 0 different.
+
+**Checked:** every run against the twin, now including the blit list word for word: 1,144 runs in the
+sweep, 1,370 in the in-page Verify (both maps), **0 different**. Picture vs model and blitter vs model
+**0 px** at every ray spacing on both maps - also on the frames that went past the frame, which failed in
+stage 2 (JS owned the blit list then).
+
+**Tools:** `tools/checkedges.ts` (no emulator):
+`npx esbuild fxtests/tools/checkedges.ts --bundle --platform=node --format=esm --outfile=/tmp/checkedges.mjs && node /tmp/checkedges.mjs [lines] [poses]`

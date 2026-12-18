@@ -1,20 +1,26 @@
 ; ---------------------------------------------------------------------------
-; mazeray: the maze's frame on the 68000 (ASCO fxtests, test 10, stages 1-2)
+; mazeray: the maze's whole frame on the 68000 (ASCO fxtests, test 10)
 ;
 ; Stage 1: casts sparse grid rays, bisects where neighbours hit different (or
 ; broken) wall planes, and writes the span list.
 ; Stage 2: cuts the spans into runs of one shade level (no work per column:
 ; the level only goes one way along a flat plane, so one divide per level
 ; boundary), then writes the line planes from the runs' dither patterns.
+; Stage 3: the mask's edge lines (closed-form Bresenham clipping) and the
+; blit list the host runs right after this hook; and the frame: which buffer
+; is shown (copper list) and which one is drawn.
 ; Bit-exact twin: tests/maze-live/fixed.ts (buildSpansI, shadeRunsI,
-; linePlanesI). Layout: tests/maze-live/asmmap.ts (same numbers as below).
+; linePlanesI, maskListI). Layout: tests/maze-live/asmmap.ts.
 ;
 ; Run as the host's per-frame hook (ST_HOOK): the host calls it inside its
-; vertical blank and times it (ST_HSTART / ST_HEND). JS writes the pose into
-; the control block each frame (it stands in for the joystick) and reads the
-; span list back. The output is double buffered: a run writes one buffer and
-; only then points READY at it, so a reader always gets a whole list - also
-; when a run is longer than the time to the next frame.
+; vertical blank, then runs the blit list this hook points ST_LIST at. JS
+; only writes the pose and the settings into the control block (it stands in
+; for the joystick and the options). Double buffered: a run shows the buffer
+; the last run drew (its blits are done: they ran right after it), then draws
+; the other. A run that starts late - the display has begun - is skipped, so
+; it never draws into the buffer on show. The run's record (span list, runs,
+; work counts, beam stamps) is double buffered too: READY points at the last
+; finished one, for JS to check.
 ;
 ; The grid walk needs no reciprocal: instead of comparing distX / |dx| with
 ; distY / |dy| it compares A = distX * |dy| with B = distY * |dx| and adds
@@ -45,6 +51,17 @@ STARTS      equ     $028800
 XS          equ     $028B00
 PAT         equ     $029000
 TH          equ     $02A000
+CEIL        equ     $02E200
+BL0         equ     $048000
+BL1         equ     $050000
+STATUS      equ     $07F800
+ST_LIST     equ     10
+COP1LC      equ     $080
+COPJMP1     equ     $088
+LATE        equ     40          ; a run starting at this line or later is skipped
+HALF        equ     90
+KZ          equ     114         ; FOCAL / 2
+STRIDE      equ     42          ; mask row: padding word + 20 words
 
 ; output buffer (tests/maze-live/asmmap.ts OUT)
 O_EPX       equ     0
@@ -59,11 +76,19 @@ O_TSTART    equ     16          ; beam position (VPOSR:VHPOSR) at the end of eac
 O_TSPANS    equ     20
 O_TRUNS     equ     24
 O_TPLANES   equ     28
+O_EDRAW     equ     32
+O_NEDGES    equ     34
+O_LO        equ     36
+O_HI        equ     38
+O_ESCALE    equ     40
+O_EBAND     equ     42
+O_EPARTS    equ     44
+O_TEDGES    equ     48
+O_LIST      equ     52
 O_COUNT     equ     $40
 O_SPANS     equ     $42
 O_NRUNS     equ     $1000
 O_RUNS      equ     $1002
-O_PLANES    equ     $1800
 
 ; control block (public part: tests/maze-live/asmmap.ts RC)
 C_MAGIC     equ     0
@@ -76,27 +101,60 @@ C_SPACING   equ     14
 C_PROF      equ     16
 C_FRAME     equ     18
 C_READY     equ     22
+C_SKIPS     equ     24          ; .l late runs skipped
 C_PLANES    equ     32
-; private (64 up): counters while a run is going, copied into its buffer at the end
-C_RAYS      equ     64
-C_STEPS     equ     66
-C_CELLS     equ     68
-V_SPACING   equ     70
-V_PX        equ     72          ; latched pose, 8.8
-V_PY        equ     74
-V_COS       equ     76          ; 2.14
-V_SIN       equ     78
-V_NSIN      equ     80          ; -sin
-V_NSTART    equ     82          ; span starts written
-V_NXS       equ     84          ; sparse columns
-V_ANG       equ     86
-V_PLANES    equ     88          ; playfield-1 planes this run: 2 or 3
-V_NRUNS     equ     90          ; runs written
-V_PROFP     equ     92          ; .l profile write pointer, 0 = off
-V_WBUF      equ     96          ; .l the buffer this run writes
+C_SCALE     equ     34          ; mask rows: 1 = 90, 2 = 45 (each shown twice)
+C_BAND      equ     36          ; 1 = clear, draw and fill only the band between the ceilings
+C_PARTS     equ     38          ; 0 = whole list, 1 = clears only, 2 = clears and lines
+C_COP0      equ     40          ; .l copper list of buffer 0, 1
+C_LINE0     equ     48          ; .l line planes of buffer 0, 1 (planes 64 bytes apart)
+C_MASK0     equ     56          ; .l mask plane of buffer 0, 1
+; private (128 up)
+C_RAYS      equ     128
+C_STEPS     equ     130
+C_CELLS     equ     132
+V_SPACING   equ     134
+V_PX        equ     136         ; latched pose, 8.8
+V_PY        equ     138
+V_COS       equ     140         ; 2.14
+V_SIN       equ     142
+V_NSIN      equ     144         ; -sin
+V_NSTART    equ     146         ; span starts written
+V_NXS       equ     148         ; sparse columns
+V_ANG       equ     150
+V_PLANES    equ     152         ; playfield-1 planes this run: 2 or 3
+V_NRUNS     equ     154         ; runs written
+V_PROFP     equ     156         ; .l profile write pointer, 0 = off
+V_WBUF      equ     160         ; .l the record this run writes
+V_DRAWN     equ     164         ; buffer the last run drew + 1 (0 = none yet)
+V_DRAW      equ     166         ; buffer this run draws
+V_LINEP     equ     168         ; .l its line planes
+V_MASKP     equ     172         ; .l its mask plane
+V_LIST      equ     176         ; .l its blit list
+V_TSTART    equ     180         ; .l
+V_SCALE     equ     184
+V_ROWS      equ     186
+V_BAND      equ     188
+V_PARTS     equ     190
+V_LO        equ     192
+V_HI        equ     194
+V_NEDGES    equ     196
+V_PREV      equ     198
+V_LX1       equ     200         ; line: top end, rows, walk
+V_LY1       equ     202
+V_LY2       equ     204
+V_LLO       equ     206
+V_LHI       equ     208
+V_LF        equ     210         ; bit 0 left, bit 1 x major
+V_LM        equ     212         ; major
+V_Lm        equ     214         ; minor
+V_LE0       equ     216         ; 4 minor - 2 major
+V_LI0       equ     218         ; first step kept
+V_LIL       equ     220         ; last step kept
+V_LK0       equ     222         ; minor steps before the first kept
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
-VERSION     equ     3
+VERSION     equ     4
 W           equ     320
 RECIP_MIN   equ     64          ; 0.25 cell in 8.8
 RECIP_MAX   equ     4095
@@ -112,6 +170,47 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             beq     .out
             move.w  C_SPACING(a5),d1
             beq     .out                ; no spacing: nothing sensible to do
+
+            ; late? The display has begun: the buffer on show is the one this
+            ; run would draw. Skip it, and give the host nothing to blit.
+            bsr     stamp
+            move.l  d0,V_TSTART(a5)
+            lsr.l   #8,d0
+            and.w   #$1FF,d0
+            cmp.w   #LATE,d0
+            blo.s   .ontime
+            addq.l  #1,C_SKIPS(a5)
+            move.l  #emptylist,STATUS+ST_LIST
+            bra     .out
+.ontime:    ; show what the last run drew (its blits ran right after it)
+            move.w  V_DRAWN(a5),d0
+            beq.s   .first
+            subq.w  #1,d0
+            move.w  d0,d2
+            lsl.w   #2,d2
+            move.l  C_COP0(a5,d2.w),d2
+            lea     CUSTOM,a0
+            move.l  d2,COP1LC(a0)
+            move.w  d2,COPJMP1(a0)      ; now: still in the vertical blank
+            eor.w   #1,d0               ; and draw the other one
+            bra.s   .dset
+.first:     moveq   #0,d0
+.dset:      move.w  d0,V_DRAW(a5)
+            lea     BL0,a0
+            beq.s   .bl
+            lea     BL1,a0
+.bl:        move.l  a0,V_LIST(a5)
+            lsl.w   #2,d0
+            move.l  C_LINE0(a5,d0.w),V_LINEP(a5)
+            move.l  C_MASK0(a5,d0.w),V_MASKP(a5)
+            moveq   #1,d0
+            cmp.w   #2,C_SCALE(a5)
+            bne.s   .sc
+            moveq   #2,d0
+.sc:        move.w  d0,V_SCALE(a5)
+            move.w  C_BAND(a5),V_BAND(a5)
+            move.w  C_PARTS(a5),V_PARTS(a5)
+            move.w  C_SPACING(a5),d1
 
             ; latch the pose and what follows from it
             move.w  C_PX(a5),V_PX(a5)
@@ -139,9 +238,7 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             bne.s   .wb
             lea     OUT1,a0
 .wb:        move.l  a0,V_WBUF(a5)
-            bsr     stamp
-            move.l  V_WBUF(a5),a0
-            move.l  d0,O_TSTART(a0)
+            move.l  V_TSTART(a5),O_TSTART(a0)
             move.w  V_SPACING(a5),d1
             clr.w   C_RAYS(a5)
             clr.w   C_STEPS(a5)
@@ -262,10 +359,27 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             bsr     planes
             bsr     stamp
             move.l  d0,O_TPLANES(a4)
-
-            ; the header, then hand the buffer over
+            ; stage 3: the mask's blit list
+            bsr     masklist
+            bsr     stamp
             move.l  V_WBUF(a5),a0
+            move.l  d0,O_TEDGES(a0)
+
+            ; the record, then hand it over; the host blits right after us
             move.w  V_PLANES(a5),O_EPLANES(a0)
+            move.w  V_DRAW(a5),O_EDRAW(a0)
+            move.w  V_NEDGES(a5),O_NEDGES(a0)
+            move.w  V_LO(a5),O_LO(a0)
+            move.w  V_HI(a5),O_HI(a0)
+            move.w  V_SCALE(a5),O_ESCALE(a0)
+            move.w  V_BAND(a5),O_EBAND(a0)
+            move.w  V_PARTS(a5),O_EPARTS(a0)
+            move.l  V_LIST(a5),d0
+            move.l  d0,O_LIST(a0)
+            move.l  d0,STATUS+ST_LIST
+            move.w  V_DRAW(a5),d0
+            addq.w  #1,d0
+            move.w  d0,V_DRAWN(a5)
             move.w  V_PX(a5),O_EPX(a0)
             move.w  V_PY(a5),O_EPY(a0)
             move.w  V_ANG(a5),O_EANG(a0)
@@ -694,12 +808,14 @@ level:      moveq   #0,d1               ; 2L
 ; masked into its first and last words and moved into the ones between.
 ; Clobbers d0-d7, a0-a3, a6.
 ; ---------------------------------------------------------------------------
-planes:     lea     O_PLANES(a4),a0
+planes:     move.l  V_LINEP(a5),a0      ; planes 64 bytes apart
             move.w  V_PLANES(a5),d0
-            mulu.w  #10,d0              ; 40 bytes a plane = 10 longs
             subq.w  #1,d0
             moveq   #0,d1
-.clr:       move.l  d1,(a0)+
+.clr:       moveq   #9,d2               ; 40 bytes = 10 longs
+.cl:        move.l  d1,(a0)+
+            dbf     d2,.cl
+            lea     24(a0),a0
             dbf     d0,.clr
             lea     O_RUNS(a4),a3
             move.w  O_NRUNS(a4),d7
@@ -725,7 +841,7 @@ planes:     lea     O_PLANES(a4),a0
             lsl.w   #3,d2               ; level * 8 bytes
             lea     PAT,a1
             adda.w  d2,a1
-            lea     O_PLANES(a4),a0
+            move.l  V_LINEP(a5),a0
             adda.w  d0,a0
             move.w  V_PLANES(a5),d6
             subq.w  #1,d6
@@ -743,10 +859,484 @@ planes:     lea     O_PLANES(a4),a0
             dbf     d0,.mid
 .last:      and.w   d3,d2
             or.w    d2,(a6)
-.np:        lea     40(a0),a0
+.np:        lea     64(a0),a0
             dbf     d6,.pl
             dbf     d7,.run
 .done:      rts
+
+; ---------------------------------------------------------------------------
+; masklist: the mask's blit list for this run's buffer (twin: maskListI).
+; Ceiling rows of the span ends, the band, area blits, the line setup, one
+; line blit per edge, the fill; a 0 ends the list.
+; ---------------------------------------------------------------------------
+masklist:   move.l  V_WBUF(a5),a4
+            clr.w   V_NEDGES(a5)
+            moveq   #HALF,d0
+            move.l  #HALF*4096+2048,d6  ; round((HALF - K iz / 4096) / scale), scale 1:
+            moveq   #12,d5              ; (HALF 4096 + 2048 - K iz) >> 12
+            cmp.w   #2,V_SCALE(a5)
+            bne.s   .s1
+            moveq   #HALF/2,d0
+            move.l  #HALF*4096+4096,d6  ; scale 2: (... + 4096 - K iz) >> 13
+            moveq   #13,d5
+.s1:        move.w  d0,V_ROWS(a5)
+            move.w  d0,d4               ; band: lo = rows, hi = 0
+            moveq   #0,d3
+            lea     CEIL,a0
+            lea     O_SPANS(a4),a3
+            move.w  O_COUNT(a4),d7
+            subq.w  #1,d7
+.cl:        move.w  8(a3),d0
+            mulu.w  #KZ,d0
+            move.l  d6,d1
+            sub.l   d0,d1
+            asr.l   d5,d1               ; c0
+            move.w  d1,(a0)+
+            bsr     band
+            move.w  10(a3),d0
+            mulu.w  #KZ,d0
+            move.l  d6,d1
+            sub.l   d0,d1
+            asr.l   d5,d1               ; c1
+            move.w  d1,(a0)+
+            bsr     band
+            lea     12(a3),a3
+            dbf     d7,.cl
+            tst.w   V_BAND(a5)
+            bne.s   .bd
+            moveq   #0,d4               ; no band: every row
+            move.w  V_ROWS(a5),d3
+            bra.s   .bs
+.bd:        cmp.w   d4,d3
+            bgt.s   .bs
+            move.w  d4,d3               ; every column the same: no edges
+.bs:        move.w  d4,V_LO(a5)
+            move.w  d3,V_HI(a5)
+
+            move.l  V_LIST(a5),a2
+            move.l  V_MASKP(a5),a1
+            tst.w   d4                  ; all open above the highest ceiling
+            beq.s   .a1
+            moveq   #0,d0
+            move.w  d4,d1
+            move.w  #$FF,d2
+            bsr     area
+.a1:        move.w  V_HI(a5),d0         ; all wall below the lowest
+            move.w  V_ROWS(a5),d1
+            sub.w   d0,d1
+            ble.s   .a2
+            moveq   #0,d2
+            bsr     area
+.a2:        move.w  V_LO(a5),d0         ; the band itself, cleared
+            move.w  V_HI(a5),d1
+            sub.w   d0,d1
+            ble     .end                ; no band: no edges, no fill
+            moveq   #0,d2
+            bsr     area
+            cmp.w   #1,V_PARTS(a5)
+            beq     .end
+            move.w  #6,(a2)+            ; line setup
+            move.l  #$0044FFFF,(a2)+
+            move.l  #$0046FFFF,(a2)+
+            move.l  #$00748000,(a2)+
+            move.l  #$0072FFFF,(a2)+
+            move.l  #$00600000+STRIDE,(a2)+
+            move.l  #$00660000+STRIDE,(a2)+
+
+            lea     O_SPANS(a4),a3      ; the edges
+            lea     CEIL,a6
+            move.w  O_COUNT(a4),d7
+            subq.w  #1,d7
+            clr.w   V_PREV(a5)
+.e:         move.w  (a6),d1
+            bsr     clamp               ; a = clamp(c0)
+            cmp.w   V_PREV(a5),d1
+            beq.s   .nv
+            move.w  d1,d3               ; a step between columns: x0 - 1, prev .. a
+            move.w  V_PREV(a5),d1
+            move.w  (a3),d0
+            subq.w  #1,d0
+            move.w  d0,d2
+            bsr     rowsof
+            bsr     line
+.nv:        move.w  (a6),d1             ; the sloped top edge: c0 .. c1
+            move.w  2(a6),d3
+            cmp.w   d1,d3
+            beq.s   .ns
+            bsr     rowsof
+            move.w  (a3),d0
+            move.w  2(a3),d2
+            cmp.w   d1,d3
+            blt.s   .fa
+            subq.w  #1,d0               ; rising: one column left
+            subq.w  #1,d2
+.fa:        subq.w  #1,d1               ; both: one row up
+            subq.w  #1,d3
+            bsr     line
+.ns:        move.w  2(a6),d1
+            bsr     clamp
+            move.w  d1,V_PREV(a5)
+            addq.l  #4,a6
+            lea     12(a3),a3
+            dbf     d7,.e
+            move.w  V_PREV(a5),d1       ; the right screen edge: prev .. 0
+            beq.s   .nr
+            moveq   #0,d3
+            move.w  #W-1,d0
+            move.w  d0,d2
+            move.w  V_LO(a5),d4
+            move.w  V_HI(a5),d5
+            cmp.w   d1,d5
+            ble.s   .r1
+            move.w  d1,d5
+.r1:        bsr     line
+.nr:        cmp.w   #2,V_PARTS(a5)
+            beq.s   .end
+            move.w  #11,(a2)+           ; the fill: descending, exclusive
+            move.l  #$004009F0,(a2)+
+            move.l  #$00420012,(a2)+
+            move.l  #$0044FFFF,(a2)+
+            move.l  #$0046FFFF,(a2)+
+            move.w  V_HI(a5),d0
+            subq.w  #1,d0
+            mulu.w  #STRIDE,d0
+            add.l   a1,d0
+            add.l   #STRIDE-2,d0        ; the band's last word
+            move.w  #$050,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.w  #$052,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.w  #$054,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.w  #$056,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.l  #$00640000,(a2)+
+            move.l  #$00660000,(a2)+
+            move.w  #$058,(a2)+
+            move.w  V_HI(a5),d0
+            sub.w   V_LO(a5),d0
+            lsl.w   #6,d0
+            or.w    #STRIDE/2,d0
+            move.w  d0,(a2)+
+.end:       clr.w   (a2)+
+            rts
+
+; band: d1.w = a ceiling row; clamps it to 0..rows into d0 and widens the
+; band (d4 = lo, d3 = hi). Keeps d1.
+band:       move.w  d1,d0
+            bpl.s   .p
+            moveq   #0,d0
+.p:         cmp.w   V_ROWS(a5),d0
+            ble.s   .q
+            move.w  V_ROWS(a5),d0
+.q:         cmp.w   d4,d0
+            bge.s   .r
+            move.w  d0,d4
+.r:         cmp.w   d3,d0
+            ble.s   .s
+            move.w  d0,d3
+.s:         rts
+
+; clamp: d1.w into 0..rows.
+clamp:      tst.w   d1
+            bpl.s   .p
+            moveq   #0,d1
+            rts
+.p:         cmp.w   V_ROWS(a5),d1
+            ble.s   .q
+            move.w  V_ROWS(a5),d1
+.q:         rts
+
+; rowsof: the rows a line between rows d1 and d3 may draw, inside the band:
+; d4 = max(lo, min), d5 = min(hi, max). Keeps d1, d3.
+rowsof:     move.w  d1,d4
+            cmp.w   d3,d4
+            ble.s   .a
+            move.w  d3,d4
+.a:         move.w  d1,d5
+            cmp.w   d3,d5
+            bge.s   .b
+            move.w  d3,d5
+.b:         cmp.w   V_LO(a5),d4
+            bge.s   .c
+            move.w  V_LO(a5),d4
+.c:         cmp.w   V_HI(a5),d5
+            ble.s   .d
+            move.w  V_HI(a5),d5
+.d:         rts
+
+; area: one-channel blit of d1.w rows from row d0.w, minterm d2.w (a1 = plane).
+area:       move.w  #6,(a2)+
+            move.w  #$040,(a2)+
+            or.w    #$0100,d2
+            move.w  d2,(a2)+
+            move.l  #$00420000,(a2)+
+            mulu.w  #STRIDE,d0
+            add.l   a1,d0
+            move.w  #$054,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.w  #$056,(a2)+
+            swap    d0
+            move.w  d0,(a2)+
+            move.l  #$00660000,(a2)+
+            move.w  #$058,(a2)+
+            lsl.w   #6,d1
+            or.w    #STRIDE/2,d1
+            move.w  d1,(a2)+
+            rts
+
+; ---------------------------------------------------------------------------
+; line: one edge line, (d0, d1) - (d2, d3), keeping only rows d4 <= y < d5,
+; as a blit (11 writes) at a2 (advanced; nothing if no pixel is left).
+; The blitter walks top to bottom, one pixel per row. Before step i it has
+; taken k(i) = floor((e0 + 4m (i - 1)) / 4M) + 1 minor steps (M = major,
+; m = minor, e0 = 4m - 2M), so a clipped line starts in closed form.
+; Twin: planRowsI + lineBlit. Keeps d7, a1, a3-a6. Clobbers d0-d6.
+; ---------------------------------------------------------------------------
+line:       cmp.w   d1,d3
+            beq     .none               ; horizontal: no pixel
+            cmp.w   d5,d4
+            bge     .none               ; no rows
+            cmp.w   d1,d3
+            bgt.s   .ord
+            exg     d0,d2
+            exg     d1,d3
+.ord:       move.w  d0,V_LX1(a5)
+            move.w  d1,V_LY1(a5)
+            move.w  d3,V_LY2(a5)
+            move.w  d4,V_LLO(a5)
+            move.w  d5,V_LHI(a5)
+            sub.w   d0,d2               ; dx
+            sub.w   d1,d3               ; dy > 0
+            moveq   #0,d6
+            tst.w   d2
+            bpl.s   .r
+            neg.w   d2
+            moveq   #1,d6               ; left
+.r:         cmp.w   d3,d2
+            blo.s   .ym
+            bset    #1,d6               ; x major: M = |dx|, m = dy
+            exg     d2,d3
+.ym:        move.w  d6,V_LF(a5)
+            move.w  d3,V_LM(a5)
+            move.w  d2,V_Lm(a5)
+            add.w   d2,d2
+            add.w   d2,d2
+            add.w   d3,d3
+            sub.w   d3,d2
+            move.w  d2,V_LE0(a5)        ; e0 = 4m - 2M
+            clr.w   V_LI0(a5)
+            move.w  V_LM(a5),V_LIL(a5)
+            clr.w   V_LK0(a5)
+            move.w  V_LY1(a5),d0
+            cmp.w   V_LLO(a5),d0
+            blt.s   .clip
+            move.w  V_LY2(a5),d0
+            cmp.w   V_LHI(a5),d0
+            blt     .plan               ; all its rows are in: no clipping
+.clip:      btst    #1,d6
+            bne.s   .cx
+            move.w  V_LLO(a5),d0        ; y major: row = y1 + i
+            sub.w   V_LY1(a5),d0
+            bpl.s   .y1
+            moveq   #0,d0
+.y1:        cmp.w   V_LM(a5),d0
+            bgt     .none
+            move.w  d0,V_LI0(a5)
+            add.w   V_LY1(a5),d0
+            cmp.w   V_LHI(a5),d0
+            bge     .none
+            move.w  V_LHI(a5),d0
+            subq.w  #1,d0
+            sub.w   V_LY1(a5),d0
+            cmp.w   V_LM(a5),d0
+            ble.s   .y2
+            move.w  V_LM(a5),d0
+.y2:        move.w  d0,V_LIL(a5)
+            move.w  V_LI0(a5),d0
+            bsr     kof
+            move.w  d0,V_LK0(a5)
+            bra     .plan
+.cx:        move.w  V_LLO(a5),d0        ; x major: row = y1 + k(i)
+            sub.w   V_LY1(a5),d0        ; D: rows to skip
+            ble.s   .x1
+            subq.w  #1,d0
+            move.w  V_LM(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            muls.w  d1,d0
+            move.w  V_LE0(a5),d1
+            ext.l   d1
+            sub.l   d1,d0
+            move.w  V_Lm(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            bsr     cdivs               ; i0 = 1 + ceil((4M (D - 1) - e0) / 4m)
+            addq.w  #1,d0
+            bpl.s   .x2
+.x1:        moveq   #0,d0
+.x2:        cmp.w   V_LM(a5),d0
+            bgt     .none
+            move.w  d0,V_LI0(a5)
+            bsr     kof
+            move.w  d0,V_LK0(a5)
+            add.w   V_LY1(a5),d0
+            cmp.w   V_LHI(a5),d0
+            bge     .none
+            move.w  V_LHI(a5),d0
+            subq.w  #1,d0
+            sub.w   V_LY1(a5),d0        ; h1: k may go up to it
+            cmp.w   V_Lm(a5),d0
+            bge.s   .plan               ; every row left is in
+            move.w  V_LM(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            muls.w  d1,d0
+            move.w  V_LE0(a5),d1
+            ext.l   d1
+            sub.l   d1,d0
+            move.w  V_Lm(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            bsr     cdivs               ; last step = ceil((4M h1 - e0) / 4m)
+            cmp.w   V_LM(a5),d0
+            bgt.s   .plan
+            move.w  d0,V_LIL(a5)
+
+.plan:      move.w  V_LF(a5),d6
+            move.w  V_LI0(a5),d4
+            move.w  V_LK0(a5),d5
+            move.w  V_LX1(a5),d0
+            move.w  V_LY1(a5),d1
+            btst    #1,d6
+            bne.s   .px
+            add.w   d4,d1               ; y major: y = y1 + i0, x = x1 +- k0
+            move.w  d5,d2
+            bra.s   .pp
+.px:        add.w   d5,d1               ; x major: y = y1 + k0, x = x1 +- i0
+            move.w  d4,d2
+.pp:        btst    #0,d6
+            beq.s   .pr
+            neg.w   d2
+.pr:        add.w   d2,d0               ; first pixel: (d0, d1)
+            move.w  V_Lm(a5),d2
+            add.w   d2,d2
+            add.w   d2,d2
+            mulu.w  d4,d2
+            move.w  V_LM(a5),d3
+            add.w   d3,d3
+            add.w   d3,d3
+            mulu.w  d5,d3
+            sub.l   d3,d2
+            move.w  V_LE0(a5),d3
+            ext.l   d3
+            add.l   d3,d2               ; error there: e0 + 4m i0 - 4M k0
+            move.w  V_LIL(a5),d3
+            sub.w   d4,d3
+            addq.w  #1,d3               ; steps
+            add.w   #16,d0              ; + the padding word
+            move.w  d0,d4
+            and.w   #15,d4
+            ror.w   #4,d4
+            or.w    #$0B4A,d4           ; BLTCON0: A, C, D; D = A xor C
+            moveq   #3,d5               ; BLTCON1: LINE + SING
+            btst    #1,d6
+            beq.s   .c1y
+            or.w    #$10,d5             ; x major: SUD
+            btst    #0,d6
+            beq.s   .c1s
+            or.w    #$04,d5             ; ... left: AUL
+            bra.s   .c1s
+.c1y:       btst    #0,d6
+            beq.s   .c1s
+            or.w    #$08,d5             ; y major, left: SUL
+.c1s:       tst.w   d2
+            bpl.s   .c1p
+            or.w    #$40,d5             ; error < 0: SIGN
+.c1p:       lsr.w   #4,d0
+            add.w   d0,d0
+            mulu.w  #STRIDE,d1
+            add.w   d0,d1
+            add.l   a1,d1               ; address of the first pixel's word
+            move.w  #11,(a2)+
+            move.w  #$040,(a2)+
+            move.w  d4,(a2)+
+            move.w  #$042,(a2)+
+            move.w  d5,(a2)+
+            move.l  #$00500000,(a2)+
+            move.w  #$052,(a2)+
+            move.w  d2,(a2)+
+            move.w  V_Lm(a5),d0
+            add.w   d0,d0
+            add.w   d0,d0
+            move.w  #$062,(a2)+
+            move.w  d0,(a2)+            ; BMOD = 4m
+            move.w  V_LM(a5),d4
+            add.w   d4,d4
+            add.w   d4,d4
+            sub.w   d4,d0
+            move.w  #$064,(a2)+
+            move.w  d0,(a2)+            ; AMOD = 4m - 4M
+            swap    d1
+            move.w  #$048,(a2)+
+            move.w  d1,(a2)+
+            move.w  #$054,d4
+            swap    d1
+            move.w  #$04A,(a2)+
+            move.w  d1,(a2)+
+            swap    d1
+            move.w  d4,(a2)+
+            move.w  d1,(a2)+
+            swap    d1
+            move.w  #$056,(a2)+
+            move.w  d1,(a2)+
+            move.w  #$058,(a2)+
+            lsl.w   #6,d3
+            addq.w  #2,d3
+            move.w  d3,(a2)+            ; BLTSIZE: steps x 2 words
+            addq.w  #1,V_NEDGES(a5)
+.none:      rts
+
+; kof: k(i), in d0.w = i. Out d0.w. Clobbers d1.
+kof:        subq.w  #1,d0
+            move.w  V_Lm(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            muls.w  d1,d0
+            move.w  V_LE0(a5),d1
+            ext.l   d1
+            add.l   d1,d0
+            move.w  V_LM(a5),d1
+            add.w   d1,d1
+            add.w   d1,d1
+            bsr.s   fdivs
+            addq.w  #1,d0
+            rts
+
+; fdivs: d0.w = floor(d0.l / d1.w), d1 > 0. divs rounds towards zero.
+fdivs:      divs.w  d1,d0
+            btst    #31,d0              ; remainder < 0: rounded up, take one off
+            beq.s   .ok
+            subq.w  #1,d0
+.ok:        rts
+
+; cdivs: d0.w = ceil(d0.l / d1.w), d1 > 0.
+cdivs:      divs.w  d1,d0
+            swap    d0
+            tst.w   d0                  ; remainder > 0: rounded down, add one
+            ble.s   .le
+            swap    d0
+            addq.w  #1,d0
+            rts
+.le:        swap    d0
+            rts
+
+emptylist:  dc.w    0
 
             cnop    0,2
 rayend:

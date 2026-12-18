@@ -20,17 +20,25 @@ export const RAY = {
     XS:     0x028B00,   // 42 words: the sparse columns (scratch)
     PAT:    0x029000,   // 128 levels x 4 words: each level's dither pattern, one word per playfield-1 plane
     TH:     0x02A000,   // 65 rows x 128 words: 1/z thresholds of each shade level, per wall angle (fixed.ts)
+    CEIL:   0x02E200,   // 320 x 2 words: ceiling rows of each span's ends (scratch)
+    BL0:    0x048000,   // blit list of buffer 0: 32 KB (worst case 641 lines x 46 bytes + the rest)
+    BL1:    0x050000,   // blit list of buffer 1
 } as const;
 
-/** Output buffer offsets (bytes). Stamps are VPOSR:VHPOSR longs read at the end of each part. */
+/** A run's record (OUT0 / OUT1), offsets in bytes. Stamps are VPOSR:VHPOSR longs: the run's start, then
+ *  the end of each part. The line planes and the blit list are written in place (CTL LINE / MASK, BL0 / BL1). */
 export const OUT = {
     EPX: 0, EPY: 2, EANG: 4, ESPACING: 6,   // the inputs this run used
     RAYS: 8, STEPS: 10, CELLS: 12,          // work counts
     EPLANES: 14,                            // playfield-1 planes this run drew (2, 3)
     T_START: 16, T_SPANS: 20, T_RUNS: 24, T_PLANES: 28,
+    EDRAW: 32,                              // the buffer this run drew (0, 1)
+    NEDGES: 34, LO: 36, HI: 38,             // mask edge lines, and the band of rows they live in
+    ESCALE: 40, EBAND: 42, EPARTS: 44,      // the mask settings this run used
+    T_EDGES: 48,                            // .l stamp after the blit list
+    LIST: 52,                               // .l the blit list's address
     COUNT: 0x40, SPANS: 0x42,               // span count, then 6 words a span (fixed.ts SpanRec)
     NRUNS: 0x1000, RUNS: 0x1002,            // run count, then 3 words a run: x0, x1, level
-    PLANES: 0x1800,                         // the line planes: 40 bytes each, plane 1, 3 (, 5)
 } as const;
 
 /** Control block offsets. In: written by JS. Out: written by the asm. */
@@ -45,7 +53,15 @@ export const RC = {
     PROF: 16,       // in  .w 1 = time every ray into the profile
     FRAME: 18,      // out .l count of runs finished; bumped after READY
     READY: 22,      // out .w which output buffer holds the last finished run (0, 1)
+    SKIPS: 24,      // out .l runs skipped because they started late (the display had begun)
     PLANES: 32,     // in  .w playfield-1 planes: 2 or 3
+    SCALE: 34,      // in  .w mask rows: 1 = 90, 2 = 45
+    BAND: 36,       // in  .w 1 = clear, draw and fill only the band between the ceilings
+    PARTS: 38,      // in  .w 0 = whole blit list, 1 = clears only, 2 = clears and lines
+    COP0: 40,       // in  .l copper list of buffer 0; COP1 at +4
+    LINE0: 48,      // in  .l line planes of buffer 0 (planes 64 bytes apart); LINE1 at +4
+    MASK0: 56,      // in  .l mask plane of buffer 0; MASK1 at +4
 } as const;
+export const CTL_BYTES = 256;           // JS clears this much at start (128 up is the stage's own)
 export const RAY_MAGIC = 0x4D5A5259;    // 'MZRY'
-export const RAY_VERSION = 3;
+export const RAY_VERSION = 4;

@@ -8,11 +8,11 @@
  *   - Line planes and mask are double buffered: one is drawn while the other is shown (1 frame latency).
  * Verify: hardware vs software model, the sparse result vs a 320-ray ground truth, cost in % of the frame.
  *
- * CPU god / asm: in asm mode the 68000 (fxtests/asm/mazeray.s, the host's per-frame hook) casts the rays,
- * shades the spans into runs and writes the line planes. JS writes the pose and the settings into its
- * control block each frame, takes the line planes and the span list back and does the rest (mask edges,
- * blit list) as in god mode. Every run is checked against the integer twin (maze-live/fixed.ts), word for
- * word and byte for byte; the asm stamps the beam at the end of each part, which is the CPU cost shown.
+ * CPU god / asm: in asm mode the 68000 (fxtests/asm/mazeray.s, the host's per-frame hook) does the whole
+ * frame: rays, shading, line planes, the mask's blit list (the host runs it right after the hook) and the
+ * double buffering (which copper list is shown). JS only writes the pose and the settings into its control
+ * block - the editor drives it - and checks every run against the integer twin (maze-live/fixed.ts), word for
+ * word and byte for byte. The asm stamps the beam at the end of each part: that is the CPU cost shown.
  */
 import * as Amigo from '../amigo/src/amigo';
 import type { VAmigaHook, Status } from '../amigo/src/amigo';
@@ -32,9 +32,9 @@ import {
 import { hookCost, FRAME_CLOCKS } from '../amigo/src/player';
 import {
     makeTables, mapBytes, quantise, poseOf, buildSpansI, packSpans, unpackSpans, toSpans, SPAN_WORDS, type QPose,
-    makeThresholds, patternData, shadeRunsI, linePlanesI, packRuns, unpackRuns,
+    makeThresholds, patternData, shadeRunsI, linePlanesI, packRuns, unpackRuns, maskListI,
 } from './maze-live/fixed';
-import { RAY, RC, OUT, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
+import { RAY, RC, OUT, CTL_BYTES, RAY_MAGIC, RAY_VERSION } from './maze-live/asmmap';
 
 const { MAP, ST, REG, LINES_PER_FRAME } = Amigo;
 const RAY_URL = new URL('../fxtests/prebuilt/mazeray.bin', import.meta.url).href;
@@ -164,13 +164,13 @@ fetch(RAY_URL).then((r) => r.arrayBuffer()).then((b) => { rayBin = new Uint8Arra
 /** What the stage reads besides the pose: the twin must check a run against the inputs it actually had. */
 interface AsmInputs { map: Uint8Array; th: Uint16Array; patterns: number[][] }
 /** CPU per part of one run, % of a frame (beam stamps), and the whole hook as the host timed it. */
-interface Parts10 { rays: number; shade: number; planes: number; hook: number }
+interface Parts10 { rays: number; shade: number; planes: number; mask: number; hook: number }
 interface AsmOut {
-    q: QPose; spacing: number; planes: number; words: number[]; runs: Run[]; planeBytes: Uint8Array[];
-    stats: Stats; parts: Parts10; same: boolean; why: string;
+    q: QPose; spacing: number; planes: number; words: number[]; runs: Run[]; draw: number; mask: MaskCfg;
+    nedges: number; stats: Stats; parts: Parts10; same: boolean; why: string;
 }
 const asm = {
-    on: false, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [] as string[], parts: [] as Parts10[],
+    on: false, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [] as string[], parts: [] as Parts10[], skips: 0,
     cur: null as AsmInputs | null,      // the inputs the stage's last finished run used: the twin checks against these
     next: null as AsmInputs | null,     // inputs written since: the run after next uses them
 };
@@ -199,11 +199,17 @@ function asmStart(E: VAmigaHook): boolean {
     E.writeWords(RAY.SIN, words16(TABLES.sin));
     E.writeWords(RAY.UTAB, words16(TABLES.u));
     E.writeWords(RAY.RECIP, words16(TABLES.recip));
-    E.chip().fill(0, RAY.CTL, RAY.CTL + 128);
-    Object.assign(asm, { on: false, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [], parts: [], cur: null, next: null });
+    E.chip().fill(0, RAY.CTL, RAY.CTL + CTL_BYTES);
+    Object.assign(asm, { on: false, lastFrame: -1, checked: 0, bad: 0, firstBad: '', badList: [], parts: [], skips: 0, cur: null, next: null });
     asmInputs(E);
+    for (let b = 0; b < 2; b++) {                       // the buffers are JS's memory: the stage gets their addresses
+        E.write32(RAY.CTL + RC.COP0 + 4 * b, COP[b]);
+        E.write32(RAY.CTL + RC.LINE0 + 4 * b, linePlane(b, 0));
+        E.write32(RAY.CTL + RC.MASK0 + 4 * b, maskPlane(b));
+    }
     E.write16(RAY.CTL + RC.ON, 1);
     asmPose(E, pose, ui.spacing);
+    Amigo.setCpuBlits(E, true, CPU_LIST);               // the host blits whatever list the stage points it at
     E.write32(MAP.STATUS + ST.HOOK, RAY.CODE);
     asm.on = true;
     return true;
@@ -230,6 +236,9 @@ function asmPose(E: VAmigaHook, p: Pose, spacing: number): void {
     E.write16(RAY.CTL + RC.SPACING, spacing);
     E.write16(RAY.CTL + RC.PROF, ui.prof ? 1 : 0);
     E.write16(RAY.CTL + RC.PLANES, ui.planes);
+    E.write16(RAY.CTL + RC.SCALE, ui.scale);
+    E.write16(RAY.CTL + RC.BAND, ui.band ? 1 : 0);
+    E.write16(RAY.CTL + RC.PARTS, ui.parts === 'clear' ? 1 : ui.parts === 'lines' ? 2 : 0);
 }
 /** The stage's last finished run, if there is a new one, checked against the integer twin. */
 function asmRead(E: VAmigaHook): AsmOut | null {
@@ -248,10 +257,25 @@ function asmRead(E: VAmigaHook): AsmOut | null {
     const nr = be16(c, o + OUT.NRUNS);
     const runWords: number[] = [nr];
     for (let i = 0; i < nr * 3; i++) runWords.push(be16(c, o + OUT.RUNS + 2 * i));
-    const planeBytes = Array.from({ length: planes }, (_, p) => c.slice(o + OUT.PLANES + p * ROW, o + OUT.PLANES + (p + 1) * ROW));
+    const draw = be16(c, o + OUT.EDRAW);
+    const mcfg: MaskCfg = { scale: be16(c, o + OUT.ESCALE) === 2 ? 2 : 1, band: be16(c, o + OUT.EBAND) === 1 };
+    const partsKey: Parts = (['full', 'clear', 'lines'] as Parts[])[be16(c, o + OUT.EPARTS)] ?? 'full';
+    // drawn in place: the line planes and the blit list of buffer `draw` (the stage draws the other one next)
+    const planeBytes = Array.from({ length: planes }, (_, p) => c.slice(linePlane(draw, p), linePlane(draw, p) + ROW));
+    const list: number[] = [];
+    for (let a = E.read32(o + OUT.LIST) >>> 0, guard = 0; guard < 2000; guard++) {
+        const k = be16(c, a); list.push(k); a += 2;
+        if (!k) break;
+        for (let j = 0; j < 2 * k; j++, a += 2) list.push(be16(c, a));
+    }
     const stats = { rays: be16(c, o + OUT.RAYS), steps: be16(c, o + OUT.STEPS), cells: be16(c, o + OUT.CELLS) };
     const t0 = be32(c, o + OUT.T_START), t1 = be32(c, o + OUT.T_SPANS), t2 = be32(c, o + OUT.T_RUNS), t3 = be32(c, o + OUT.T_PLANES);
-    const parts: Parts10 = { rays: ccPc(stampCc(t0, t1)), shade: ccPc(stampCc(t1, t2)), planes: ccPc(stampCc(t2, t3)), hook: hookPc(E) };
+    const t4 = be32(c, o + OUT.T_EDGES);
+    const parts: Parts10 = {
+        rays: ccPc(stampCc(t0, t1)), shade: ccPc(stampCc(t1, t2)), planes: ccPc(stampCc(t2, t3)), mask: ccPc(stampCc(t3, t4)), hook: 0,
+    };
+    parts.hook = parts.rays + parts.shade + parts.planes + parts.mask;   // each part is under a frame; the whole may not be
+    asm.skips = E.read32(ctl + RC.SKIPS) >>> 0;
     asm.parts.push(parts);
     if (asm.parts.length > 25) asm.parts.shift();
 
@@ -278,6 +302,12 @@ function asmRead(E: VAmigaHook): AsmOut | null {
             for (let k = 0; k < tp.length && !why; k++)
                 if (tp[k] !== planeBytes[(k / ROW) | 0][k % ROW]) why = 'plane byte ' + k + ': ' + planeBytes[(k / ROW) | 0][k % ROW] + ' vs twin ' + tp[k];
         }
+        if (!why) {
+            const tl = maskListI(tSpans, maskPlane(draw), mcfg, partsKey);
+            i = firstDiff(list, tl);
+            if (i === -2) why = 'blit list ' + list.length + ' words vs twin ' + tl.length;
+            else if (i >= 0) why = 'blit list word ' + i + ': ' + list[i] + ' vs twin ' + tl[i];
+        }
     }
     asm.checked++;
     if (asm.next) { asm.cur = asm.next; asm.next = null; }
@@ -287,7 +317,7 @@ function asmRead(E: VAmigaHook): AsmOut | null {
         if (!asm.firstBad) asm.firstBad = line;
         if (asm.badList.length < 60) asm.badList.push(line);
     }
-    return { q, spacing, planes, words, runs: unpackRuns(runWords), planeBytes, stats, parts, same: !why, why };
+    return { q, spacing, planes, words, runs: unpackRuns(runWords), draw, mask: mcfg, nedges: be16(c, o + OUT.NEDGES), stats, parts, same: !why, why };
 }
 let asmLast: AsmOut | null = null;
 
@@ -300,16 +330,21 @@ function render(E: VAmigaHook, p: Pose, spacing: number): Frame {
         out = asmRead(E) ?? asmLast;
         asmPose(E, p, spacing);                         // the input for the stage's next run
     }
-    if (out) {
-        asmLast = out;
-        p = poseOf(out.q);                              // the frame shows what the 68000 cast
-        cam = camOf(p);
-        spans = toSpans(unpackSpans(out.words));
-        stats = out.stats;
-    } else spans = buildSpans(cam, spacing, stats);
-    const runs = out ? out.runs : shadeRuns(cam, spans, shadeOf());
+    if (ui.cpu === 'asm' && asm.on) {
+        // the 68000 drew it all and shows it itself: this frame is only its record, with the float model's
+        // edges (equal to the twin's: fxtests/tools/checkedges.ts) for the picture checks
+        if (out) asmLast = out;
+        const o = out ?? { q: quantise(p), spacing, runs: [], words: [0], draw: S.draw, mask: maskOf(), stats, same: true } as unknown as AsmOut;
+        const ps = poseOf(o.q), sp = toSpans(unpackSpans(o.words));
+        return {
+            pose: ps, spans: sp, runs: o.runs, edges: edgePlans(sp, o.mask), stats: o.stats, draw: o.draw, spacing: o.spacing,
+            shade: shadeOf(), offset: ui.offset, mask: o.mask, asm: out,
+        };
+    }
+    spans = buildSpans(cam, spacing, stats);
+    const runs = shadeRuns(cam, spans, shadeOf());
     const edges = edgePlans(spans, maskOf());
-    const planes = out ? out.planeBytes : linePlanes(runs);
+    const planes = linePlanes(runs);
     planes.forEach((bytes, i) => E.writeBytes(linePlane(S.draw, i), bytes));
     E.writeWords(CPU_LIST, Amigo.cpuBlitList(maskBlits(edges, maskPlane(S.draw), maskOf(), ui.parts)));
     Amigo.setCpuBlits(E, true, CPU_LIST);
@@ -418,15 +453,15 @@ function finishVerify(t: VerifyTask): void {
         'mask ' + maskRows(maskOf()) + ' rows (scale ' + ui.scale + '), band fill ' + (ui.band ? 'on' : 'off'),
         'cost = the blitter list (CPU fed), % of the 313-line frame. The copper list (display + the static',
         'floor gradient) is ' + copperWords / 2 + ' instructions: about ' + copPc.toFixed(2) + '% of a frame, estimated, not measured here.',
-        ui.cpu === 'asm' ? 'CPU: asm - rays, shading and line planes on the 68000, cost from beam stamps per part' : 'CPU: god - JS does the CPU work, no CPU cost measured', ''];
+        ui.cpu === 'asm' ? 'CPU: asm - the whole frame on the 68000, cost from beam stamps per part' : 'CPU: god - JS does the CPU work, no CPU cost measured', ''];
     if (ui.cpu === 'asm') {
         out.push('CPU on the 68000, % of the 313-line frame, avg / worst (the blitter list above runs after it)',
-            'rays |        rays |       shade |      planes | whole hook | different from the twin');
+            'rays |        rays |       shade |      planes |        mask |  whole hook | different from the twin');
         for (const sp of t.spacings) {
             const r = t.rows.filter((x) => x.spacing === sp && x.cpu), n = r.length || 1;
             const f2 = (k: keyof Parts10): string => (r.reduce((a, x) => a + x.cpu![k], 0) / n).toFixed(1) + ' / ' + Math.max(0, ...r.map((x) => x.cpu![k])).toFixed(1);
             out.push(String(sp).padStart(4) + ' | ' + f2('rays').padStart(11) + ' | ' + f2('shade').padStart(11) + ' | ' + f2('planes').padStart(11) +
-                ' | ' + f2('hook').padStart(10) + ' | ' + t.rows.filter((x) => x.spacing === sp && x.asmBad).length + ' of ' + t.rows.filter((x) => x.spacing === sp).length);
+                ' | ' + f2('mask').padStart(11) + ' | ' + f2('hook').padStart(11) + ' | ' + t.rows.filter((x) => x.spacing === sp && x.asmBad).length + ' of ' + t.rows.filter((x) => x.spacing === sp).length);
         }
         out.push('');
     }
@@ -448,7 +483,8 @@ function finishVerify(t: VerifyTask): void {
         '     |     avg / worst     |    avg / worst    |     avg / worst     |  worst   |   worst   |  worst  |  worst');
     out.push(...rows2);
     if (ui.cpu === 'asm')
-        out.push('', 'all runs checked while verifying and before: ' + asm.checked + ', different: ' + asm.bad + (asm.firstBad ? ' (first: ' + asm.firstBad + ')' : ''));
+        out.push('', 'all runs checked while verifying and before: ' + asm.checked + ', different: ' + asm.bad + (asm.firstBad ? ' (first: ' + asm.firstBad + ')' : '') +
+            '; runs skipped (started late): ' + asm.skips);
     $('out').textContent = out.join('\n');
 }
 
@@ -489,7 +525,7 @@ function showStatus(f: Frame): void {
     const av = (k: keyof Parts10): string => (ap.reduce((a, x) => a + x[k], 0) / an).toFixed(1);
     const cpu = asm.on && ap.length
         ? 'CPU (asm) ' + av('hook') + '% (max ' + Math.max(...ap.map((x) => x.hook)).toFixed(1) + '%): rays ' + av('rays') + ' shade ' + av('shade') +
-          ' planes ' + av('planes') + ' | asm=twin ' + (asm.checked - asm.bad) + '/' + asm.checked + ' | '
+          ' planes ' + av('planes') + ' mask ' + av('mask') + ' | skipped ' + asm.skips + ' | asm=twin ' + (asm.checked - asm.bad) + '/' + asm.checked + ' | '
         : 'CPU (god) | ';
     $('status').textContent = cpu + 'blitter ' + pc(avg).toFixed(1) + '% (max ' + pc(mx).toFixed(1) + '%) | rays ' + f.stats.rays + ' steps ' + f.stats.steps +
         ' spans ' + f.spans.length + ' edges ' + f.edges.plans.length +
@@ -550,8 +586,9 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             },
             setMap: (i: number) => { pose = setMap(i); mapDirty = true; }, out: () => $('out').textContent, status: () => Amigo.status(E),
             setCpu: (c: 'god' | 'asm') => { ui.cpu = c; }, setProf: (on: boolean) => { ui.prof = on; },
-            asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, firstBad: asm.firstBad, badList: [...asm.badList], parts: [...asm.parts],
-                last: asmLast ? { q: asmLast.q, spacing: asmLast.spacing, stats: asmLast.stats, same: asmLast.same, parts: asmLast.parts, runs: asmLast.runs.length } : null,
+            asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, firstBad: asm.firstBad, badList: [...asm.badList], parts: [...asm.parts], skips: asm.skips,
+                last: asmLast ? { q: asmLast.q, spacing: asmLast.spacing, stats: asmLast.stats, same: asmLast.same, parts: asmLast.parts, runs: asmLast.runs.length,
+                    spans: asmLast.words[0], edges: asmLast.nedges } : null,
                 hook: hookPc(E) }),
             prof: () => {                               // the last run's per-ray timings: column, steps, colour clocks
                 const c = E.chip(), n = (c[RAY.PROF] << 8) | c[RAY.PROF + 1], pos = (v: number): number => ((v >>> 8) & 0x1FF) * 227 + (v & 0xFF);
