@@ -620,3 +620,33 @@ and long vertical lines dominate the worst frames. Copying last frame's line gro
 CPU about what the rays gained from the lighter bus.
 
 **Code:** branch `exp/maze-roll-erase` (asm, twin, page; all checks exact: 3490 of 3490 runs, 0 px).
+
+### Half-height mask (toggle) and a cheaper copper rebuild (test 12)
+
+**Headline (CPU asm, roll held, rays every 32, rolls -24..24 x 12 poses, % of a frame, avg / worst):**
+
+| map | full height | half height |
+|---|---|---|
+| corridors | 81.5 / 138.7, 37.6 fps (lowest 26.3) | **72.6 / 108.1, 44.7 fps** (lowest 32.8) |
+| open | 68.0 / 126.2, 39.2 fps (lowest 28.3) | **63.1 / 110.7, 43.4 fps** (lowest 36.3) |
+
+- **Blitter** (god mode): full 56 / 63-65 -> half **31-32 / 37-38**.
+- **Copper rebuild while rolling** (the roll changing every frame, `tools/rollcop12.py`): full height
+  33% -> **9.6%** median (2-18% by angle); half height 43% -> 38% (every line needs its WAIT and the mask's
+  modulo, so the list is long whatever the roll).
+- **Look:** half height gives the roof and floor edges 2-line steps: on screen vs the 3D truth 0.42-0.45% of
+  pixels (full: 0.18%).
+- All checks exact: asm vs twin 6900 of 6900 runs, blitter vs model 0 px, picture vs model 0 px. Test 10
+  unchanged (`tools/quick10.py`: asm and path, 0 different, 50 fps).
+
+**How:**
+- Half height (`mask: half`, CTL SCALE 2 in roll mode): the mask holds 90 rows; the copper alternates
+  BPL2MOD every line (each row shown twice); the roof and floor rows are halved and rounded (`>> 21`).
+- The copper builder: the shear moves every Q or Q + 1 lines (32768 = Q s + R, s = 2 |tan|), so it steps from
+  one change to the next (Bresenham on the gaps, one divide for the first). Full height writes only those
+  lines (and the line before a word change, for the modulos).
+- Not done: one shared list for the three buffers. While rolling, all three hold different rolls anyway.
+
+**Open:** the Verify's copper stamp shows a single 99.9% on the first frame after some roll changes (1-3
+cases a map); `rollcop12.py`, which times the rebuild on every frame, shows 2-18%. Cause not found yet; the
+"roll held" figures leave those frames out.

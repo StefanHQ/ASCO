@@ -27,6 +27,9 @@
   <select id="cpu" title="Who does the frame. god: JS, in floats. asm: the 68000 in roll mode (fxtests/asm/mazeray.s), checked every frame against the integer twin; its CPU cost per part is measured">
     <option value="god" selected>CPU: god</option><option value="asm">CPU: asm</option>
   </select>
+  <select id="mheight" title="Mask height. half: the mask holds 90 rows and the copper shows each on two lines: the clear and the fill halve, the roof and floor edges get 2-line steps">
+    <option value="1" selected>mask: full</option><option value="2">mask: half</option>
+  </select>
   <select id="rays" title="Distance between the sparse rays, in buffer columns. Where neighbours differ the exact column is found by bisection">
     <option value="8">rays 8</option><option value="16">rays 16</option><option value="32" selected>rays 32</option>
   </select>

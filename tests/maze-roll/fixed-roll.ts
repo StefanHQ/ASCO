@@ -12,7 +12,7 @@
 import { faceUnbrokenI, cellIndex, planRowsI, ANG, ONE, RECIP_MIN, RECIP_N, type QPose, type Tables, type IHit, type SpanRec, type RunRec } from '../maze-live/fixed';
 import { FOCAL, type Stats } from '../maze-live/maze';
 import { cpuBlitList, Copper, REG } from '../../amigo/src/amigo';
-import { BW, BH, STRIDE, FETCH, MARGIN, SHIFTS, maskBlitsRoll, type REdges } from './roll';
+import { BW, BH, STRIDE, FETCH, MARGIN, SHIFTS, maskBlitsRoll, rowsOf, type REdges, type Scale } from './roll';
 import type { RowPlan } from '../maze-live/mask90';
 
 export const ROLL_MAX = 68;                     // 23.9 degrees: tan * 89.5 stays inside the 40 px margin
@@ -101,18 +101,18 @@ export function buildSpansRollI(q: QPose, K: RollK, spacing: number, T: Tables, 
     });
 }
 
-/** The roof and floor rows (unclamped) of a column with this 1/z. */
-export function edgeRowsI(x: number, iz: number, K: RollK): [number, number] {
+/** The roof and floor rows (unclamped) of a column with this 1/z; half height: halved, rounded. */
+export function edgeRowsI(x: number, iz: number, K: RollK, scale: Scale = 1): [number, number] {
     const hs = (K.cs * (2 * x + 1 - BW)) * 32;
     const hz = K.kc8 * iz;
-    const base = (BH / 2) * 1048576 + 524288 + hs;
-    return [Math.floor((base - hz) / 1048576), Math.floor((base + hz) / 1048576)];
+    const one = 1048576 * scale, base = (BH / 2) * 1048576 + one / 2 + hs;
+    return [Math.floor((base - hz) / one), Math.floor((base + hz) / one)];
 }
 
 /** roll.ts's outline, from integer rows and with the closed-form line plans. */
-function outlineI(ends: [number, number][], spans: SpanRec[], floor: boolean, out: RowPlan[]): void {
-    const none = floor ? BH : 0, sh = floor ? SHIFTS.floor : SHIFTS.roof;
-    const clamp = (y: number): number => Math.min(BH, Math.max(0, y));
+function outlineI(ends: [number, number][], spans: SpanRec[], floor: boolean, out: RowPlan[], rows: number): void {
+    const none = floor ? rows : 0, sh = floor ? SHIFTS.floor : SHIFTS.roof;
+    const clamp = (y: number): number => Math.min(rows, Math.max(0, y));
     const add = (p: RowPlan | null): void => { if (p) out.push(p); };
     let prev = none;
     spans.forEach((s, i) => {
@@ -121,19 +121,19 @@ function outlineI(ends: [number, number][], spans: SpanRec[], floor: boolean, ou
         if (a !== prev) add(planRowsI(s.x0 - 1, prev, s.x0 - 1, a, Math.min(a, prev), Math.max(a, prev)));
         if (c1 !== c0) {
             const k = c1 > c0 ? sh.rise : sh.fall;
-            add(planRowsI(s.x0 + k.sx, c0 + k.sy, s.x1 + k.sx, c1 + k.sy, Math.max(0, Math.min(c0, c1)), Math.min(BH, Math.max(c0, c1))));
+            add(planRowsI(s.x0 + k.sx, c0 + k.sy, s.x1 + k.sx, c1 + k.sy, Math.max(0, Math.min(c0, c1)), Math.min(rows, Math.max(c0, c1))));
         }
         prev = clamp(c1);
     });
     if (prev !== none) add(planRowsI(BW - 1, prev, BW - 1, none, Math.min(prev, none), Math.max(prev, none)));
 }
 
-export function edgesRollI(spans: SpanRec[], K: RollK): REdges {
-    const rows = spans.map((s) => [edgeRowsI(s.x0, s.iz0, K), edgeRowsI(s.x1, s.iz1, K)]);
-    const plans: RowPlan[] = [];
-    outlineI(rows.map(([a, b]) => [a[0], b[0]]), spans, false, plans);
+export function edgesRollI(spans: SpanRec[], K: RollK, scale: Scale = 1): REdges {
+    const ends = spans.map((s) => [edgeRowsI(s.x0, s.iz0, K, scale), edgeRowsI(s.x1, s.iz1, K, scale)]);
+    const plans: RowPlan[] = [], rows = rowsOf(scale);
+    outlineI(ends.map(([a, b]) => [a[0], b[0]]), spans, false, plans, rows);
     const roof = plans.length;
-    outlineI(rows.map(([a, b]) => [a[1], b[1]]), spans, true, plans);
+    outlineI(ends.map(([a, b]) => [a[1], b[1]]), spans, true, plans, rows);
     return { plans, roof, floor: plans.length - roof };
 }
 
@@ -152,8 +152,8 @@ export function withPts(e: REdges): REdges {
     return e;
 }
 
-export const maskListRollI = (spans: SpanRec[], K: RollK, plane: number): number[] =>
-    cpuBlitList(maskBlitsRoll(edgesRollI(spans, K), plane));
+export const maskListRollI = (spans: SpanRec[], K: RollK, plane: number, scale: Scale = 1): number[] =>
+    cpuBlitList(maskBlitsRoll(edgesRollI(spans, K, scale), plane, scale));
 
 /** The two line planes: rows of 52 bytes (a zero pad word, then 25 words), LINE_STRIDE apart. */
 export function linePlanesRollI(runs: RunRec[], patterns: number[][]): Uint8Array {
@@ -174,7 +174,7 @@ const FIRST_LINE = 0x2C;
 
 /** The copper list of one buffer: plane pointers for line 0, then only the lines where the shift or a
  *  modulo changes. Planes: 1 and 3 the line planes (LINE_STRIDE apart), 2 the mask. */
-export function copperRollI(linep: number, maskp: number, K: RollK): number[] {
+export function copperRollI(linep: number, maskp: number, K: RollK, scale: Scale = 1): number[] {
     const wp = new Int32Array(BH + 1), d = new Int32Array(BH);
     for (let y = 0; y < BH; y++) {
         const off = offI(y, K);
@@ -183,7 +183,8 @@ export function copperRollI(linep: number, maskp: number, K: RollK): number[] {
     }
     wp[BH] = wp[BH - 1];
     const m1 = (y: number): number => 2 * (wp[y + 1] - wp[y]) - FETCH;
-    const m2 = (y: number): number => STRIDE - FETCH + 2 * (wp[y + 1] - wp[y]);
+    // the mask goes on to its next row after every line, or (half height) after odd lines only
+    const m2 = (y: number): number => (scale === 2 && !(y & 1) ? 0 : STRIDE) - FETCH + 2 * (wp[y + 1] - wp[y]);
     const con1 = (v: number): number => v | (v << 4);
     const c = new Copper();
     c.move32(REG.BPL1PTH, linep + 2 * wp[0]).move32(REG.BPL1PTH + 4, maskp + 2 * wp[0]).move32(REG.BPL1PTH + 8, linep + LINE_STRIDE + 2 * wp[0]);

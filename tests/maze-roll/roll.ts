@@ -92,12 +92,15 @@ export const SHIFTS: Shifts = {
 };
 
 export interface REdges { plans: RowPlan[]; roof: number; floor: number }
+/** Mask rows: full height, or half (the copper shows each row on two lines). */
+export type Scale = 1 | 2;
+export const rowsOf = (scale: Scale): number => BH / scale;
 
 /** The outline of one open region per column: the roof (rows above `edge`) or the floor (rows from
  *  `edge` down). Vertical lines at the steps between spans and at both sides, a sloped line per span. */
-function outline(ends: [number, number][], spans: RSpan[], floor: boolean, sh: { rise: Shift; fall: Shift }, out: RowPlan[]): void {
-    const none = floor ? BH : 0;                    // the edge of a column with no open rows
-    const clamp = (y: number): number => Math.min(BH, Math.max(0, y));
+function outline(ends: [number, number][], spans: RSpan[], floor: boolean, sh: { rise: Shift; fall: Shift }, out: RowPlan[], rows = BH): void {
+    const none = floor ? rows : 0;                  // the edge of a column with no open rows
+    const clamp = (y: number): number => Math.min(rows, Math.max(0, y));
     const add = (p: RowPlan | null): void => { if (p) out.push(p); };
     let prev = none;
     spans.forEach((s, i) => {
@@ -106,18 +109,18 @@ function outline(ends: [number, number][], spans: RSpan[], floor: boolean, sh: {
         if (a !== prev) add(planRows(s.x0 - 1, prev, s.x0 - 1, a, Math.min(a, prev), Math.max(a, prev)));
         if (c1 !== c0) {
             const k = c1 > c0 ? sh.rise : sh.fall;
-            add(planRows(s.x0 + k.sx, c0 + k.sy, s.x1 + k.sx, c1 + k.sy, Math.max(0, Math.min(c0, c1)), Math.min(BH, Math.max(c0, c1))));
+            add(planRows(s.x0 + k.sx, c0 + k.sy, s.x1 + k.sx, c1 + k.sy, Math.max(0, Math.min(c0, c1)), Math.min(rows, Math.max(c0, c1))));
         }
         prev = clamp(c1);
     });
     if (prev !== none) add(planRows(BW - 1, prev, BW - 1, none, Math.min(prev, none), Math.max(prev, none)));
 }
 
-export function edgesRoll(spans: RSpan[], shifts = SHIFTS): REdges {
-    const plans: RowPlan[] = [];
-    outline(spans.map((s) => [Math.round(s.ya), Math.round(s.yb)]), spans, false, shifts.roof, plans);
+export function edgesRoll(spans: RSpan[], shifts = SHIFTS, scale: Scale = 1): REdges {
+    const plans: RowPlan[] = [], rows = rowsOf(scale), r = (y: number): number => Math.round(y / scale);
+    outline(spans.map((s) => [r(s.ya), r(s.yb)]), spans, false, shifts.roof, plans, rows);
     const roof = plans.length;
-    outline(spans.map((s) => [Math.round(s.fa), Math.round(s.fb)]), spans, true, shifts.floor, plans);
+    outline(spans.map((s) => [r(s.fa), r(s.fb)]), spans, true, shifts.floor, plans, rows);
     return { plans, roof, floor: plans.length - roof };
 }
 
@@ -147,11 +150,12 @@ function lineBlit(p: RowPlan, plane: number): Blit {
 }
 
 /** Clear the whole buffer, the lines, then one descending exclusive fill over all rows. */
-export function maskBlitsRoll(e: REdges, plane: number): Blit[] {
+export function maskBlitsRoll(e: REdges, plane: number, scale: Scale = 1): Blit[] {
+    const rows = rowsOf(scale);
     const blits: Blit[] = [[
         [REG.BLTCON0, 0x0100], [REG.BLTCON1, 0],
         [R.DPTH, plane >>> 16], [R.DPTL, plane & 0xFFFF], [R.DMOD, 0],
-        [REG.BLTSIZE, (BH << 6) | WORDS],
+        [REG.BLTSIZE, (rows << 6) | WORDS],
     ]];
     blits.push([                                            // (with no lines too, as the asm and test 10 do)
         [REG.BLTAFWM, 0xFFFF], [REG.BLTALWM, 0xFFFF],
@@ -159,14 +163,14 @@ export function maskBlitsRoll(e: REdges, plane: number): Blit[] {
         [R.CMOD, STRIDE], [R.DMOD, STRIDE],
     ]);
     for (const p of e.plans) blits.push(lineBlit(p, plane));
-    const last = plane + (BH - 1) * STRIDE + (WORDS - 1) * 2;
+    const last = plane + (rows - 1) * STRIDE + (WORDS - 1) * 2;
     blits.push([
         [REG.BLTCON0, 0x09F0], [REG.BLTCON1, 0x0012],
         [REG.BLTAFWM, 0xFFFF], [REG.BLTALWM, 0xFFFF],
         [R.APTH, last >>> 16], [R.APTL, last & 0xFFFF],
         [R.DPTH, last >>> 16], [R.DPTL, last & 0xFFFF],
         [R.AMOD, 0], [R.DMOD, 0],
-        [REG.BLTSIZE, (BH << 6) | WORDS],
+        [REG.BLTSIZE, (rows << 6) | WORDS],
     ]);
     return blits;
 }
@@ -175,8 +179,8 @@ export function maskBlitsRoll(e: REdges, plane: number): Blit[] {
 export const GW = BW + PAD;                     // grid width: column x is index x + PAD
 export type Grid = Uint8Array;                  // GW x BH, 0 or 1
 
-export function modelMaskRoll(e: REdges): { mask: Grid; clashes: number } {
-    const g: Grid = new Uint8Array(GW * BH);
+export function modelMaskRoll(e: REdges, rows = BH): { mask: Grid; clashes: number } {
+    const g: Grid = new Uint8Array(GW * rows);
     let clashes = 0;
     for (const p of e.plans) {
         const seen = new Set<number>();
@@ -189,7 +193,7 @@ export function modelMaskRoll(e: REdges): { mask: Grid; clashes: number } {
         }
     }
     const out: Grid = new Uint8Array(g.length);
-    for (let y = 0; y < BH; y++) {
+    for (let y = 0; y < rows; y++) {
         let carry = 0;
         for (let x = GW - 1; x >= 0; x--) { carry ^= g[y * GW + x]; out[y * GW + x] = carry; }
     }
@@ -197,33 +201,35 @@ export function modelMaskRoll(e: REdges): { mask: Grid; clashes: number } {
 }
 
 /** One ray per buffer column: the roof and floor rows each column should have. */
-export function truthRoll(cam: Cam, r: Roll): { top: Int16Array; bot: Int16Array } {
+export function truthRoll(cam: Cam, r: Roll, scale: Scale = 1): { top: Int16Array; bot: Int16Array } {
+    const rows = rowsOf(scale);
     const st: Stats = { rays: 0, steps: 0, cells: 0 };
     const top = new Int16Array(BW), bot = new Int16Array(BW);
     for (let x = 0; x < BW; x++) {
         const u = uOfB(x, r), h = castU(cam, u, st), iz = izOf(cam, h, u);
-        top[x] = Math.min(BH, Math.max(0, Math.round(topOf(x, iz, r))));
-        bot[x] = Math.min(BH, Math.max(0, Math.round(botOf(x, iz, r))));
+        top[x] = Math.min(rows, Math.max(0, Math.round(topOf(x, iz, r) / scale)));
+        bot[x] = Math.min(rows, Math.max(0, Math.round(botOf(x, iz, r) / scale)));
     }
     return { top, bot };
 }
 
-export function truthMaskRoll(t: { top: Int16Array; bot: Int16Array }): Grid {
-    const g: Grid = new Uint8Array(GW * BH);
+export function truthMaskRoll(t: { top: Int16Array; bot: Int16Array }, rows = BH): Grid {
+    const g: Grid = new Uint8Array(GW * rows);
     for (let x = 0; x < BW; x++) {
         for (let y = 0; y < t.top[x]; y++) g[y * GW + x + PAD] = 1;
-        for (let y = t.bot[x]; y < BH; y++) g[y * GW + x + PAD] = 1;
+        for (let y = t.bot[x]; y < rows; y++) g[y * GW + x + PAD] = 1;
     }
     return g;
 }
 
 /** Pixels that differ, over the buffer columns (the pad column is the fill's, not the picture's).
  *  With `part`: only above the horizon (the roof) or from it down (the floor). */
-export function diffRoll(a: Grid, b: Grid, part?: { r: Roll; floor: boolean }): number {
+export function diffRoll(a: Grid, b: Grid, part?: { r: Roll; floor: boolean }, rows = BH): number {
     let n = 0;
+    const sc = BH / rows;
     for (let x = PAD; x < GW; x++) {
-        const hz = part ? CY + part.r.c * part.r.s * (x - PAD + 0.5 - CX) : 0;
-        for (let y = 0; y < BH; y++) {
+        const hz = part ? (CY + part.r.c * part.r.s * (x - PAD + 0.5 - CX)) / sc : 0;
+        for (let y = 0; y < rows; y++) {
             if (part && (y + 0.5 < hz) === part.floor) continue;
             if (a[y * GW + x] !== b[y * GW + x]) n++;
         }
@@ -231,9 +237,9 @@ export function diffRoll(a: Grid, b: Grid, part?: { r: Roll; floor: boolean }): 
     return n;
 }
 
-export function readMaskRoll(chip: Uint8Array, plane: number): Grid {
-    const g: Grid = new Uint8Array(GW * BH);
-    for (let y = 0; y < BH; y++)
+export function readMaskRoll(chip: Uint8Array, plane: number, rows = BH): Grid {
+    const g: Grid = new Uint8Array(GW * rows);
+    for (let y = 0; y < rows; y++)
         for (let x = 0; x < GW; x++) g[y * GW + x] = (chip[plane + y * STRIDE + (x >> 3)] >> (7 - (x & 7))) & 1;
     return g;
 }
@@ -265,11 +271,11 @@ export function screenTruth(cam: Cam, r: Roll): Uint8Array {
 export const offsOf = (r: Roll): Int16Array => Int16Array.from({ length: BH }, (_, y) => offOf(y, r));
 
 /** A buffer mask as the screen shows it through the copper's shear (offs: per line, offsOf or the asm's). */
-export function onScreen(g: Grid, offs: ArrayLike<number>): Uint8Array {
+export function onScreen(g: Grid, offs: ArrayLike<number>, scale: Scale = 1): Uint8Array {
     const out = new Uint8Array(SHOW * BH);
     for (let y = 0; y < BH; y++) {
-        const o = offs[y];
-        for (let x = 0; x < SHOW; x++) out[y * SHOW + x] = g[y * GW + x + o + PAD];
+        const o = offs[y], row = Math.floor(y / scale);
+        for (let x = 0; x < SHOW; x++) out[y * SHOW + x] = g[row * GW + x + o + PAD];
     }
     return out;
 }
