@@ -2,7 +2,7 @@
 Maze live (test 10), asm mode: bit-exact sweep and cost. Drives the page through random poses on both maps
 at ray spacings 8, 16 and 32; the page checks every run the 68000 makes against the integer twin
 (maze-live/fixed.ts): span list, work counts, runs, line planes. Prints the cost first: CPU per part (beam
-stamps), the whole hook, the blitter list, and the two together (busy), % of a frame.
+stamps) and the frame's whole CPU work (busy), % of a frame, and new pictures a second (fps).
 
   python3 -I fxtests/tools/asm10.py [poses per map and spacing]
 
@@ -45,14 +45,13 @@ with sync_playwright() as p:
                 pg.evaluate('window.mazeLive.setPose(%f,%f,%f)' % (cx + 0.3 + 0.4 * rnd.random(), cy + 0.3 + 0.4 * rnd.random(), rnd.random() * 6.283))
                 c0 = checked(pg); t1 = time.time()
                 while checked(pg) < c0 + 3 and time.time() - t1 < 10: time.sleep(0.02)
-                for tries in range(20):         # a frame whose run was skipped (started late) has an empty blit list
-                    r = pg.evaluate("""(() => { const i = window.mazeLive.asmInfo(), st = window.mazeLive.status();
-                        const lines = (st.end - st.start + 313) % 313;
-                        return Object.assign({}, i.last.parts, { blit: lines / 313 * 100, nrays: i.last.stats.rays,
-                            nsteps: i.last.stats.steps, nedges: i.last.edges, nspans: i.last.spans }); })()""")
-                    if r['blit'] > 1: break
-                    time.sleep(0.02)
-                r['busy'] = r['hook'] + r['blit']   # the hook, then the blitter list it feeds: one after the other
+                a0 = pg.evaluate("(() => { const i = window.mazeLive.asmInfo(); return [i.hooks, i.shows]; })()")
+                time.sleep(0.4)                 # the pose held: new pictures per vertical blank
+                r = pg.evaluate("""(() => { const i = window.mazeLive.asmInfo();
+                    return Object.assign({}, i.last.parts, { hooks: i.hooks, shows: i.shows, nrays: i.last.stats.rays,
+                        nsteps: i.last.stats.steps, nedges: i.last.edges, nspans: i.last.spans }); })()""")
+                r['fps'] = (r['shows'] - a0[1]) / max(1, r['hooks'] - a0[0]) * 50
+                r['busy'] = r['hook']           # the frame's work: its parts + waiting for last frame's blits
                 cs.append(r)
             costs[(m, sp)] = cs
     info = pg.evaluate('window.mazeLive.asmInfo()')
@@ -61,11 +60,13 @@ with sync_playwright() as p:
 print('runs checked: %d, different from the twin: %d, skipped (started late): %d' % (info['checked'], info['bad'], info['skips']))
 for line in info['badList'][:10]: print('  ', line)
 print('\n%% of a PAL frame, %d random poses each, avg / worst' % N)
-print('busy = the 68000 hook, then the blitter list it feeds (one after the other): the frame\'s work')
-keys = ['busy', 'hook', 'rays', 'shade', 'planes', 'mask', 'blit']
+print('busy = the frame\'s CPU work: rays, shade, line planes, mask list, and waiting for last frame\'s blits (wait);')
+print('the blits themselves run alongside (the CPU feeds them between rays). fps = new pictures a second (50 = every frame)')
+keys = ['busy', 'rays', 'shade', 'planes', 'mask', 'drain', 'fps']
 print('map        sp | ' + ' | '.join('%11s' % k for k in keys) + ' | busy > 100%')
 for (m, sp), cs in costs.items():
-    cells = ['%4.1f / %4.1f' % (sum(c[k] for c in cs) / len(cs), max(c[k] for c in cs)) for k in keys]
+    worst = lambda k: min(c[k] for c in cs) if k == 'fps' else max(c[k] for c in cs)   # fps: the lowest is the worst
+    cells = ['%4.1f / %4.1f' % (sum(c[k] for c in cs) / len(cs), worst(k)) for k in keys]
     print('%-10s %2d | ' % (['corridors', 'open'][m], sp) + ' | '.join('%11s' % x for x in cells) + ' | %d of %d' % (sum(1 for c in cs if c['busy'] > 100), len(cs)))
 
 # --- single items: least-squares fits over every pose measured above -----------------------------------

@@ -23,6 +23,7 @@ export const RAY = {
     CEIL:   0x02E200,   // 320 x 2 words: ceiling rows of each span's ends (scratch)
     BL0:    0x048000,   // blit list of buffer 0: 32 KB (worst case 641 lines x 46 bytes + the rest)
     BL1:    0x050000,   // blit list of buffer 1
+    BL2:    0x058000,   // blit list of buffer 2
 } as const;
 
 /** A run's record (OUT0 / OUT1), offsets in bytes. Stamps are VPOSR:VHPOSR longs: the run's start, then
@@ -37,6 +38,7 @@ export const OUT = {
     ESCALE: 40, EBAND: 42, EPARTS: 44,      // the mask settings this run used
     T_EDGES: 48,                            // .l stamp after the blit list
     LIST: 52,                               // .l the blit list's address
+    T_DRAIN: 56,                            // .l stamp after waiting for last frame's blits to finish
     COUNT: 0x40, SPANS: 0x42,               // span count, then 6 words a span (fixed.ts SpanRec)
     NRUNS: 0x1000, RUNS: 0x1002,            // run count, then 3 words a run: x0, x1, level
 } as const;
@@ -53,15 +55,17 @@ export const RC = {
     PROF: 16,       // in  .w 1 = time every ray into the profile
     FRAME: 18,      // out .l count of runs finished; bumped after READY
     READY: 22,      // out .w which output buffer holds the last finished run (0, 1)
-    SKIPS: 24,      // out .l runs skipped because they started late (the display had begun)
+    SKIPS: 24,      // out .l runs that found no buffer free to draw (they only saw last frame's blits through)
+    SHOWS: 28,      // out .l buffers shown (swaps): new pictures
     PLANES: 32,     // in  .w playfield-1 planes: 2 or 3
     SCALE: 34,      // in  .w mask rows: 1 = 90, 2 = 45
     BAND: 36,       // in  .w 1 = clear, draw and fill only the band between the ceilings
     PARTS: 38,      // in  .w 0 = whole blit list, 1 = clears only, 2 = clears and lines
-    COP0: 40,       // in  .l copper list of buffer 0; COP1 at +4
-    LINE0: 48,      // in  .l line planes of buffer 0 (planes 64 bytes apart); LINE1 at +4
-    MASK0: 56,      // in  .l mask plane of buffer 0; MASK1 at +4
+    COP0: 40,       // in  .l copper list of buffer 0; COP1, COP2 at +4, +8
+    LINE0: 52,      // in  .l line planes of buffer 0 (planes 64 bytes apart); then 1, 2
+    MASK0: 64,      // in  .l mask plane of buffer 0; then 1, 2
+    HOOKS: 76,      // out .l times the hook ran (vertical blanks)
 } as const;
 export const CTL_BYTES = 256;           // JS clears this much at start (128 up is the stage's own)
 export const RAY_MAGIC = 0x4D5A5259;    // 'MZRY'
-export const RAY_VERSION = 4;
+export const RAY_VERSION = 5;

@@ -7,20 +7,25 @@
 ; the level only goes one way along a flat plane, so one divide per level
 ; boundary), then writes the line planes from the runs' dither patterns.
 ; Stage 3: the mask's edge lines (closed-form Bresenham clipping) and the
-; blit list the host runs right after this hook; and the frame: which buffer
-; is shown (copper list) and which one is drawn.
+; blit list; and the frame: which buffer is shown (copper list) and which one
+; is drawn.
+; Stage 5: CPU and blitter in parallel. Three buffers: one shown, one whose
+; blit list the blitter works through, one the CPU draws. The CPU feeds the
+; blitter itself, a blit at a time, whenever it finds it idle between rays
+; (FEED), so last frame's blits run while this frame is cast. A list that is
+; not done when the CPU is waits for it then (drain); a frame with time left
+; at the end starts on the new list right away.
 ; Bit-exact twin: tests/maze-live/fixed.ts (buildSpansI, shadeRunsI,
 ; linePlanesI, maskListI). Layout: tests/maze-live/asmmap.ts.
 ;
 ; Run as the host's per-frame hook (ST_HOOK): the host calls it inside its
-; vertical blank, then runs the blit list this hook points ST_LIST at. JS
-; only writes the pose and the settings into the control block (it stands in
-; for the joystick and the options). Double buffered: a run shows the buffer
-; the last run drew (its blits are done: they ran right after it), then draws
-; the other. A run that starts late - the display has begun - is skipped, so
-; it never draws into the buffer on show. The run's record (span list, runs,
-; work counts, beam stamps) is double buffered too: READY points at the last
-; finished one, for JS to check.
+; vertical blank; the host's own blit list is left empty. JS only writes the
+; pose and the settings into the control block (it stands in for the joystick
+; and the options). A run shows the newest finished buffer (copper list +
+; COPJMP1, only while still in the vertical blank), then draws one that is
+; neither shown nor waiting for blits. The run's record (span list, runs, work
+; counts, beam stamps) is double buffered: READY points at the last finished
+; one, for JS to check.
 ;
 ; The grid walk needs no reciprocal: instead of comparing distX / |dx| with
 ; distY / |dy| it compares A = distX * |dy| with B = distY * |dx| and adds
@@ -54,6 +59,9 @@ TH          equ     $02A000
 CEIL        equ     $02E200
 BL0         equ     $048000
 BL1         equ     $050000
+BL2         equ     $058000
+DMACONR     equ     $002
+FEEDEND     equ     300         ; feed the new list in the frame's spare time up to this line
 STATUS      equ     $07F800
 ST_LIST     equ     10
 COP1LC      equ     $080
@@ -85,6 +93,7 @@ O_EBAND     equ     42
 O_EPARTS    equ     44
 O_TEDGES    equ     48
 O_LIST      equ     52
+O_TDRAIN    equ     56          ; .l stamp after waiting for last frame's blits
 O_COUNT     equ     $40
 O_SPANS     equ     $42
 O_NRUNS     equ     $1000
@@ -101,14 +110,16 @@ C_SPACING   equ     14
 C_PROF      equ     16
 C_FRAME     equ     18
 C_READY     equ     22
-C_SKIPS     equ     24          ; .l late runs skipped
+C_SKIPS     equ     24          ; .l runs that found no buffer free to draw
+C_SHOWS     equ     28          ; .l buffers shown
 C_PLANES    equ     32
 C_SCALE     equ     34          ; mask rows: 1 = 90, 2 = 45 (each shown twice)
 C_BAND      equ     36          ; 1 = clear, draw and fill only the band between the ceilings
 C_PARTS     equ     38          ; 0 = whole list, 1 = clears only, 2 = clears and lines
-C_COP0      equ     40          ; .l copper list of buffer 0, 1
-C_LINE0     equ     48          ; .l line planes of buffer 0, 1 (planes 64 bytes apart)
-C_MASK0     equ     56          ; .l mask plane of buffer 0, 1
+C_COP0      equ     40          ; .l copper list of buffer 0, 1, 2
+C_LINE0     equ     52          ; .l line planes of buffer 0, 1, 2 (planes 64 bytes apart)
+C_MASK0     equ     64          ; .l mask plane of buffer 0, 1, 2
+C_HOOKS     equ     76          ; .l times the hook ran
 ; private (128 up)
 C_RAYS      equ     128
 C_STEPS     equ     130
@@ -126,7 +137,7 @@ V_PLANES    equ     152         ; playfield-1 planes this run: 2 or 3
 V_NRUNS     equ     154         ; runs written
 V_PROFP     equ     156         ; .l profile write pointer, 0 = off
 V_WBUF      equ     160         ; .l the record this run writes
-V_DRAWN     equ     164         ; buffer the last run drew + 1 (0 = none yet)
+V_SHOWN     equ     164         ; buffer on show + 1 (0 = none yet)
 V_DRAW      equ     166         ; buffer this run draws
 V_LINEP     equ     168         ; .l its line planes
 V_MASKP     equ     172         ; .l its mask plane
@@ -159,9 +170,22 @@ V_FXN       equ     232         ; distance to the next x line going left: fx (8.
 V_FXP       equ     234         ; ... going right: 256 - fx
 V_FYN       equ     236
 V_FYP       equ     238
+V_READYB    equ     240         ; finished buffer waiting to be shown + 1
+V_PEND      equ     242         ; buffer whose blit list is being fed + 1
+V_FEEDP     equ     244         ; .l next group of that list, 0 = all fed
+V_LATE      equ     248         ; this run started after the display began
+V_DEFER     equ     250         ; READYB goes on show at the next vertical blank (set late)
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
-VERSION     equ     4
+VERSION     equ     5
+
+; between work units: give the blitter its next blit if it is idle
+FEED        macro
+            tst.l   V_FEEDP(a5)
+            beq.s   .nf\@
+            bsr     feed
+.nf\@:
+            endm
 W           equ     320
 RECIP_MIN   equ     64          ; 0.25 cell in 8.8
 RECIP_MAX   equ     4095
@@ -178,34 +202,67 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  C_SPACING(a5),d1
             beq     .out                ; no spacing: nothing sensible to do
 
-            ; late? The display has begun: the buffer on show is the one this
-            ; run would draw. Skip it, and give the host nothing to blit.
+            move.l  #emptylist,STATUS+ST_LIST   ; the host blits nothing: we feed the blitter
+            addq.l  #1,C_HOOKS(a5)
             bsr     stamp
             move.l  d0,V_TSTART(a5)
             lsr.l   #8,d0
             and.w   #$1FF,d0
+            clr.w   V_LATE(a5)
             cmp.w   #LATE,d0
             blo.s   .ontime
-            addq.l  #1,C_SKIPS(a5)
-            move.l  #emptylist,STATUS+ST_LIST
-            bra     .out
-.ontime:    ; show what the last run drew (its blits ran right after it)
-            move.w  V_DRAWN(a5),d0
-            beq.s   .first
+            move.w  #1,V_LATE(a5)       ; the display has begun: no swapping now
+.ontime:    tst.w   V_DEFER(a5)         ; a swap set late last run is on show now
+            beq.s   .nd
+            move.w  V_READYB(a5),V_SHOWN(a5)
+            clr.w   V_READYB(a5)
+            clr.w   V_DEFER(a5)
+            addq.l  #1,C_SHOWS(a5)
+.nd:        ; last frame's list all fed and the blitter idle: its buffer is done
+            tst.w   V_PEND(a5)
+            beq.s   .np
+            tst.l   V_FEEDP(a5)
+            bne.s   .np
+            bsr     blitbusy
+            bne.s   .np
+            move.w  V_PEND(a5),V_READYB(a5)
+            clr.w   V_PEND(a5)
+.np:        move.w  V_READYB(a5),d0     ; show the newest finished buffer
+            beq.s   .ns
             subq.w  #1,d0
-            move.w  d0,d2
-            lsl.w   #2,d2
-            move.l  C_COP0(a5,d2.w),d2
+            lsl.w   #2,d0
+            move.l  C_COP0(a5,d0.w),d2
             lea     CUSTOM,a0
             move.l  d2,COP1LC(a0)
-            move.w  d2,COPJMP1(a0)      ; now: still in the vertical blank
-            eor.w   #1,d0               ; and draw the other one
-            bra.s   .dset
-.first:     moveq   #0,d0
-.dset:      move.w  d0,V_DRAW(a5)
+            tst.w   V_LATE(a5)
+            beq.s   .now
+            move.w  #1,V_DEFER(a5)      ; late: the copper takes it at the next vertical
+            bra.s   .ns                 ; blank; until then both buffers are off limits
+.now:       move.w  d2,COPJMP1(a0)      ; still in the vertical blank: now
+            move.w  V_READYB(a5),V_SHOWN(a5)
+            clr.w   V_READYB(a5)
+            addq.l  #1,C_SHOWS(a5)
+.ns:        moveq   #1,d0               ; draw a buffer that is not shown, fed or waiting
+.pick:      cmp.w   V_SHOWN(a5),d0
+            beq.s   .pn
+            cmp.w   V_PEND(a5),d0
+            beq.s   .pn
+            cmp.w   V_READYB(a5),d0
+            bne.s   .dset
+.pn:        addq.w  #1,d0
+            cmp.w   #3,d0
+            bls.s   .pick
+            addq.l  #1,C_SKIPS(a5)      ; none free (a swap is pending): see last frame's
+            bsr     finish              ; blits through; next run shows them
+            bra     .out
+.dset:      subq.w  #1,d0
+            move.w  d0,V_DRAW(a5)
             lea     BL0,a0
             beq.s   .bl
             lea     BL1,a0
+            cmp.w   #1,d0
+            beq.s   .bl
+            lea     BL2,a0
 .bl:        move.l  a0,V_LIST(a5)
             lsl.w   #2,d0
             move.l  C_LINE0(a5,d0.w),V_LINEP(a5)
@@ -328,7 +385,8 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  d7,O_COUNT(a4)
             lea     O_SPANS(a4),a4
             moveq   #0,d6
-.sp:        lea     STARTS,a3
+.sp:        FEED
+            lea     STARTS,a3
             move.w  d6,d0
             add.w   d0,d0
             move.w  0(a3,d0.w),d5       ; x0
@@ -382,7 +440,8 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             lea     O_RUNS(a4),a2
             move.w  O_COUNT(a4),d7
             subq.w  #1,d7
-.shade:     bsr     shadespan
+.shade:     FEED
+            bsr     shadespan
             lea     12(a3),a3
             dbf     d7,.shade
             move.w  V_NRUNS(a5),O_NRUNS(a4)
@@ -409,10 +468,21 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  V_PARTS(a5),O_EPARTS(a0)
             move.l  V_LIST(a5),d0
             move.l  d0,O_LIST(a0)
-            move.l  d0,STATUS+ST_LIST
+            ; last frame's blits: what is left of them now; then this frame's
+            ; list is the one to feed, starting in whatever time the frame has
+            bsr     finish
+            tst.w   V_PEND(a5)
+            beq.s   .nopend             ; (a late swap may hold READYB: leave it)
+            move.w  V_PEND(a5),V_READYB(a5)   ; done: shown next run
+            clr.w   V_PEND(a5)
+.nopend:    bsr     stamp
+            move.l  V_WBUF(a5),a0
+            move.l  d0,O_TDRAIN(a0)
             move.w  V_DRAW(a5),d0
             addq.w  #1,d0
-            move.w  d0,V_DRAWN(a5)
+            move.w  d0,V_PEND(a5)
+            move.l  V_LIST(a5),V_FEEDP(a5)
+            bsr     spare
             move.w  V_PX(a5),O_EPX(a0)
             move.w  V_PY(a5),O_EPY(a0)
             move.w  V_ANG(a5),O_EANG(a0)
@@ -452,7 +522,8 @@ castp:      tst.l   V_PROFP(a5)
 ; cast: one grid ray through column d0.w. Writes KEY[col], CELL[col].
 ;   Out: d2.w = grid steps. Keeps d7, a4-a6. Clobbers d0-d6, a0-a3.
 ; ---------------------------------------------------------------------------
-cast:       move.w  d0,-(sp)
+cast:       FEED
+            move.w  d0,-(sp)
             add.w   d0,d0
             lea     UTAB,a1
             move.w  0(a1,d0.w),d1       ; u
@@ -846,7 +917,8 @@ planes:     move.l  V_LINEP(a5),a0      ; planes 64 bytes apart
             move.w  O_NRUNS(a4),d7
             subq.w  #1,d7
             bmi.s   .done
-.run:       movem.w (a3)+,d0-d2         ; x0, x1, level
+.run:       FEED
+            movem.w (a3)+,d0-d2         ; x0, x1, level
             move.w  d0,d3
             and.w   #15,d3
             moveq   #-1,d4
@@ -911,7 +983,8 @@ masklist:   move.l  V_WBUF(a5),a4
             lea     O_SPANS(a4),a3
             move.w  O_COUNT(a4),d7
             subq.w  #1,d7
-.cl:        move.w  8(a3),d0
+.cl:        FEED
+            move.w  8(a3),d0
             mulu.w  #KZ,d0
             move.l  d6,d1
             sub.l   d0,d1
@@ -973,7 +1046,8 @@ masklist:   move.l  V_WBUF(a5),a4
             move.w  O_COUNT(a4),d7
             subq.w  #1,d7
             clr.w   V_PREV(a5)
-.e:         move.w  (a6),d1
+.e:         FEED
+            move.w  (a6),d1
             bsr     clamp               ; a = clamp(c0)
             cmp.w   V_PREV(a5),d1
             beq.s   .nv
@@ -1357,6 +1431,60 @@ lastx:      move.w  d3,d0
             rts
 
             cnop    0,2
+; ---------------------------------------------------------------------------
+; feed: if the blitter is idle, write the next group of the pending list (a
+; group's last write starts its blit). Keeps every register.
+; ---------------------------------------------------------------------------
+feed:       tst.l   V_FEEDP(a5)
+            beq.s   .out
+            btst    #6,CUSTOM+DMACONR   ; first read: Agnus quirk
+            btst    #6,CUSTOM+DMACONR   ; BBUSY
+            bne.s   .out
+            movem.l d0-d1/a0-a1,-(sp)
+            move.l  V_FEEDP(a5),a0
+            move.w  (a0)+,d0
+            beq.s   .done
+            lea     CUSTOM,a1
+            subq.w  #1,d0
+.w:         move.w  (a0)+,d1
+            move.w  (a0)+,0(a1,d1.w)
+            dbf     d0,.w
+            move.l  a0,V_FEEDP(a5)
+            bra.s   .r
+.done:      clr.l   V_FEEDP(a5)         ; all fed (the last blit may still run)
+.r:         movem.l (sp)+,d0-d1/a0-a1
+.out:       rts
+
+; blitbusy: Z clear while the blitter works. Keeps every register.
+blitbusy:   btst    #6,CUSTOM+DMACONR
+            btst    #6,CUSTOM+DMACONR
+            rts
+
+; finish: feed the pending list to its end and wait for its last blit.
+; Keeps every register but the flags.
+finish:     tst.w   V_PEND(a5)
+            beq.s   .out
+.l:         tst.l   V_FEEDP(a5)
+            beq.s   .w
+            bsr     feed
+            bra.s   .l
+.w:         bsr     blitbusy
+            bne.s   .w
+.out:       rts
+
+; spare: feed the pending list while the frame has time left (up to line
+; FEEDEND), so the blitter works while the CPU would wait for the next frame.
+spare:      tst.l   V_FEEDP(a5)
+            beq.s   .out
+            bsr     stamp
+            lsr.l   #8,d0
+            and.w   #$1FF,d0
+            cmp.w   #FEEDEND,d0
+            bhs.s   .out
+            bsr     feed
+            bra.s   spare
+.out:       rts
+
 emptylist:  dc.w    0
 
             cnop    0,2
