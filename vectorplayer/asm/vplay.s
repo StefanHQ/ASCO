@@ -88,6 +88,10 @@ CPULIST     equ     $070000         ; per frame: CPU edges, 14 bytes each
 DOTLIST     equ     $074000         ; per frame: dots, 4 bytes each
 RTAB        equ     $078000         ; 20 tables, one per box width W (720 bytes each): per row y (4 bytes)
                                     ; y * 2W, 65536 / (2 y) + 1 (for the steps of flat lines)
+DECBUF      equ     $06e000         ; VPK: the frame being unpacked, as a VPL2 frame (box, rings, vertices; < 8 KB)
+GXTAB       equ     $076a00         ; VPK: per grid x: pixel x (w, 320)
+GYTAB       equ     $076c80         ; VPK: per grid y: data row (w, 180): y x grid / rows, rounded
+NTAB        equ     $076e00         ; VPK: per one-byte step: dx << 16 + dy (l, 256)
 XTAB        equ     $076000         ; per x (8 bytes): BLTCON0, word offset, mask, byte offset
 STACKTOP    equ     $07e000
 
@@ -149,6 +153,15 @@ VC_ROWS     equ     288     ; w J  rows shown N lines high (1, 2, 4): the data's
 VC_RS       equ     290     ; w P  rows mode: the bytes per row patched into the copper list
 VC_RON      equ     292     ; l P  rows mode: copper entry that turns the plane on (0: none)
 VC_ROFF     equ     296     ; l P  and off
+VC_PACKED   equ     300     ; w P  the stream is VPK1 / VPK2: each frame is unpacked into DECBUF before it renders
+VC_GRID     equ     302     ; w P  its grid (1 for VPK1)
+VC_MID      equ     304     ; w P  its middle steps flag
+VC_DECD     equ     306     ; w P  DECBUF holds the next frame (unpacked, not rendered yet)
+VC_KPTR     equ     308     ; l P  next packed frame
+VC_KBASE    equ     312     ; l P  first packed frame
+VC_DECL     equ     316     ; w P  lines the last unpack took
+VC_DECS     equ     320     ; l P  unpack lines, sum of the current pass
+VC_LDECS    equ     324     ; l P  the same for the last full pass
 VC_TIMES    equ     512     ; w P  per stream frame: busy lines of its last render
 
 ; ---------------------------------------------------------------------------
@@ -272,9 +285,12 @@ main:       move.w  VC_CMD(a5),d0
 
 ; checks the stream header and patches CPUMAX; Z clear = bad data
 header:     move.l  VC_DATA(a5),a0
+            clr.w   VC_PACKED(a5)
             cmp.l   #$56504c32,(a0)         ; 'VPL2'
+            beq.s   .v2
+            bsr     vpkhead                 ; 'VPK1' / 'VPK2'
             bne.s   .bad
-            move.w  4(a0),VC_FRAMES(a5)
+.v2:        move.w  4(a0),VC_FRAMES(a5)
             beq.s   .bad
             move.w  6(a0),VC_HOLD(a5)
             move.w  VC_CPUMAX(a5),cpumaxp+2 ; self-modifying: the classify compare
@@ -293,7 +309,14 @@ start:      clr.w   VC_PLAYING(a5)
             bne     .out
             move.l  VC_DATA(a5),a0
             addq.l  #8,a0
-            move.l  a0,VC_DPTR(a5)
+            tst.w   VC_PACKED(a5)
+            beq.s   .s0
+            lea     DECBUF,a0
+            move.l  VC_KBASE(a5),VC_KPTR(a5)
+            clr.w   VC_DECD(a5)
+            clr.l   VC_DECS(a5)
+            clr.l   VC_LDECS(a5)
+.s0:        move.l  a0,VC_DPTR(a5)
             clr.w   VC_DFRAME(a5)
             move.w  VC_SLOTS(a5),d0
             cmp.w   #3,d0                   ; at least 3 full frames: with 2, the frame on screen can
@@ -348,7 +371,26 @@ single:     clr.w   VC_PLAYING(a5)
             move.l  VC_DATA(a5),a4
             addq.l  #8,a4
             move.w  VC_ARG(a5),d7
-            bra.s   .sn
+            tst.w   VC_PACKED(a5)
+            beq.s   .sn
+            move.l  VC_KBASE(a5),a0         ; packed: skip by the frames' lengths
+            bra.s   .kn
+.k:         moveq   #0,d0
+            move.b  (a0)+,d0
+            lsl.w   #8,d0
+            move.b  (a0)+,d0
+            add.l   d0,a0
+.kn:        dbf     d7,.k
+            move.l  a0,VC_KPTR(a5)
+            bsr     waitblit
+            bsr     now
+            move.w  d0,-(sp)
+            bsr     unpack                  ; timed alone: the blitter is idle
+            bsr     now
+            sub.w   (sp)+,d0
+            move.w  d0,VC_DECL(a5)
+            lea     DECBUF,a4
+            bra     .sd
 .skip:      addq.l  #4,a4                   ; box
             move.w  (a4)+,d0                ; rings
             bra.s   .rn
@@ -357,7 +399,7 @@ single:     clr.w   VC_PLAYING(a5)
             add.w   d1,a4
 .rn:        dbf     d0,.r
 .sn:        dbf     d7,.skip
-            bsr     geom
+.sd:        bsr     geom
             move.l  #SLOTBASE,VC_RBUF(a5)
             bsr     render_core
             move.l  VC_T+20(a5),d0
@@ -395,7 +437,20 @@ step:       move.l  VC_RENDERED(a5),d0
             moveq   #0,d0
             rts
 
-.go:        move.l  VC_DPTR(a5),a4
+.go:        tst.w   VC_PACKED(a5)
+            beq.s   .gu
+            tst.w   VC_DECD(a5)
+            bne.s   .gu                     ; unpacked already (the arena was full last time)
+            bsr     now
+            move.w  d0,-(sp)
+            bsr     unpack
+            bsr     now
+            sub.w   (sp)+,d0
+            bpl.s   .gp
+            add.w   #313,d0                 ; across a vertical blank
+.gp:        move.w  d0,VC_DECL(a5)
+            move.w  #1,VC_DECD(a5)
+.gu:        move.l  VC_DPTR(a5),a4
             bsr     geom                    ; the frame's box: its buffer's size
             bsr     alloc
             beq     .full0                  ; the arena is full
@@ -457,7 +512,13 @@ step:       move.l  VC_RENDERED(a5),d0
             move.w  d7,VC_PIDX(a5)
             move.l  VC_T+24(a5),d0          ; this frame's time
             sub.l   VC_T(a5),d0
-            lea     VC_TIMES(a5),a0
+            tst.w   VC_PACKED(a5)
+            beq.s   .tu
+            add.w   VC_DECL(a5),d0          ; its unpack counts too
+            moveq   #0,d1
+            move.w  VC_DECL(a5),d1
+            add.l   d1,VC_DECS(a5)
+.tu:        lea     VC_TIMES(a5),a0
             move.w  d0,(a0,d7.w)
             lea     VC_T(a5),a0             ; phase sums
             lea     VC_PH(a5),a1
@@ -478,9 +539,16 @@ step:       move.l  VC_RENDERED(a5),d0
             dbf     d1,.lp
             addq.w  #1,VC_RPASSES(a5)
             clr.w   VC_DFRAME(a5)
+            move.l  VC_DECS(a5),VC_LDECS(a5)
+            clr.l   VC_DECS(a5)
+            move.l  VC_KBASE(a5),VC_KPTR(a5)
             move.l  VC_DATA(a5),a4
             addq.l  #8,a4
-.same:      move.l  a4,VC_DPTR(a5)
+.same:      tst.w   VC_PACKED(a5)
+            beq.s   .sm
+            lea     DECBUF,a4               ; packed: the next frame is unpacked there
+            clr.w   VC_DECD(a5)
+.sm:        move.l  a4,VC_DPTR(a5)
             move.w  VC_RSLOT(a5),d0
             addq.w  #1,d0
             and.w   #NQ-1,d0
@@ -1066,6 +1134,224 @@ waitblit:   btst    #6,DMACONR(a6)          ; first read: Agnus quirk
 ; now: d0.l = the clock in beam lines (313 per vertical blank + beam line).
 ; Uses d1. Counts a vertical blank that is pending but not yet taken.
 ; ---------------------------------------------------------------------------
+; --- VPK1 / VPK2: the packed stream (vectorplayer/tools/pack.mjs) ---------------------------------
+; vpkhead: a0 -> header. Z set when it is VPK1 / VPK2: sets PACKED, GRID, MID, KBASE and builds the
+; tables (grid -> pixels, grid -> data rows for the rows mode, one-byte steps). Keeps a0.
+vpkhead:    move.l  (a0),d0
+            cmp.l   #$56504b31,d0           ; 'VPK1'
+            beq.s   .k1
+            cmp.l   #$56504b32,d0           ; 'VPK2'
+            bne     .no
+            moveq   #0,d0
+            move.b  8(a0),d0                ; grid
+            beq     .no
+            move.w  d0,VC_GRID(a5)
+            moveq   #1,d0
+            and.b   9(a0),d0                ; middle steps
+            move.w  d0,VC_MID(a5)
+            lea     10(a0),a1
+            bra.s   .k
+.k1:        move.w  #1,VC_GRID(a5)
+            clr.w   VC_MID(a5)
+            lea     8(a0),a1
+.k:         move.l  a1,VC_KBASE(a5)
+            move.w  #1,VC_PACKED(a5)
+            lea     GXTAB,a1                ; x: v x grid
+            moveq   #0,d0
+            move.w  #320-1,d1
+.gx:        move.w  d0,(a1)+
+            add.w   VC_GRID(a5),d0
+            dbf     d1,.gx
+            moveq   #0,d2                   ; y: (v x grid + rows / 2) >> log2 rows
+            move.w  VC_ROWS(a5),d3
+            cmp.w   #1,d3
+            beq.s   .y0
+            moveq   #1,d2
+            cmp.w   #2,d3
+            beq.s   .y0
+            moveq   #2,d2
+.y0:        move.w  d3,d0
+            lsr.w   #1,d0                   ; start at rows / 2
+            lea     GYTAB,a1
+            move.w  #180-1,d1
+.gy:        move.w  d0,d3
+            lsr.w   d2,d3
+            move.w  d3,(a1)+
+            add.w   VC_GRID(a5),d0
+            dbf     d1,.gy
+            lea     NTAB,a1                 ; step byte c: dx = (c >> 4) - 8, dy = (c & 15) - 8
+            moveq   #0,d0
+.nt:        move.w  d0,d1                   ; as one long: dx << 16 + dy (dy signed: borrows from dx)
+            lsr.w   #4,d1
+            subq.w  #8,d1
+            swap    d1
+            clr.w   d1
+            moveq   #15,d2
+            and.w   d0,d2
+            subq.w  #8,d2
+            ext.l   d2
+            add.l   d2,d1
+            move.l  d1,(a1)+
+            addq.w  #1,d0
+            cmp.w   #256,d0
+            blo.s   .nt
+            moveq   #0,d0                   ; Z set
+            rts
+.no:        moveq   #1,d0                   ; Z clear
+            rts
+
+; unpack: the packed frame at VC_KPTR -> DECBUF as a VPL2 frame (box, rings, per ring vertices + x, y),
+; VC_KPTR to the next frame. The stream may sit at any byte: words are read a byte at a time.
+; A vertex is one long, x << 16 + y (in grid units): one add steps both. Grid 1 with rows 1x1 writes
+; it as it is; otherwise the tables turn it into pixels and data rows.
+unpack:     movem.l d0-d7/a0-a4/a6,-(sp)
+            move.l  VC_KPTR(a5),a0
+            moveq   #0,d0
+            move.b  (a0)+,d0
+            lsl.w   #8,d0
+            move.b  (a0)+,d0
+            lea     (a0,d0.l),a1
+            move.l  a1,VC_KPTR(a5)          ; the next frame
+            lea     DECBUF+6,a1
+            lea     GXTAB,a2
+            lea     GYTAB,a3
+            lea     NTAB,a4
+            lea     .pf(pc),a6              ; vertex out: as it is
+            cmp.w   #1,VC_GRID(a5)
+            bne.s   .tb
+            cmp.w   #1,VC_ROWS(a5)
+            beq.s   .tf
+.tb:        lea     .pt(pc),a6              ; through the tables
+.tf:        move.w  #320,d4                 ; min x
+            moveq   #-1,d5                  ; max x
+            move.w  #180,d6                 ; min row
+            moveq   #-1,d7                  ; max row
+            moveq   #0,d0
+            move.b  (a0)+,d0                ; rings
+            move.w  d0,DECBUF+4
+            bra     .rn
+.r:         move.w  d0,-(sp)                ; rings left
+            moveq   #0,d3
+            move.b  (a0)+,d3                ; vertices
+            bpl.s   .r1
+            and.w   #$7f,d3
+            lsl.w   #8,d3
+            move.b  (a0)+,d3
+.r1:        move.w  d3,(a1)+
+            move.b  (a0)+,d1                ; first vertex: x.w, y.b
+            lsl.w   #8,d1
+            move.b  (a0)+,d1
+            swap    d1
+            clr.w   d1
+            move.b  (a0)+,d1
+            subq.w  #1,d3                   ; the first vertex, then nv - 1 steps
+            jmp     (a6)
+.v:         moveq   #0,d0
+            move.b  (a0)+,d0
+            cmp.b   #16,d0
+            blo.s   .lo
+            cmp.b   #$88,d0
+            beq.s   .esc
+.nib:       lsl.w   #2,d0                   ; one-byte step: dx << 16 + dy from the table
+            add.l   (a4,d0.w),d1
+            jmp     (a6)
+.lo:        tst.w   VC_MID(a5)
+            beq.s   .nib
+            lsl.w   #8,d0                   ; middle step: v = c << 8 | b
+            move.b  (a0)+,d0
+            moveq   #63,d2
+            and.w   d0,d2
+            sub.w   #32,d2
+            ext.l   d2
+            add.l   d2,d1                   ; dy
+            lsr.w   #6,d0
+            sub.w   #32,d0
+            swap    d0
+            clr.w   d0
+            add.l   d0,d1                   ; dx
+            jmp     (a6)
+.esc:       move.b  (a0)+,d0                ; escape: dx.b, dy.b, or $80 then dx.w, dy.w
+            cmp.b   #$80,d0
+            beq.s   .wide
+            ext.w   d0
+            swap    d0
+            clr.w   d0
+            add.l   d0,d1
+            move.b  (a0)+,d0
+            ext.w   d0
+            ext.l   d0
+            add.l   d0,d1
+            jmp     (a6)
+.wide:      move.b  (a0)+,d0
+            lsl.w   #8,d0
+            move.b  (a0)+,d0
+            swap    d0
+            clr.w   d0
+            add.l   d0,d1
+            move.b  (a0)+,d0
+            lsl.w   #8,d0
+            move.b  (a0)+,d0
+            ext.l   d0
+            add.l   d0,d1
+            jmp     (a6)
+
+.pf:        move.l  d1,(a1)+                ; grid 1, rows 1x1: x.w, y.w as they are
+            cmp.w   d6,d1
+            bge.s   .f1
+            move.w  d1,d6
+.f1:        cmp.w   d7,d1
+            ble.s   .f2
+            move.w  d1,d7
+.f2:        swap    d1
+            cmp.w   d4,d1
+            bge.s   .f3
+            move.w  d1,d4
+.f3:        cmp.w   d5,d1
+            ble.s   .f4
+            move.w  d1,d5
+.f4:        swap    d1
+            dbf     d3,.v
+            bra.s   .re
+
+.pt:        move.l  d1,d2                   ; tables: x
+            swap    d2
+            add.w   d2,d2
+            move.w  (a2,d2.w),d2
+            move.w  d2,(a1)+
+            cmp.w   d4,d2
+            bge.s   .t1
+            move.w  d2,d4
+.t1:        cmp.w   d5,d2
+            ble.s   .t2
+            move.w  d2,d5
+.t2:        move.w  d1,d2                   ; y
+            add.w   d2,d2
+            move.w  (a3,d2.w),d2
+            move.w  d2,(a1)+
+            cmp.w   d6,d2
+            bge.s   .t3
+            move.w  d2,d6
+.t3:        cmp.w   d7,d2
+            ble.s   .t4
+            move.w  d2,d7
+.t4:        dbf     d3,.v
+
+.re:        move.w  (sp)+,d0
+.rn:        dbf     d0,.r
+            tst.w   d5
+            bmi.s   .empty
+            lsr.w   #4,d4
+            lsr.w   #4,d5
+            move.b  d4,DECBUF
+            move.b  d5,DECBUF+1
+            move.b  d6,DECBUF+2
+            move.b  d7,DECBUF+3
+            movem.l (sp)+,d0-d7/a0-a4/a6
+            rts
+.empty:     move.l  #$00000100,DECBUF       ; first row 1, last row 0
+            movem.l (sp)+,d0-d7/a0-a4/a6
+            rts
+
 now:        move.w  sr,-(sp)
             or.w    #$0700,sr
 .again:     move.w  VPOSR(a6),d1
