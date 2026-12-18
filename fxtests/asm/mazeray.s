@@ -152,6 +152,13 @@ V_LE0       equ     216         ; 4 minor - 2 major
 V_LI0       equ     218         ; first step kept
 V_LIL       equ     220         ; last step kept
 V_LK0       equ     222         ; minor steps before the first kept
+V_CELLP     equ     224         ; .l the camera's cell in MAP (per frame, for every ray)
+V_MX0       equ     228         ; the camera's cell
+V_MY0       equ     230
+V_FXN       equ     232         ; distance to the next x line going left: fx (8.8 fraction)
+V_FXP       equ     234         ; ... going right: 256 - fx
+V_FYN       equ     236
+V_FYP       equ     238
 
 MAGIC       equ     $4D5A5259   ; 'MZRY'
 VERSION     equ     4
@@ -227,6 +234,32 @@ rayhook:    movem.l d0-d7/a0-a6,-(sp)
             move.w  d2,V_NSIN(a5)
             lea     512(a0),a0          ; cos = SIN[a + 256] (an index displacement only reaches 127)
             move.w  0(a0,d0.w),V_COS(a5)
+            ; what every ray starts from: the camera's cell and where in it
+            move.w  V_PY(a5),d0
+            moveq   #0,d2
+            move.b  d0,d2               ; fy
+            move.w  d2,V_FYN(a5)
+            neg.w   d2
+            add.w   #256,d2
+            move.w  d2,V_FYP(a5)
+            lsr.w   #8,d0               ; my
+            move.w  d0,V_MY0(a5)
+            move.w  V_PX(a5),d3
+            moveq   #0,d2
+            move.b  d3,d2               ; fx
+            move.w  d2,V_FXN(a5)
+            neg.w   d2
+            add.w   #256,d2
+            move.w  d2,V_FXP(a5)
+            lsr.w   #8,d3               ; mx
+            move.w  d3,V_MX0(a5)
+            addq.w  #1,d0
+            lsl.w   #5,d0
+            add.w   d3,d0
+            addq.w  #1,d0               ; (my + 1) * 32 + mx + 1
+            lea     MAP,a0
+            adda.w  d0,a0
+            move.l  a0,V_CELLP(a5)
             moveq   #2,d0
             cmp.w   #3,C_PLANES(a5)
             bne.s   .p2
@@ -432,40 +465,25 @@ cast:       move.w  d0,-(sp)
             asl.l   #2,d2
             swap    d2
             add.w   V_SIN(a5),d2        ; dy = sin + u * cos
-
-            ; map pointer: MAP + (my + 1) * 32 + mx + 1
-            move.w  V_PY(a5),d4
-            move.w  d4,d0
-            lsr.w   #8,d0
-            addq.w  #1,d0
-            lsl.w   #5,d0
-            move.w  V_PX(a5),d3
-            move.w  d3,d5
-            lsr.w   #8,d5
-            addq.w  #1,d5
-            add.w   d5,d0
-            lea     MAP,a0
-            adda.w  d0,a0
-            and.w   #255,d3             ; fx
-            and.w   #255,d4             ; fy
+            move.l  V_CELLP(a5),a0      ; the camera's cell (per frame)
 
             ; x: d5 = |dx|, d3 = distance to the next x line, a2 = map step
             move.w  d1,d5
             bpl.s   .xp
             neg.w   d5
+            move.w  V_FXN(a5),d3
             move.w  #-1,a2
             bra.s   .xd
-.xp:        neg.w   d3
-            add.w   #256,d3
+.xp:        move.w  V_FXP(a5),d3
             move.w  #1,a2
 .xd:        ; y: d6 = |dy|, d4 = distance to the next y line, a3 = map step
             move.w  d2,d6
             bpl.s   .yp
             neg.w   d6
+            move.w  V_FYN(a5),d4
             move.w  #-32,a3
             bra.s   .yd
-.yp:        neg.w   d4
-            add.w   #256,d4
+.yp:        move.w  V_FYP(a5),d4
             move.w  #32,a3
 .yd:        mulu.w  d6,d3               ; A = distX * |dy|
             mulu.w  d5,d4               ; B = distY * |dx|
@@ -473,9 +491,7 @@ cast:       move.w  d0,-(sp)
             lsl.l   #8,d5               ; B step = |dx| * 256
             ext.l   d6
             lsl.l   #8,d6               ; A step = |dy| * 256
-            moveq   #0,d2
-.loop:      addq.w  #1,d2
-            cmp.l   d4,d3
+.loop:      cmp.l   d4,d3
             bhs.s   .sy                 ; A >= B: cross the y line first
             add.l   d6,d3
             adda.l  a2,a0
@@ -489,15 +505,24 @@ cast:       move.w  d0,-(sp)
             beq.s   .loop
             moveq   #1,d1               ; side 1: a y = const plane
 
-.hit:       add.w   d2,C_STEPS(a5)
-            addq.w  #1,C_RAYS(a5)
-            move.l  a0,d0
+.hit:       move.l  a0,d0
             sub.l   #MAP,d0
             move.w  d0,d3
             and.w   #31,d3
             subq.w  #1,d3               ; mx
             lsr.w   #5,d0
             subq.w  #1,d0               ; my
+            move.w  d3,d2               ; grid steps: every step moves one cell,
+            sub.w   V_MX0(a5),d2        ; so they are the cell distance |dx| + |dy|
+            bpl.s   .s1
+            neg.w   d2
+.s1:        move.w  d0,d5
+            sub.w   V_MY0(a5),d5
+            bpl.s   .s2
+            neg.w   d5
+.s2:        add.w   d5,d2
+            add.w   d2,C_STEPS(a5)
+            addq.w  #1,C_RAYS(a5)
             tst.w   d1
             bne.s   .h1
             move.w  d0,d4               ; cell = my
