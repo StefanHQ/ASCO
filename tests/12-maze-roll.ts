@@ -136,6 +136,7 @@ const asm = {
     on: false, lastFrame: -1, checked: 0, bad: 0, badList: [] as string[], parts: [] as Parts12[], shows: [] as [number, number][],
     quiet: 0,                   // runs not to check (their inputs changed under them)
     mapData: mapBytes(),
+    odd: [] as unknown[],       // runs whose copper part reads over half a frame: their raw stamps (line, h)
 };
 let asmLast: Frame | null = null;
 const be16 = (c: Uint8Array, a: number): number => (c[a] << 8) | c[a + 1];
@@ -241,6 +242,7 @@ function asmRead(E: VAmigaHook): Frame | null {
     if (asm.shows.length > 60) asm.shows.shift();
     asm.parts.push(parts);
     if (asm.parts.length > 50) asm.parts.shift();
+    if (parts.copper > 50 && asm.odd.length < 20) asm.odd.push({ frame, t: t.map((v) => [(v >>> 8) & 0x1FF, v & 0xFF]), hooks: be32(c, ctl + RC.HOOKS) });
 
     const Kr: RollK = rollK(q, ra, TABLES), st = newStats();
     const spans = buildSpansRollI(q, Kr, spacing, TABLES, U4, asm.mapData, st);
@@ -535,7 +537,7 @@ Amigo.boot($<HTMLIFrameElement>('emu'), 'host.adf', log)
             setFloor: (f: Floor) => { ui.floor = f; }, setSpacing: (s: number) => { ui.spacing = s; }, setCpu: (c: Cpu) => { ui.cpu = c; },
             setScale: (v: Scale) => { ui.scale = v; },
             setPose: (x: number, y: number, yaw: number) => { pose = { x, y, yaw }; }, pose: () => pose,
-            asmInfo: () => ({ on: asm.on, checked: asm.checked, bad: asm.bad, badList: [...asm.badList], parts: [...asm.parts], fps: asmFps() }),
+            asmInfo: () => ({ odd: asm.odd, on: asm.on, checked: asm.checked, bad: asm.bad, badList: [...asm.badList], parts: [...asm.parts], fps: asmFps() }),
             rgba: () => { const g = grab(); return Array.from(new Uint8Array(g.buffer, g.byteOffset, g.byteLength)); },
         };
         log('running');

@@ -650,3 +650,9 @@ CPU about what the rays gained from the lighter bus.
 **Open:** the Verify's copper stamp shows a single 99.9% on the first frame after some roll changes (1-3
 cases a map); `rollcop12.py`, which times the rebuild on every frame, shows 2-18%. Cause not found yet; the
 "roll held" figures leave those frames out.
+
+**Found (2026-12-18, `tools/odd12.py`):** the 99.9% copper reading is a real stall, not a stamp error. On
+those runs T_EDGES is at line L, h 87 and T_COP at the very start of line L, h 0-1, one frame later (then
+T_DRAIN 2 lines after): the 68000 loses almost exactly one frame inside `rollcop`. Next to check: is the
+hook entered again by the next vertical blank (does the host's level-3 handler lower the mask before the
+hook?), or is `rollcop` writing a list the copper is about to run (a deferred swap)?
